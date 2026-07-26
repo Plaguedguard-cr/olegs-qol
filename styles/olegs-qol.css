@@ -1,0 +1,65 @@
+.olegs-qol.bloodspray-dialog p {
+    margin: 0 0 0.75rem;
+}
+
+.olegs-qol.bloodspray-dialog .form-group {
+    align-items: center;
+    margin: 0.5rem 0;
+}
+
+.olegs-qol.bloodspray-dialog select {
+    width: 100%;
+}
+
+
+.olegs-qol-settings {
+    gap: 0.75rem;
+}
+
+.olegs-qol-settings-section {
+    border: 1px solid var(--color-border-light-2);
+    border-radius: 6px;
+    padding: 0.75rem;
+}
+
+.olegs-qol-settings-header {
+    margin-bottom: 0.75rem;
+}
+
+.olegs-qol-settings-header h2 {
+    margin: 0 0 0.25rem;
+}
+
+.olegs-qol-settings-header .notes {
+    margin: 0;
+}
+
+.olegs-qol-settings .form-group {
+    margin: 0.75rem 0;
+}
+
+.olegs-qol-settings select {
+    width: 100%;
+}
+
+.olegs-qol-settings .sheet-footer {
+    margin-top: 0.25rem;
+}
+
+
+.olegs-qol.whispers-of-weakness-chat h3 {
+    margin: 0 0 0.45rem;
+}
+
+.olegs-qol.whispers-of-weakness-chat p {
+    margin: 0.25rem 0;
+}
+
+
+.olegs-qol.oracular-warning-chat h3 {
+    margin: 0 0 0.45rem;
+}
+
+.olegs-qol.oracular-warning-chat p {
+    margin: 0.25rem 0;
+}

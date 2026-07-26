@@ -1,0 +1,4266 @@
+const MODULE_ID = "olegs-qol";
+const MODULE_TITLE = "Oleg's QoL";
+const FEATURE_ID = "bloodspray-curse";
+const BLOODSPRAY_SPELL_NAMES = [
+    "Bloodspray Curse",
+    "Blood Spray Curse",
+];
+const BLOODSPRAY_SPELL_SLUGS = [
+    "bloodspray-curse",
+    "blood-spray-curse",
+];
+const MACRO_NAME = "Oleg's QoL — Bloodspray Curse";
+const WHISPERS_FEATURE_ID = "whispers-of-weakness";
+const WHISPERS_MACRO_NAME = "Whispers of Weakness";
+const LEGACY_WHISPERS_MACRO_NAME = "Oleg's QoL — Whispers of Weakness";
+const MACRO_PACK_NAME = "macros";
+const MACRO_PACK_ID = `${MODULE_ID}.${MACRO_PACK_NAME}`;
+const WHISPERS_MACRO_ID = "WhsprWeakMacro01";
+const ORACULAR_FEATURE_ID = "oracular-warning";
+const ORACULAR_MACRO_NAME = "Oracular Warning";
+const ORACULAR_MACRO_ID = "OraclWarnMacro01";
+const ORACULAR_FEAT_NAMES = ["Oracular Warning"];
+const ORACULAR_FEAT_SLUGS = ["oracular-warning"];
+const ORACULAR_EFFECT_NAMES = ["Effect: Oracular Warning", "Oracular Warning"];
+const ORACULAR_EFFECT_SLUGS = ["effect-oracular-warning", "oracular-warning"];
+const ORACULAR_ICON = `modules/${MODULE_ID}/assets/oracular-warning.svg`;
+const TELEKINETIC_MANEUVER_NAMES = ["Telekinetic Maneuver"];
+const TELEKINETIC_MANEUVER_SLUGS = ["telekinetic-maneuver"];
+const TELEKINETIC_ACTIONS = Object.freeze({
+    disarm: "Disarm",
+    shove: "Shove",
+    reposition: "Reposition",
+    trip: "Trip",
+});
+const PRONE_NAMES = ["Prone"];
+const PRONE_SLUGS = ["prone"];
+const OFF_GUARD_NAMES = ["Off-Guard", "Off Guard"];
+const OFF_GUARD_SLUGS = ["off-guard"];
+const DISARM_SUCCESS_NAMES = [
+    "Effect: Disarm Success",
+    "Disarm Success",
+    "Effect: Disarm",
+];
+const DISARM_SUCCESS_SLUGS = [
+    "effect-disarm-success",
+    "disarm-success",
+    "effect-disarm",
+];
+const WHISPERS_FEAT_NAMES = ["Whispers of Weakness"];
+const WHISPERS_FEAT_SLUGS = ["whispers-of-weakness"];
+const WHISPERS_EFFECT_NAMES = ["Effect: Whispers of Weakness", "Whispers of Weakness"];
+const WHISPERS_EFFECT_SLUGS = ["effect-whispers-of-weakness", "whispers-of-weakness"];
+const CURSEBOUND_NAMES = ["Cursebound", "Effect: Cursebound"];
+const CURSEBOUND_SLUGS = ["cursebound", "effect-cursebound"];
+const WHISPERS_IMMUNITY_SLUG = "whispers-of-weakness-immunity";
+const WHISPERS_ICON = `modules/${MODULE_ID}/assets/whispers-of-weakness.svg`;
+const SOCKET_CHANNEL = `module.${MODULE_ID}`;
+const EFFECT_PACK_NAME = "effects";
+const EFFECT_PACK_ID = `${MODULE_ID}.${EFFECT_PACK_NAME}`;
+const BLOODSPRAY_TEMPLATE_ID = "BldSprayCurse001";
+const EFFECT_ICON = `modules/${MODULE_ID}/assets/bloodspray.svg`;
+const EXTRA_ROLL_OPTION = `${MODULE_ID}:bloodspray-extra`;
+const SUPPORTED_RANKS = new Set([4, 6, 8, 10]);
+const TRIGGER_THRESHOLD = 10;
+const TRIGGER_MODES = Object.freeze({
+    FIRST_PER_ROUND: "first-per-round",
+    ALWAYS: "always",
+});
+
+const pendingTriggers = new Set();
+const activeDamageApplications = [];
+const pendingSocketRequests = new Map();
+const systemItemCache = new Map();
+const pendingTelekineticMessages = new Set();
+const processedBloodspraySaveMessages = new Set();
+let originalApplyDamage = null;
+
+
+const FormApplicationBase =
+    foundry.appv1?.api?.FormApplication ??
+    globalThis.FormApplication;
+
+class OlegsQolSettings extends FormApplicationBase {
+    static get defaultOptions() {
+        return foundry.utils.mergeObject(super.defaultOptions, {
+            id: "olegs-qol-settings",
+            title: "Oleg's QoL",
+            template: `modules/${MODULE_ID}/templates/settings.hbs`,
+            width: 560,
+            height: "auto",
+            closeOnSubmit: true,
+            submitOnChange: false,
+            submitOnClose: false,
+        });
+    }
+
+    getData(options = {}) {
+        const data = super.getData(options);
+        const triggerMode = game.settings.get(MODULE_ID, "bloodsprayTriggerMode");
+
+        return {
+            ...data,
+            triggerMode,
+            triggerModeFirstPerRound: triggerMode === TRIGGER_MODES.FIRST_PER_ROUND,
+            triggerModeAlways: triggerMode === TRIGGER_MODES.ALWAYS,
+            debug: game.settings.get(MODULE_ID, "debug"),
+        };
+    }
+
+    async _updateObject(_event, formData) {
+        const triggerMode =
+            formData.bloodsprayTriggerMode === TRIGGER_MODES.ALWAYS
+                ? TRIGGER_MODES.ALWAYS
+                : TRIGGER_MODES.FIRST_PER_ROUND;
+
+        await game.settings.set(MODULE_ID, "bloodsprayTriggerMode", triggerMode);
+        await game.settings.set(MODULE_ID, "debug", Boolean(formData.debug));
+
+        ui.notifications.info(`настройки сохранены.`);
+    }
+}
+
+Hooks.once("init", () => {
+    game.settings.register(MODULE_ID, "debug", {
+        name: "Диагностический журнал",
+        hint: "Выводит подробности работы Bloodspray Curse в консоль браузера.",
+        scope: "world",
+        config: false,
+        type: Boolean,
+        default: true,
+    });
+
+    game.settings.register(MODULE_ID, "bloodsprayTriggerMode", {
+        name: "Blood Spray Curse: частота срабатывания",
+        hint: "Определяет, срабатывает ли эффект на каждом подходящем Strike или только впервые за раунд.",
+        scope: "world",
+        config: false,
+        type: String,
+        choices: {
+            [TRIGGER_MODES.FIRST_PER_ROUND]: "Первый раз за раунд",
+            [TRIGGER_MODES.ALWAYS]: "Всегда",
+        },
+        default: TRIGGER_MODES.FIRST_PER_ROUND,
+    });
+
+    game.settings.registerMenu(MODULE_ID, "settingsMenu", {
+        name: "Oleg's QoL",
+        label: "Открыть настройки",
+        hint: "Настройки автоматизаций и режимов тестирования.",
+        icon: "fa-solid fa-gears",
+        type: OlegsQolSettings,
+        restricted: true,
+    });
+
+    Hooks.on("preUpdateActor", captureAppliedDamage);
+    Hooks.on("createItem", handleBloodsprayTemplateCreated);
+    Hooks.on("createChatMessage", handleTelekineticManeuverMessage);
+    Hooks.on("createChatMessage", handleBloodspraySavingThrowMessage);
+    Hooks.on("deleteItem", handleTemporaryConditionTrackerDeleted);
+});
+
+Hooks.once("ready", async () => {
+    if (game.system.id !== "pf2e") {
+        console.error(`${MODULE_TITLE} | Модуль поддерживает только PF2e.`);
+        return;
+    }
+
+    const module = game.modules.get(MODULE_ID);
+    if (module) {
+        module.api = {
+            configureBloodsprayEffect,
+            createBloodsprayEffect,
+            removeBloodsprayCurse,
+            diagnoseBloodsprayCurse,
+            useWhispersOfWeakness,
+            useOracularWarning,
+            handleTelekineticManeuverMessage,
+            handleBloodspraySavingThrowMessage,
+        };
+    }
+
+    game.socket.on(SOCKET_CHANNEL, handleOlegsQolSocketMessage);
+    installApplyDamageWrapper();
+
+    if (game.user.isGM && (!game.users.activeGM || game.users.activeGM === game.user)) {
+        await ensureEffectCompendium();
+        await ensureMacroCompendium();
+        await removeLegacyMacro();
+        await removeLegacyWhispersWorldMacro();
+    }
+
+    if (game.system.version !== "8.3.0") {
+        console.warn(
+            `${MODULE_TITLE} | Модуль собран для PF2e 8.3.0, а запущена версия ${game.system.version}.`
+        );
+    }
+
+    console.info(
+        `${MODULE_TITLE} | Версия 0.1.3 загружена. Перехват applyDamage: ${
+            typeof originalApplyDamage === "function" ? "подключён" : "НЕ подключён"
+        }.`
+    );
+});
+
+
+
+
+/**
+ * Реагирует на карточку Telekinetic Maneuver, созданную кнопкой Cast.
+ * Hook создания документа срабатывает на всех клиентах, поэтому окно
+ * открывается только у пользователя, который создал сообщение.
+ */
+function handleTelekineticManeuverMessage(message, _options, userId) {
+    if (userId !== game.user.id) return;
+    if (message?.author?.id && message.author.id !== game.user.id) return;
+    if (pendingTelekineticMessages.has(message.id)) return;
+
+    const spell = message?.item ?? null;
+    if (!isTelekineticManeuverSpell(spell)) return;
+
+    const casting = message.flags?.pf2e?.casting ?? null;
+    if (!casting?.id) return;
+
+    pendingTelekineticMessages.add(message.id);
+
+    window.setTimeout(async () => {
+        try {
+            await processTelekineticManeuverCast(message, spell);
+        } catch (error) {
+            console.error(
+                `${MODULE_TITLE} | Ошибка автоматизации Telekinetic Maneuver.`,
+                error
+            );
+
+            ui.notifications.error(
+                "Не удалось выполнить Telekinetic Maneuver. Подробности находятся в консоли F12."
+            );
+        } finally {
+            pendingTelekineticMessages.delete(message.id);
+        }
+    }, 0);
+}
+
+function isTelekineticManeuverSpell(item) {
+    if (!item || item.type !== "spell") return false;
+
+    const slug = getItemSlug(item);
+    const name = String(item.name ?? "").trim().toLocaleLowerCase();
+
+    return (
+        TELEKINETIC_MANEUVER_SLUGS.includes(slug) ||
+        TELEKINETIC_MANEUVER_NAMES.some(
+            (spellName) => spellName.toLocaleLowerCase() === name
+        )
+    );
+}
+
+async function processTelekineticManeuverCast(message, spell) {
+    const actor = message.speakerActor ?? spell.actor ?? null;
+    const controlled = Array.from(canvas?.tokens?.controlled ?? []);
+    const targets = Array.from(game.user.targets ?? []);
+
+    if (!actor) {
+        ui.notifications.error(
+            "Не удалось определить персонажа, сотворившего Telekinetic Maneuver."
+        );
+        return;
+    }
+
+    if (controlled.length !== 1) {
+        ui.notifications.warn(
+            "Перед применением Telekinetic Maneuver выбери ровно один свой токен."
+        );
+        return;
+    }
+
+    const sourceTokenObject = controlled[0];
+
+    if (sourceTokenObject.actor?.uuid !== actor.uuid) {
+        ui.notifications.warn(
+            "Выбранный токен не совпадает с персонажем, сотворившим Telekinetic Maneuver."
+        );
+        return;
+    }
+
+    if (!actor.canUserModify(game.user, "update")) {
+        ui.notifications.warn(
+            "У тебя нет прав на персонажа, сотворившего Telekinetic Maneuver."
+        );
+        return;
+    }
+
+    if (targets.length !== 1) {
+        ui.notifications.warn(
+            "Для использования Telekinetic Maneuver необходимо выбрать одну цель"
+        );
+        return;
+    }
+
+    const targetTokenObject = targets[0];
+    if (!targetTokenObject.actor) {
+        ui.notifications.warn(
+            "Не удалось определить актёра выбранной цели."
+        );
+        return;
+    }
+
+    const statistic = getTelekineticSpellAttackStatistic(message, spell, actor);
+    if (!statistic?.slug) {
+        ui.notifications.error(
+            "Не удалось получить модификатор атаки заклинанием для Telekinetic Maneuver."
+        );
+        return;
+    }
+
+    const selectedMap = await chooseTelekineticManeuverMap();
+    if (selectedMap === null) return;
+
+    const selectedAction = await chooseTelekineticManeuverAction();
+    if (!selectedAction) return;
+
+    // Фиксируем ту цель, которая была выбрана в момент сотворения:
+    // системные действия PF2e сами определят нужную защиту и степень успеха.
+    targetTokenObject.setTarget(true, {
+        user: game.user,
+        releaseOthers: true,
+        groupSelection: false,
+    });
+
+    await useTelekineticManeuverAction({
+        actionSlug: selectedAction,
+        actor,
+        sourceTokenObject,
+        targetTokenObject,
+        statistic,
+        mapStage: selectedMap,
+    });
+}
+
+function getTelekineticSpellAttackStatistic(message, spell, actor) {
+    const directStatistic = spell?.spellcasting?.statistic ?? null;
+    if (directStatistic) return directStatistic;
+
+    const castingId = message.flags?.pf2e?.casting?.id ?? null;
+    if (!castingId) return null;
+
+    const casting =
+        actor.spellcasting?.get?.(castingId) ??
+        actor.spellcasting?.contents?.find?.(
+            (entry) => entry.id === castingId
+        ) ??
+        null;
+
+    return casting?.statistic ?? null;
+}
+
+function chooseTelekineticManeuverMap() {
+    const DialogClass = foundry.appv1?.api?.Dialog ?? globalThis.Dialog;
+
+    if (!DialogClass) {
+        ui.notifications.error(
+            "Класс диалога Foundry не найден."
+        );
+        return Promise.resolve(null);
+    }
+
+    return new Promise((resolve) => {
+        let settled = false;
+
+        const finish = (value) => {
+            if (settled) return;
+            settled = true;
+            resolve(value);
+        };
+
+        new DialogClass({
+            title: "Telekinetic Maneuver — MAP",
+            content:
+                "<p>Выберите штраф Multiple Attack Penalty для проверки.</p>",
+            buttons: {
+                attack: {
+                    label: "Атака",
+                    callback: () => finish(0),
+                },
+                map5: {
+                    label: "MAP −5",
+                    callback: () => finish(1),
+                },
+                map10: {
+                    label: "MAP −10",
+                    callback: () => finish(2),
+                },
+                cancel: {
+                    icon: '<i class="fa-solid fa-xmark"></i>',
+                    label: "Отмена",
+                    callback: () => finish(null),
+                },
+            },
+            default: "attack",
+            close: () => finish(null),
+        }).render(true);
+    });
+}
+
+function chooseTelekineticManeuverAction() {
+    const DialogClass = foundry.appv1?.api?.Dialog ?? globalThis.Dialog;
+
+    if (!DialogClass) {
+        ui.notifications.error(
+            "Класс диалога Foundry не найден."
+        );
+        return Promise.resolve(null);
+    }
+
+    return new Promise((resolve) => {
+        let settled = false;
+
+        const finish = (value) => {
+            if (settled) return;
+            settled = true;
+            resolve(value);
+        };
+
+        const buttons = Object.fromEntries(
+            Object.entries(TELEKINETIC_ACTIONS).map(
+                ([slug, label]) => [
+                    slug,
+                    {
+                        label,
+                        callback: () => finish(slug),
+                    },
+                ]
+            )
+        );
+
+        buttons.cancel = {
+            icon: '<i class="fa-solid fa-xmark"></i>',
+            label: "Отмена",
+            callback: () => finish(null),
+        };
+
+        new DialogClass({
+            title: "Telekinetic Maneuver",
+            content:
+                "<p>Выберите манёвр, который хотите выполнить модификатором атаки заклинанием.</p>",
+            buttons,
+            close: () => finish(null),
+        }).render(true);
+    });
+}
+
+async function useTelekineticManeuverAction({
+    actionSlug,
+    actor,
+    sourceTokenObject,
+    targetTokenObject,
+    statistic,
+    mapStage,
+}) {
+    const statisticSlug = String(statistic?.slug ?? "").trim();
+
+    if (!statisticSlug) {
+        throw new Error(
+            "У статистики атаки заклинанием отсутствует slug."
+        );
+    }
+
+    const actionRegistry = game.pf2e?.actions;
+    const modernAction = actionRegistry?.get?.(actionSlug) ?? null;
+
+    if (!(modernAction?.use instanceof Function)) {
+        throw new Error(
+            `Системное действие PF2e «${actionSlug}» не найдено.`
+        );
+    }
+
+    /**
+     * PF2e правильно находит саму заклинательскую Statistic через
+     * actor.getStatistic(slug), но заголовок action-helper ищет подпись
+     * нестандартной статистики в actor.skills[slug].
+     */
+    const skills = actor.skills ?? null;
+    const hadExistingSkill =
+        Boolean(skills) &&
+        Object.prototype.hasOwnProperty.call(skills, statisticSlug);
+    const previousSkill = hadExistingSkill
+        ? skills[statisticSlug]
+        : undefined;
+
+    if (skills) {
+        skills[statisticSlug] = statistic;
+    }
+
+    let results = [];
+
+    try {
+        results = await modernAction.use({
+            actors: [actor],
+            target: targetTokenObject,
+            statistic: statisticSlug,
+            multipleAttackPenalty: mapStage,
+        });
+    } finally {
+        if (skills) {
+            if (hadExistingSkill) {
+                skills[statisticSlug] = previousSkill;
+            } else {
+                delete skills[statisticSlug];
+            }
+        }
+    }
+
+    const result = Array.isArray(results) ? results[0] : null;
+    const outcome = normalizeDegreeOfSuccess(result?.outcome);
+
+    if (!outcome) {
+        console.warn(
+            `${MODULE_TITLE} | Telekinetic Maneuver: системное действие не вернуло степень успеха.`,
+            { actionSlug, results }
+        );
+        return;
+    }
+
+    await requestTelekineticManeuverOutcomeApplication({
+        actionSlug,
+        outcome,
+        sourceTokenUuid: sourceTokenObject.document.uuid,
+        targetTokenUuid: targetTokenObject.document.uuid,
+    });
+}
+
+function normalizeDegreeOfSuccess(outcome) {
+    const normalized = String(outcome ?? "")
+        .trim()
+        .replaceAll("-", "")
+        .replaceAll("_", "")
+        .toLocaleLowerCase();
+
+    return {
+        criticalsuccess: "criticalSuccess",
+        success: "success",
+        failure: "failure",
+        criticalfailure: "criticalFailure",
+    }[normalized] ?? null;
+}
+
+async function requestTelekineticManeuverOutcomeApplication(payload) {
+    // Reposition никогда не накладывает состояния автоматически.
+    if (payload.actionSlug === "reposition") return;
+
+    if (!game.user.isGM && !game.users.activeGM) {
+        ui.notifications.warn(
+            "Результат проверки определён, но для автоматического применения состояний нужен активный ведущий."
+        );
+        return;
+    }
+
+    const requestId = foundry.utils.randomID();
+    const requestPayload = { ...payload, requestId };
+
+    const result = game.user.isGM
+        ? await applyTelekineticManeuverOutcome({
+              ...requestPayload,
+              requestingUserId: game.user.id,
+          })
+        : await sendOlegsQolSocketRequest(
+              "applyTelekineticManeuverOutcome",
+              requestPayload
+          );
+
+    if (!result?.ok && result?.message) {
+        ui.notifications.warn(result.message);
+    }
+}
+
+async function applyTelekineticManeuverOutcome({
+    requestingUserId,
+    sourceTokenUuid,
+    targetTokenUuid,
+    actionSlug,
+    outcome,
+}) {
+    const requestingUser = game.users.get(requestingUserId);
+    const sourceToken = await resolveTokenUuid(sourceTokenUuid);
+    const targetToken = await resolveTokenUuid(targetTokenUuid);
+    const sourceActor = sourceToken?.actor ?? null;
+    const targetActor = targetToken?.actor ?? null;
+
+    if (!requestingUser || !sourceActor || !targetActor) {
+        return {
+            ok: false,
+            message:
+                "Не удалось определить заклинателя или цель для автоматического применения результата.",
+        };
+    }
+
+    if (!sourceActor.canUserModify(requestingUser, "update")) {
+        return {
+            ok: false,
+            message:
+                "У пользователя нет прав на персонажа, применившего Telekinetic Maneuver.",
+        };
+    }
+
+    switch (actionSlug) {
+        case "trip":
+            if (outcome === "criticalSuccess") {
+                await rollAndApplyTelekineticTripDamage({
+                    sourceActor,
+                    sourceToken,
+                    targetActor,
+                    targetToken,
+                });
+
+                await ensureTelekineticCondition(targetActor, {
+                    slug: "prone",
+                    cacheKey: "condition-prone",
+                    names: PRONE_NAMES,
+                    slugs: PRONE_SLUGS,
+                });
+            } else if (outcome === "success") {
+                await ensureTelekineticCondition(targetActor, {
+                    slug: "prone",
+                    cacheKey: "condition-prone",
+                    names: PRONE_NAMES,
+                    slugs: PRONE_SLUGS,
+                });
+            } else if (outcome === "criticalFailure") {
+                await ensureTelekineticCondition(sourceActor, {
+                    slug: "prone",
+                    cacheKey: "condition-prone",
+                    names: PRONE_NAMES,
+                    slugs: PRONE_SLUGS,
+                });
+            }
+            break;
+
+        case "shove":
+            // Перемещение на успехе и критическом успехе остаётся ручным.
+            if (outcome === "criticalFailure") {
+                await ensureTelekineticCondition(sourceActor, {
+                    slug: "prone",
+                    cacheKey: "condition-prone",
+                    names: PRONE_NAMES,
+                    slugs: PRONE_SLUGS,
+                });
+            }
+            break;
+
+        case "disarm":
+            if (outcome === "success") {
+                await applyDisarmSuccessEffect(targetActor);
+            } else if (outcome === "criticalFailure") {
+                await applyTemporaryTelekineticCondition(sourceActor, {
+                    slug: "off-guard",
+                    cacheKey: "condition-off-guard",
+                    names: OFF_GUARD_NAMES,
+                    slugs: OFF_GUARD_SLUGS,
+                    rounds: 1,
+                    expiry: "turn-start",
+                    trackerName:
+                        "Telekinetic Maneuver: Off-Guard",
+                });
+            }
+            // На критическом успехе конкретный удерживаемый предмет
+            // должен быть выбит ведущим или владельцем вручную.
+            break;
+
+        case "reposition":
+        default:
+            break;
+    }
+
+    return { ok: true };
+}
+
+/**
+ * Проверяет подготовленные PF2e immunities. Используется actor.attributes,
+ * поскольку туда входят как записанные в листе иммунитеты, так и иммунитеты,
+ * автоматически добавленные системой от traits существа.
+ */
+function isActorImmuneToCondition(actor, conditionSlug) {
+    const aliases = {
+        prone: new Set(["prone"]),
+        "off-guard": new Set(["off-guard", "flat-footed"]),
+    }[conditionSlug] ?? new Set([conditionSlug]);
+
+    return getActorImmunityTypes(actor).some(
+        (type) => aliases.has(type)
+    );
+}
+
+function getActorImmunityTypes(actor) {
+    const raw =
+        actor?.attributes?.immunities ??
+        actor?.system?.attributes?.immunities ??
+        [];
+
+    let immunities;
+
+    if (Array.isArray(raw)) {
+        immunities = raw;
+    } else if (raw instanceof Map) {
+        immunities = Array.from(raw.values());
+    } else if (
+        raw &&
+        typeof raw !== "string" &&
+        typeof raw[Symbol.iterator] === "function"
+    ) {
+        immunities = Array.from(raw);
+    } else {
+        immunities = Object.values(raw ?? {});
+    }
+
+    return immunities.flatMap((immunity) => {
+        const rawType =
+            typeof immunity === "string"
+                ? immunity
+                : immunity?.type?.value ??
+                  immunity?.type ??
+                  immunity?.slug ??
+                  null;
+
+        const types = Array.isArray(rawType)
+            ? rawType
+            : [rawType];
+
+        return types
+            .filter((type) => typeof type === "string")
+            .map((type) =>
+                type
+                    .trim()
+                    .replaceAll("_", "-")
+                    .toLocaleLowerCase()
+            );
+    });
+}
+
+/**
+ * На критическом успехе Trip заклинание наносит отдельные 1d6 bludgeoning.
+ * Создаётся обычная PF2e damage-card без кнопок повторного применения,
+ * после чего урон сразу проходит через штатные IWR цели.
+ */
+async function rollAndApplyTelekineticTripDamage({
+    sourceActor,
+    sourceToken,
+    targetActor,
+    targetToken,
+}) {
+    const DamageRollClass =
+        game.pf2e?.DamageRoll ??
+        CONFIG.Dice?.rolls?.find?.(
+            (RollClass) => RollClass.name === "DamageRoll"
+        ) ??
+        null;
+
+    if (typeof DamageRollClass !== "function") {
+        throw new Error(
+            "Не удалось определить класс PF2e DamageRoll для урона Trip."
+        );
+    }
+
+    const roll = await new DamageRollClass(
+        "1d6[bludgeoning]"
+    ).evaluate();
+
+    await roll.toMessage({
+        speaker: ChatMessage.getSpeaker({
+            actor: sourceActor,
+            token: sourceToken,
+        }),
+        flavor:
+            "<strong>Telekinetic Maneuver — Trip</strong><br>" +
+            "Critical Success: 1d6 bludgeoning damage",
+        flags: {
+            pf2e: {
+                suppressDamageButtons: true,
+            },
+            [MODULE_ID]: {
+                telekineticManeuverDamage: {
+                    feature: "telekinetic-maneuver",
+                    action: "trip",
+                    outcome: "criticalSuccess",
+                    targetActorUuid: targetActor.uuid,
+                    targetTokenUuid: targetToken.uuid,
+                },
+            },
+        },
+    });
+
+    const damageData = {
+        damage: roll,
+        token: targetToken,
+        item: null,
+        rollOptions: new Set([
+            "item:type:spell",
+            "item:slug:telekinetic-maneuver",
+            "item:magical",
+            "origin:action:slug:telekinetic-maneuver",
+        ]),
+        skipIWR: false,
+        shieldBlockRequest: false,
+        breakdown: [
+            "Telekinetic Maneuver — Trip (Critical Success)",
+        ],
+        notes: [],
+        outcome: "criticalSuccess",
+        final: false,
+    };
+
+    if (typeof originalApplyDamage === "function") {
+        await originalApplyDamage.call(targetActor, damageData);
+    } else if (typeof targetActor.applyDamage === "function") {
+        // Резервный путь: безопасен, поскольку этот урон bludgeoning и не
+        // может повторно запустить Bloodspray Curse.
+        await targetActor.applyDamage(damageData);
+    } else {
+        throw new Error(
+            "У цели отсутствует штатный обработчик применения урона."
+        );
+    }
+}
+
+async function ensureTelekineticCondition(
+    actor,
+    { slug, cacheKey, names, slugs }
+) {
+    if (isActorImmuneToCondition(actor, slug)) {
+        log("Telekinetic Maneuver: состояние не применено из-за иммунитета.", {
+            actor: actor.name,
+            condition: slug,
+        });
+        return null;
+    }
+
+    const existing = findActorItemBySlug(actor, slug, ["condition"]);
+    if (existing) return existing;
+
+    const template = await findPf2eSystemItem({
+        cacheKey,
+        preferredCollections: ["pf2e.conditionitems"],
+        names,
+        slugs,
+        types: ["condition"],
+    });
+
+    if (!template) {
+        throw new Error(
+            `В сборниках PF2e не найдено состояние «${names[0]}».`
+        );
+    }
+
+    const source = template.toObject();
+    delete source._id;
+
+    source._stats = {
+        ...(source._stats ?? {}),
+        compendiumSource: template.uuid,
+    };
+
+    const [created] = await actor.createEmbeddedDocuments(
+        "Item",
+        [source]
+    );
+
+    if (!created) {
+        throw new Error(
+            `Не удалось применить состояние «${names[0]}».`
+        );
+    }
+
+    return created;
+}
+
+async function applyTemporaryTelekineticCondition(
+    actor,
+    {
+        slug,
+        cacheKey,
+        names,
+        slugs,
+        rounds,
+        expiry,
+        trackerName,
+    }
+) {
+    const existing = findActorItemBySlug(actor, slug, ["condition"]);
+    if (existing) return existing;
+
+    const condition = await ensureTelekineticCondition(actor, {
+        slug,
+        cacheKey,
+        names,
+        slugs,
+    });
+
+    if (!condition) return null;
+
+    let tracker = null;
+
+    try {
+        const [createdTracker] = await actor.createEmbeddedDocuments(
+            "Item",
+            [
+                createTemporaryConditionTrackerSource({
+                    name: trackerName,
+                    img: condition.img,
+                    conditionItemId: condition.id,
+                    rounds,
+                    expiry,
+                }),
+            ]
+        );
+
+        tracker = createdTracker ?? null;
+
+        if (!tracker) {
+            throw new Error(
+                "Не удалось создать таймер временного состояния."
+            );
+        }
+
+        return condition;
+    } catch (error) {
+        if (actor.items.has(condition.id)) {
+            await condition.delete();
+        }
+        throw error;
+    }
+}
+
+function createTemporaryConditionTrackerSource({
+    name,
+    img,
+    conditionItemId,
+    rounds,
+    expiry,
+}) {
+    return {
+        name,
+        type: "effect",
+        img,
+        system: {
+            description: {
+                value:
+                    "<p>Служебный таймер временного состояния Telekinetic Maneuver.</p>",
+                gm: "",
+            },
+            rules: [],
+            slug: "telekinetic-maneuver-temporary-condition",
+            level: { value: 1 },
+            traits: {
+                value: [],
+                otherTags: [],
+            },
+            duration: {
+                value: rounds,
+                unit: "rounds",
+                expiry,
+                sustained: false,
+            },
+            tokenIcon: { show: false },
+            unidentified: false,
+            fromSpell: true,
+            badge: null,
+            context: null,
+        },
+        flags: {
+            [MODULE_ID]: {
+                temporaryConditionTracker: {
+                    feature: "telekinetic-maneuver",
+                    conditionItemId,
+                },
+            },
+        },
+    };
+}
+
+async function handleTemporaryConditionTrackerDeleted(
+    item,
+    _options,
+    userId
+) {
+    if (userId !== game.user.id) return;
+    if (item?.type !== "effect") return;
+
+    const tracker = item.getFlag(
+        MODULE_ID,
+        "temporaryConditionTracker"
+    );
+
+    if (
+        tracker?.feature !== "telekinetic-maneuver" ||
+        !tracker.conditionItemId
+    ) {
+        return;
+    }
+
+    const actor = item.actor;
+    const condition = actor?.items?.get(tracker.conditionItemId) ?? null;
+
+    if (condition) {
+        await condition.delete();
+    }
+}
+
+async function applyDisarmSuccessEffect(actor) {
+    const existing = actor.items.find((item) => {
+        const slug = getItemSlug(item);
+        return (
+            item.type === "effect" &&
+            (
+                DISARM_SUCCESS_SLUGS.includes(slug) ||
+                DISARM_SUCCESS_NAMES.includes(item.name)
+            )
+        );
+    });
+
+    if (existing) return existing;
+
+    const template = await findPf2eSystemItem({
+        cacheKey: "effect-disarm-success",
+        preferredCollections: [
+            "pf2e.feat-effects",
+            "pf2e.spell-effects",
+            "pf2e.equipment-effects",
+        ],
+        names: DISARM_SUCCESS_NAMES,
+        slugs: DISARM_SUCCESS_SLUGS,
+        types: ["effect"],
+    });
+
+    const source = template
+        ? template.toObject()
+        : createDisarmSuccessReminderSource();
+
+    delete source._id;
+
+    if (template) {
+        source._stats = {
+            ...(source._stats ?? {}),
+            compendiumSource: template.uuid,
+        };
+    }
+
+    const [created] = await actor.createEmbeddedDocuments(
+        "Item",
+        [source]
+    );
+
+    if (!created) {
+        throw new Error(
+            "Не удалось применить Effect: Disarm Success."
+        );
+    }
+
+    return created;
+}
+
+function createDisarmSuccessReminderSource() {
+    return {
+        name: "Effect: Disarm Success",
+        type: "effect",
+        img: "icons/skills/melee/hand-grip-sword-orange.webp",
+        system: {
+            description: {
+                value:
+                    "<p>Хватка цели ослаблена. Дальнейшие попытки Disarm этого предмета получают +2 circumstance bonus, а цель получает –2 circumstance penalty к атакам этим предметом и другим проверкам, требующим крепкой хватки. Удалите эффект после Interact для изменения хватки или когда предмет больше не удерживается.</p>",
+                gm: "",
+            },
+            rules: [],
+            slug: "effect-disarm-success",
+            level: { value: 1 },
+            traits: {
+                value: [],
+                otherTags: [],
+            },
+            duration: {
+                value: -1,
+                unit: "unlimited",
+                expiry: null,
+                sustained: false,
+            },
+            tokenIcon: { show: true },
+            unidentified: false,
+            fromSpell: true,
+            badge: null,
+            context: null,
+        },
+        flags: {
+            [MODULE_ID]: {
+                telekineticManeuver: {
+                    feature: "telekinetic-maneuver",
+                    outcome: "disarm-success",
+                    reminderOnly: true,
+                },
+            },
+        },
+    };
+}
+
+function findActorItemBySlug(actor, slug, types = []) {
+    return (
+        actor?.items?.find((item) => {
+            if (types.length > 0 && !types.includes(item.type)) {
+                return false;
+            }
+
+            return getItemSlug(item) === slug;
+        }) ?? null
+    );
+}
+
+
+/**
+ * Проверяет наличие именно фиты Whispers of Weakness на выбранном актёре.
+ * Эффекты, состояния и временные предметы с похожим названием не учитываются.
+ */
+function hasWhispersOfWeaknessFeat(actor) {
+    if (!actor) return false;
+
+    const allowedTypes = new Set(["feat", "action"]);
+
+    return actor.items.some((item) => {
+        if (!allowedTypes.has(item.type)) return false;
+
+        const slug = getItemSlug(item);
+        const name = String(item.name ?? "").trim().toLocaleLowerCase();
+
+        return (
+            WHISPERS_FEAT_SLUGS.includes(slug) ||
+            WHISPERS_FEAT_NAMES.some(
+                (featName) => featName.toLocaleLowerCase() === name
+            )
+        );
+    });
+}
+
+
+/**
+ * Проверяет наличие именно фиты Oracular Warning на выбранном актёре.
+ */
+function hasOracularWarningFeat(actor) {
+    if (!actor) return false;
+
+    const allowedTypes = new Set(["feat", "action"]);
+
+    return actor.items.some((item) => {
+        if (!allowedTypes.has(item.type)) return false;
+
+        const slug = getItemSlug(item);
+        const name = String(item.name ?? "").trim().toLocaleLowerCase();
+
+        return (
+            ORACULAR_FEAT_SLUGS.includes(slug) ||
+            ORACULAR_FEAT_NAMES.some(
+                (featName) => featName.toLocaleLowerCase() === name
+            )
+        );
+    });
+}
+
+/**
+ * Измеряет кратчайшее расстояние между токенами в единицах сцены.
+ * Сначала используется системный TokenPF2e#distanceTo, который учитывает
+ * размеры токенов и правила сетки. Резервный путь перебирает клетки токенов.
+ */
+function measureTokenDistance(sourceTokenObject, targetTokenObject) {
+    if (!sourceTokenObject || !targetTokenObject) return Number.NaN;
+
+    if (typeof sourceTokenObject.distanceTo === "function") {
+        try {
+            const measured = Number(
+                sourceTokenObject.distanceTo(targetTokenObject)
+            );
+
+            if (Number.isFinite(measured)) return measured;
+        } catch (error) {
+            log("TokenPF2e#distanceTo завершился ошибкой; используется резервный расчёт.", {
+                error,
+            });
+        }
+    }
+
+    const sourcePoints = getTokenMeasurementPoints(sourceTokenObject);
+    const targetPoints = getTokenMeasurementPoints(targetTokenObject);
+
+    let minimum = Number.POSITIVE_INFINITY;
+
+    for (const sourcePoint of sourcePoints) {
+        for (const targetPoint of targetPoints) {
+            const distance = measurePointDistance(sourcePoint, targetPoint);
+            if (Number.isFinite(distance)) {
+                minimum = Math.min(minimum, distance);
+            }
+        }
+    }
+
+    return Number.isFinite(minimum) ? minimum : Number.NaN;
+}
+
+function getTokenMeasurementPoints(tokenObject) {
+    const document = tokenObject.document ?? tokenObject;
+    const gridSize = Number(canvas?.grid?.size ?? 0);
+
+    if (!document || !Number.isFinite(gridSize) || gridSize <= 0) {
+        const center = tokenObject.center;
+        return center ? [center] : [];
+    }
+
+    const width = Math.max(1, Math.round(Number(document.width ?? 1)));
+    const height = Math.max(1, Math.round(Number(document.height ?? 1)));
+    const points = [];
+
+    for (let column = 0; column < width; column += 1) {
+        for (let row = 0; row < height; row += 1) {
+            points.push({
+                x: Number(document.x ?? 0) + (column + 0.5) * gridSize,
+                y: Number(document.y ?? 0) + (row + 0.5) * gridSize,
+            });
+        }
+    }
+
+    return points;
+}
+
+function measurePointDistance(origin, destination) {
+    if (typeof canvas?.grid?.measurePath === "function") {
+        try {
+            const measurement = canvas.grid.measurePath([
+                origin,
+                destination,
+            ]);
+
+            const candidates = [
+                measurement?.distance,
+                measurement?.cost,
+                measurement?.euclidean,
+            ];
+
+            for (const candidate of candidates) {
+                const distance = Number(candidate);
+                if (Number.isFinite(distance)) return distance;
+            }
+        } catch (error) {
+            log("BaseGrid#measurePath завершился ошибкой.", { error });
+        }
+    }
+
+    const pixels = Math.hypot(
+        Number(destination.x) - Number(origin.x),
+        Number(destination.y) - Number(origin.y)
+    );
+    const distancePixels = Number(canvas?.dimensions?.distancePixels ?? 0);
+
+    return distancePixels > 0 ? pixels / distancePixels : Number.NaN;
+}
+
+
+/**
+ * Проверяет линию эффекта между токенами. Для крупных токенов перебираются
+ * центры занимаемых клеток: достаточно одной незаблокированной линии.
+ *
+ * Если ни один совместимый API столкновений недоступен, возвращается true:
+ * отсутствие технической проверки не должно лишать союзника эффекта.
+ */
+function hasOracularLineOfEffect(sourceTokenObject, targetTokenObject) {
+    if (!sourceTokenObject || !targetTokenObject) return false;
+    if (sourceTokenObject === targetTokenObject) return true;
+
+    const sourcePoints = getTokenMeasurementPoints(sourceTokenObject);
+    const targetPoints = getTokenMeasurementPoints(targetTokenObject);
+
+    if (sourcePoints.length === 0 || targetPoints.length === 0) return true;
+
+    let collisionWasTested = false;
+
+    for (const origin of sourcePoints) {
+        for (const destination of targetPoints) {
+            const collision = testSightWallCollision(
+                origin,
+                destination,
+                sourceTokenObject
+            );
+
+            if (collision === null) continue;
+
+            collisionWasTested = true;
+            if (!collision) return true;
+        }
+    }
+
+    return collisionWasTested ? false : true;
+}
+
+function testSightWallCollision(origin, destination, sourceTokenObject) {
+    const sourceElevation = Number(
+        sourceTokenObject?.document?.elevation ??
+        sourceTokenObject?.document?.elevation?.value ??
+        0
+    );
+
+    const elevatedOrigin = {
+        x: Number(origin.x),
+        y: Number(origin.y),
+        elevation: sourceElevation,
+    };
+
+    const elevatedDestination = {
+        x: Number(destination.x),
+        y: Number(destination.y),
+        elevation: sourceElevation,
+    };
+
+    const backend =
+        CONFIG.Canvas?.polygonBackends?.sight ??
+        CONFIG.Canvas?.polygonBackends?.vision ??
+        null;
+
+    if (backend && typeof backend.testCollision === "function") {
+        try {
+            const result = backend.testCollision(
+                elevatedOrigin,
+                elevatedDestination,
+                {
+                    type: "sight",
+                    mode: "any",
+                    source: sourceTokenObject,
+                }
+            );
+
+            return normalizeCollisionResult(result);
+        } catch (error) {
+            log("Проверка стены через polygonBackends завершилась ошибкой.", {
+                error,
+            });
+        }
+    }
+
+    const RayClass =
+        foundry.canvas?.geometry?.Ray ??
+        globalThis.Ray ??
+        null;
+
+    if (
+        RayClass &&
+        typeof canvas?.walls?.checkCollision === "function"
+    ) {
+        try {
+            const ray = new RayClass(elevatedOrigin, elevatedDestination);
+            const result = canvas.walls.checkCollision(ray, {
+                type: "sight",
+                mode: "any",
+            });
+
+            return normalizeCollisionResult(result);
+        } catch (error) {
+            log("Резервная проверка стены завершилась ошибкой.", { error });
+        }
+    }
+
+    return null;
+}
+
+function normalizeCollisionResult(result) {
+    if (typeof result === "boolean") return result;
+    if (Array.isArray(result)) return result.length > 0;
+    if (result === null || result === undefined) return false;
+    return Boolean(result);
+}
+
+function isPartyAllianceActor(actor) {
+    if (!actor) return false;
+
+    const alliance = String(
+        actor.alliance ??
+        actor.system?.details?.alliance ??
+        ""
+    ).toLocaleLowerCase();
+
+    if (alliance === "party") return true;
+
+    const parties = actor.parties;
+    if (parties instanceof Set) return parties.size > 0;
+    if (Array.isArray(parties)) return parties.length > 0;
+
+    return false;
+}
+
+/**
+ * Основная команда макроса Oracular Warning.
+ */
+async function useOracularWarning() {
+    const controlled = Array.from(canvas?.tokens?.controlled ?? []);
+
+    if (controlled.length !== 1) {
+        ui.notifications.warn(
+            "Выбери ровно один свой токен перед использованием Oracular Warning."
+        );
+        return;
+    }
+
+    const sourceTokenObject = controlled[0];
+    const sourceToken = sourceTokenObject.document;
+    const sourceActor = sourceToken.actor;
+
+    if (!sourceActor) {
+        ui.notifications.error(
+            "Не удалось получить актёра выбранного токена."
+        );
+        return;
+    }
+
+    if (!sourceActor.canUserModify(game.user, "update")) {
+        ui.notifications.warn(
+            `У тебя нет прав на изменение «${sourceActor.name}».`
+        );
+        return;
+    }
+
+    if (!hasOracularWarningFeat(sourceActor)) {
+        ui.notifications.warn(
+            `У «${sourceActor.name}» нет фиты Oracular Warning.`
+        );
+        return;
+    }
+
+    const curseboundStatus = getCurseboundStatus(sourceActor);
+
+    if (curseboundStatus.current >= curseboundStatus.maximum) {
+        ui.notifications.warn(
+            `Cursebound уже достиг максимума ${curseboundStatus.maximum} для текущего уровня персонажа.`
+        );
+        return;
+    }
+
+    if (!game.user.isGM && !game.users.activeGM) {
+        ui.notifications.error(
+            "Для применения эффекта к союзникам нужен активный ведущий."
+        );
+        return;
+    }
+
+    const recipientTokenObjects = Array.from(
+        canvas?.tokens?.placeables ?? []
+    ).filter((tokenObject) => {
+        const actor = tokenObject.actor;
+        if (!actor) return false;
+
+        if (tokenObject === sourceTokenObject) return true;
+        if (tokenObject.document?.hidden) return false;
+        if (!isPartyAllianceActor(actor)) return false;
+
+        const distance = measureTokenDistance(
+            sourceTokenObject,
+            tokenObject
+        );
+
+        if (!Number.isFinite(distance) || distance > 20) return false;
+
+        return hasOracularLineOfEffect(
+            sourceTokenObject,
+            tokenObject
+        );
+    });
+
+    if (!recipientTokenObjects.includes(sourceTokenObject)) {
+        recipientTokenObjects.unshift(sourceTokenObject);
+    }
+
+    const recipientTokenUuids = Array.from(
+        new Set(
+            recipientTokenObjects
+                .map((tokenObject) => tokenObject.document?.uuid)
+                .filter(Boolean)
+        )
+    );
+
+    const requestId = foundry.utils.randomID();
+    const payload = {
+        requestId,
+        sourceTokenUuid: sourceToken.uuid,
+        recipientTokenUuids,
+    };
+
+    try {
+        const result = game.user.isGM
+            ? await applyOracularWarningApplication({
+                  ...payload,
+                  requestingUserId: game.user.id,
+              })
+            : await sendOlegsQolSocketRequest(
+                  "applyOracularWarning",
+                  payload
+              );
+
+        if (!result?.ok) {
+            ui.notifications.warn(
+                result?.message ??
+                "Не удалось применить Oracular Warning."
+            );
+        }
+    } catch (error) {
+        console.error(
+            `${MODULE_TITLE} | Ошибка Oracular Warning.`,
+            error
+        );
+
+        ui.notifications.error(
+            "Применение Oracular Warning завершилось ошибкой. Подробности находятся в консоли F12."
+        );
+    }
+}
+
+/**
+ * Ведущий применяет штатный эффект ко всем отобранным токенам и повышает
+ * Cursebound персонажа-источника.
+ */
+async function applyOracularWarningApplication({
+    requestId,
+    requestingUserId,
+    sourceTokenUuid,
+    recipientTokenUuids,
+}) {
+    const requestingUser = game.users.get(requestingUserId);
+    const sourceToken = await resolveTokenUuid(sourceTokenUuid);
+    const sourceActor = sourceToken?.actor ?? null;
+
+    if (!requestingUser || !sourceToken || !sourceActor) {
+        return {
+            ok: false,
+            message: "Не удалось определить пользователя или выбранный токен.",
+        };
+    }
+
+    if (!sourceActor.canUserModify(requestingUser, "update")) {
+        return {
+            ok: false,
+            message: "У пользователя нет прав на выбранного персонажа.",
+        };
+    }
+
+    if (!hasOracularWarningFeat(sourceActor)) {
+        return {
+            ok: false,
+            message: "У выбранного персонажа нет фиты Oracular Warning.",
+        };
+    }
+
+    const curseboundStatus = getCurseboundStatus(sourceActor);
+    if (curseboundStatus.current >= curseboundStatus.maximum) {
+        return {
+            ok: false,
+            message:
+                `Cursebound уже достиг максимума ${curseboundStatus.maximum} ` +
+                "для текущего уровня персонажа.",
+        };
+    }
+
+    let effectTemplate;
+    let curseboundTemplate;
+
+    try {
+        [effectTemplate, curseboundTemplate] = await Promise.all([
+            findPf2eSystemItem({
+                cacheKey: "oracular-warning-effect",
+                preferredCollections: ["pf2e.feat-effects"],
+                names: ORACULAR_EFFECT_NAMES,
+                slugs: ORACULAR_EFFECT_SLUGS,
+                types: ["effect"],
+            }),
+            findPf2eSystemItem({
+                cacheKey: "cursebound",
+                preferredCollections: [
+                    "pf2e.conditionitems",
+                    "pf2e.feat-effects",
+                ],
+                names: CURSEBOUND_NAMES,
+                slugs: CURSEBOUND_SLUGS,
+                types: ["condition", "effect"],
+            }),
+        ]);
+    } catch (error) {
+        console.error(
+            `${MODULE_TITLE} | Ошибка поиска системных предметов Oracular Warning.`,
+            error
+        );
+    }
+
+    if (!effectTemplate) {
+        return {
+            ok: false,
+            message:
+                "В сборниках PF2e не найден «Effect: Oracular Warning».",
+        };
+    }
+
+    if (!curseboundTemplate) {
+        return {
+            ok: false,
+            message: "В сборниках PF2e не найден эффект Cursebound.",
+        };
+    }
+
+    const requestedUuids = Array.isArray(recipientTokenUuids)
+        ? recipientTokenUuids
+        : [];
+
+    const resolvedTokens = await Promise.all(
+        requestedUuids.map((uuid) => resolveTokenUuid(uuid))
+    );
+
+    const sourceSceneId = sourceToken.parent?.id ?? sourceToken.scene?.id ?? null;
+    const actorsByUuid = new Map();
+
+    actorsByUuid.set(sourceActor.uuid, {
+        actor: sourceActor,
+        token: sourceToken,
+    });
+
+    for (const token of resolvedTokens.filter(Boolean)) {
+        const actor = token.actor;
+        if (!actor) continue;
+
+        const tokenSceneId = token.parent?.id ?? token.scene?.id ?? null;
+        if (sourceSceneId && tokenSceneId !== sourceSceneId) continue;
+
+        const isSource = token.uuid === sourceToken.uuid;
+        if (!isSource && !isPartyAllianceActor(actor)) continue;
+
+        if (!actorsByUuid.has(actor.uuid)) {
+            actorsByUuid.set(actor.uuid, { actor, token });
+        }
+    }
+
+    const recipients = Array.from(actorsByUuid.values());
+    const effectTransactions = [];
+    let curseboundTransaction = null;
+
+    try {
+        for (const recipient of recipients) {
+            const transaction = await applyOracularEffectToActor({
+                actor: recipient.actor,
+                template: effectTemplate,
+                requestId,
+                sourceActorUuid: sourceActor.uuid,
+            });
+
+            effectTransactions.push(transaction);
+        }
+
+        curseboundTransaction = await increaseCursebound({
+            actor: sourceActor,
+            template: curseboundTemplate,
+        });
+
+        for (const transaction of effectTransactions) {
+            await finalizeOracularEffectTransaction(transaction);
+        }
+
+        await postOracularWarningChat({
+            sourceActor,
+            sourceToken,
+            recipientCount: recipients.length,
+        });
+
+        return {
+            ok: true,
+            recipientCount: recipients.length,
+        };
+    } catch (error) {
+        console.error(
+            `${MODULE_TITLE} | Не удалось завершить Oracular Warning.`,
+            error
+        );
+
+        await rollbackCurseboundTransaction(curseboundTransaction);
+
+        for (const transaction of effectTransactions.reverse()) {
+            await rollbackOracularEffectTransaction(transaction);
+        }
+
+        throw error;
+    }
+}
+
+async function applyOracularEffectToActor({
+    actor,
+    template,
+    requestId,
+    sourceActorUuid,
+}) {
+    const oldEffects = actor.items.filter((item) => {
+        const slug = getItemSlug(item);
+        const sourceId =
+            item.sourceId ??
+            item._stats?.compendiumSource ??
+            null;
+
+        return (
+            item.type === "effect" &&
+            (
+                sourceId === template.uuid ||
+                ORACULAR_EFFECT_SLUGS.includes(slug) ||
+                ORACULAR_EFFECT_NAMES.includes(item.name)
+            )
+        );
+    });
+
+    const source = template.toObject();
+    delete source._id;
+
+    source._stats = {
+        ...(source._stats ?? {}),
+        compendiumSource: template.uuid,
+    };
+
+    source.flags = foundry.utils.mergeObject(
+        source.flags ?? {},
+        {
+            [MODULE_ID]: {
+                oracularWarning: {
+                    feature: ORACULAR_FEATURE_ID,
+                    requestId,
+                    sourceActorUuid,
+                },
+            },
+        },
+        { inplace: false }
+    );
+
+    const [created] = await actor.createEmbeddedDocuments(
+        "Item",
+        [source]
+    );
+
+    if (!created) {
+        throw new Error(
+            `PF2e не создала Effect: Oracular Warning на «${actor.name}».`
+        );
+    }
+
+    return {
+        actor,
+        createdItemId: created.id,
+        oldItemIds: oldEffects.map((item) => item.id),
+    };
+}
+
+async function finalizeOracularEffectTransaction(transaction) {
+    if (!transaction?.actor || transaction.oldItemIds.length === 0) return;
+
+    const deletable = transaction.oldItemIds.filter(
+        (id) =>
+            id !== transaction.createdItemId &&
+            transaction.actor.items.has(id)
+    );
+
+    if (deletable.length > 0) {
+        await transaction.actor.deleteEmbeddedDocuments(
+            "Item",
+            deletable
+        );
+    }
+}
+
+async function rollbackOracularEffectTransaction(transaction) {
+    if (!transaction?.actor || !transaction.createdItemId) return;
+
+    if (transaction.actor.items.has(transaction.createdItemId)) {
+        await transaction.actor.deleteEmbeddedDocuments(
+            "Item",
+            [transaction.createdItemId]
+        );
+    }
+}
+
+async function postOracularWarningChat({
+    sourceActor,
+    sourceToken,
+    recipientCount,
+}) {
+    const content = `
+        <div class="olegs-qol oracular-warning-chat">
+            <h3>Oracular Warning</h3>
+            <p>Способность была применена.</p>
+            <p><strong>Эффект получили:</strong> ${recipientCount}</p>
+        </div>
+    `;
+
+    await ChatMessage.create({
+        speaker: ChatMessage.getSpeaker({
+            actor: sourceActor,
+            token: sourceToken,
+        }),
+        content,
+    });
+}
+
+/**
+ * Основная команда макроса Whispers of Weakness.
+ */
+async function useWhispersOfWeakness() {
+    const controlled = Array.from(canvas?.tokens?.controlled ?? []);
+    const targets = Array.from(game.user.targets ?? []);
+
+    if (controlled.length !== 1) {
+        ui.notifications.warn(
+            `выбери ровно один свой токен перед использованием Whispers of Weakness.`
+        );
+        return;
+    }
+
+    if (targets.length !== 1) {
+        ui.notifications.warn(
+            `назначь ровно одну цель перед использованием Whispers of Weakness.`
+        );
+        return;
+    }
+
+    const sourceTokenObject = controlled[0];
+    const targetTokenObject = targets[0];
+    const sourceToken = sourceTokenObject.document;
+    const targetToken = targetTokenObject.document;
+    const sourceActor = sourceToken.actor;
+    const targetActor = targetToken.actor;
+
+    if (!sourceActor || !targetActor) {
+        ui.notifications.error(
+            `не удалось получить актёра выбранного токена или цели.`
+        );
+        return;
+    }
+
+    if (!sourceActor.canUserModify(game.user, "update")) {
+        ui.notifications.warn(
+            `у тебя нет прав на изменение «${sourceActor.name}».`
+        );
+        return;
+    }
+
+    if (!hasWhispersOfWeaknessFeat(sourceActor)) {
+        ui.notifications.warn(
+            `У «${sourceActor.name}» нет фиты Whispers of Weakness.`
+        );
+        return;
+    }
+
+    const curseboundStatus = getCurseboundStatus(sourceActor);
+
+    if (curseboundStatus.current >= curseboundStatus.maximum) {
+        ui.notifications.warn(
+            `Cursebound уже достиг максимума ${curseboundStatus.maximum} для текущего уровня персонажа.`
+        );
+        return;
+    }
+
+    const distance = measureTokenDistance(sourceTokenObject, targetTokenObject);
+
+    if (!Number.isFinite(distance)) {
+        ui.notifications.error(
+            `не удалось измерить расстояние до цели.`
+        );
+        return;
+    }
+
+    if (distance > 60) {
+        ui.notifications.warn(
+            `цель находится дальше 60 футов.`
+        );
+        return;
+    }
+
+    const confirmed = await confirmWhispersOfWeakness();
+    if (!confirmed) return;
+
+    if (!game.user.isGM && !game.users.activeGM) {
+        ui.notifications.error(
+            `для чтения скрытых данных цели и наложения иммунитета нужен активный ведущий.`
+        );
+        return;
+    }
+
+    let whispersTemplate;
+    let curseboundTemplate;
+
+    try {
+        [whispersTemplate, curseboundTemplate] = await Promise.all([
+            findPf2eSystemItem({
+                cacheKey: "whispers-effect",
+                preferredCollections: ["pf2e.feat-effects"],
+                names: WHISPERS_EFFECT_NAMES,
+                slugs: WHISPERS_EFFECT_SLUGS,
+                types: ["effect"],
+            }),
+            findPf2eSystemItem({
+                cacheKey: "cursebound",
+                preferredCollections: ["pf2e.conditionitems", "pf2e.feat-effects"],
+                names: CURSEBOUND_NAMES,
+                slugs: CURSEBOUND_SLUGS,
+                types: ["condition", "effect"],
+            }),
+        ]);
+    } catch (error) {
+        console.error(`${MODULE_TITLE} | Ошибка поиска системных эффектов.`, error);
+    }
+
+    if (!whispersTemplate) {
+        ui.notifications.error(
+            `в сборниках PF2e не найден «Effect: Whispers of Weakness».`
+        );
+        return;
+    }
+
+    if (!curseboundTemplate) {
+        ui.notifications.error(
+            `в сборниках PF2e не найден эффект Cursebound.`
+        );
+        return;
+    }
+
+    const requestId = foundry.utils.randomID();
+    const targetPreparation = game.user.isGM
+        ? await prepareWhispersTargetApplication({
+              requestId,
+              requestingUserId: game.user.id,
+              sourceTokenUuid: sourceToken.uuid,
+              targetTokenUuid: targetToken.uuid,
+          })
+        : await sendOlegsQolSocketRequest("prepareWhispersTarget", {
+              requestId,
+              sourceTokenUuid: sourceToken.uuid,
+              targetTokenUuid: targetToken.uuid,
+          });
+
+    if (!targetPreparation?.ok) {
+        const message =
+            targetPreparation?.code === "immune"
+                ? "цель уже имеет иммунитет к повторному применению Whispers of Weakness этим персонажем."
+                : targetPreparation?.message ??
+                  "Не удалось подготовить цель для Whispers of Weakness.";
+
+        ui.notifications.warn(`${message}`);
+        return;
+    }
+
+    let whispersTransaction = null;
+    let curseboundTransaction = null;
+
+    try {
+        // Повторно фиксируем исходную цель на случай, если пользователь
+        // успел изменить таргет, пока ведущий обрабатывал запрос.
+        targetTokenObject.setTarget(true, {
+            user: game.user,
+            releaseOthers: true,
+            groupSelection: false,
+        });
+
+        whispersTransaction = await applyWhispersEffectToSource({
+            sourceActor,
+            sourceToken,
+            targetActor,
+            targetToken,
+            template: whispersTemplate,
+        });
+
+        curseboundTransaction = await increaseCursebound({
+            actor: sourceActor,
+            template: curseboundTemplate,
+        });
+
+        await finalizeWhispersEffectTransaction(whispersTransaction);
+
+        await postWhispersOfWeaknessChat({
+            sourceActor,
+            sourceToken,
+            weaknessTypes: targetPreparation.weaknessTypes ?? [],
+            lowestSave: targetPreparation.lowestSave,
+        });
+
+    } catch (error) {
+        console.error(`${MODULE_TITLE} | Ошибка Whispers of Weakness.`, error);
+
+        await rollbackCurseboundTransaction(curseboundTransaction);
+        await rollbackWhispersEffectTransaction(whispersTransaction);
+
+        const rollbackPayload = {
+            requestId,
+            targetTokenUuid: targetToken.uuid,
+            sourceActorUuid: sourceActor.uuid,
+            immunityItemId: targetPreparation.immunityItemId,
+        };
+
+        if (game.user.isGM) {
+            await rollbackWhispersTargetApplication(rollbackPayload);
+        } else {
+            try {
+                await sendOlegsQolSocketRequest(
+                    "rollbackWhispersTarget",
+                    rollbackPayload
+                );
+            } catch (rollbackError) {
+                console.error(
+                    `${MODULE_TITLE} | Не удалось откатить иммунитет Whispers of Weakness.`,
+                    rollbackError
+                );
+            }
+        }
+
+        ui.notifications.error(
+            `применение Whispers of Weakness завершилось ошибкой. Подробности находятся в консоли F12.`
+        );
+    }
+}
+
+/**
+ * Ведущий читает скрытые характеристики цели и резервирует применение,
+ * сразу создавая персональный суточный иммунитет.
+ */
+async function prepareWhispersTargetApplication({
+    requestId,
+    requestingUserId,
+    sourceTokenUuid,
+    targetTokenUuid,
+}) {
+    const requestingUser = game.users.get(requestingUserId);
+    const sourceToken = await resolveTokenUuid(sourceTokenUuid);
+    const targetToken = await resolveTokenUuid(targetTokenUuid);
+    const sourceActor = sourceToken?.actor ?? null;
+    const targetActor = targetToken?.actor ?? null;
+
+    if (!requestingUser || !sourceActor || !targetActor) {
+        return {
+            ok: false,
+            code: "invalid-documents",
+            message: "не удалось определить пользователя, исходный токен или цель.",
+        };
+    }
+
+    if (!sourceActor.canUserModify(requestingUser, "update")) {
+        return {
+            ok: false,
+            code: "permission",
+            message: `у пользователя нет прав на «${sourceActor.name}».`,
+        };
+    }
+
+    const existingImmunities = targetActor.items.filter((item) => {
+        const flag = item.getFlag(MODULE_ID, "whispersOfWeaknessImmunity");
+        return (
+            item.type === "effect" &&
+            flag?.feature === WHISPERS_FEATURE_ID &&
+            flag?.sourceActorUuid === sourceActor.uuid
+        );
+    });
+
+    const activeImmunity = existingImmunities.find((item) => !item.isExpired);
+    if (activeImmunity) {
+        return {
+            ok: false,
+            code: "immune",
+            message: `цель уже имеет персональный иммунитет к этой способности.`,
+        };
+    }
+
+    const expiredIds = existingImmunities
+        .filter((item) => item.isExpired)
+        .map((item) => item.id);
+
+    if (expiredIds.length > 0) {
+        await targetActor.deleteEmbeddedDocuments("Item", expiredIds);
+    }
+
+    const weaknessTypes = getTargetWeaknessTypes(targetActor);
+    const lowestSave = chooseRandomLowestSave(targetActor);
+
+    if (!lowestSave) {
+        return {
+            ok: false,
+            code: "saves-unavailable",
+            message: "не удалось прочитать спасброски цели.",
+        };
+    }
+
+    const [immunity] = await targetActor.createEmbeddedDocuments("Item", [
+        createWhispersImmunitySource({
+            requestId,
+            sourceActor,
+            sourceToken,
+            targetActor,
+            targetToken,
+        }),
+    ]);
+
+    if (!immunity) {
+        return {
+            ok: false,
+            code: "immunity-create-failed",
+            message: "не удалось создать Whispers of Weakness Immunity.",
+        };
+    }
+
+    return {
+        ok: true,
+        weaknessTypes,
+        lowestSave,
+        immunityItemId: immunity.id,
+    };
+}
+
+async function rollbackWhispersTargetApplication({
+    requestId,
+    targetTokenUuid,
+    sourceActorUuid,
+    immunityItemId,
+}) {
+    const targetToken = await resolveTokenUuid(targetTokenUuid);
+    const targetActor = targetToken?.actor ?? null;
+    if (!targetActor) return { ok: false };
+
+    const immunity = targetActor.items.find((item) => {
+        const flag = item.getFlag(MODULE_ID, "whispersOfWeaknessImmunity");
+        return (
+            item.id === immunityItemId &&
+            flag?.feature === WHISPERS_FEATURE_ID &&
+            flag?.sourceActorUuid === sourceActorUuid &&
+            flag?.requestId === requestId
+        );
+    });
+
+    if (immunity) {
+        await immunity.delete();
+    }
+
+    return { ok: true };
+}
+
+function createWhispersImmunitySource({
+    requestId,
+    sourceActor,
+    sourceToken,
+    targetActor,
+    targetToken,
+}) {
+    return {
+        name: "Whispers of Weakness Immunity",
+        type: "effect",
+        img: WHISPERS_ICON,
+        system: {
+            description: {
+                value:
+                    `<p>Цель имеет иммунитет к повторному применению ` +
+                    `Whispers of Weakness этим персонажем в течение 1 дня.</p>`,
+                gm: "",
+            },
+            rules: [],
+            slug: WHISPERS_IMMUNITY_SLUG,
+            level: { value: 1 },
+            traits: {
+                value: ["cursebound", "divine"],
+                otherTags: [],
+            },
+            duration: {
+                value: 1,
+                unit: "days",
+                expiry: "turn-start",
+                sustained: false,
+            },
+            tokenIcon: { show: true },
+            unidentified: false,
+            fromSpell: false,
+            badge: null,
+            context: null,
+        },
+        flags: {
+            [MODULE_ID]: {
+                whispersOfWeaknessImmunity: {
+                    feature: WHISPERS_FEATURE_ID,
+                    requestId,
+                    sourceActorUuid: sourceActor.uuid,
+                    sourceTokenUuid: sourceToken.uuid,
+                    targetActorUuid: targetActor.uuid,
+                    targetTokenUuid: targetToken.uuid,
+                    appliedAt: Number(game.time?.worldTime ?? 0),
+                },
+            },
+        },
+    };
+}
+
+/**
+ * Копирует штатный системный эффект на пользователя. Существующие старые
+ * копии удаляются только после полного успеха транзакции.
+ */
+async function applyWhispersEffectToSource({
+    sourceActor,
+    sourceToken,
+    targetActor,
+    targetToken,
+    template,
+}) {
+    const oldEffects = sourceActor.items.filter((item) => {
+        const slug = getItemSlug(item);
+        const sourceId = item.sourceId ?? item._stats?.compendiumSource ?? null;
+        return (
+            item.type === "effect" &&
+            (
+                sourceId === template.uuid ||
+                WHISPERS_EFFECT_SLUGS.includes(slug) ||
+                WHISPERS_EFFECT_NAMES.includes(item.name)
+            )
+        );
+    });
+
+    const source = template.toObject();
+    delete source._id;
+
+    source._stats = {
+        ...(source._stats ?? {}),
+        compendiumSource: template.uuid,
+    };
+
+    source.flags = foundry.utils.mergeObject(
+        source.flags ?? {},
+        {
+            [MODULE_ID]: {
+                whispersOfWeakness: {
+                    feature: WHISPERS_FEATURE_ID,
+                    sourceActorUuid: sourceActor.uuid,
+                    sourceTokenUuid: sourceToken.uuid,
+                    targetActorUuid: targetActor.uuid,
+                    targetTokenUuid: targetToken.uuid,
+                },
+            },
+        },
+        { inplace: false }
+    );
+
+    const [created] = await sourceActor.createEmbeddedDocuments("Item", [source]);
+    if (!created) {
+        throw new Error("PF2e не создала Effect: Whispers of Weakness.");
+    }
+
+    return {
+        actor: sourceActor,
+        createdItemId: created.id,
+        oldItemIds: oldEffects.map((item) => item.id),
+    };
+}
+
+async function finalizeWhispersEffectTransaction(transaction) {
+    if (!transaction?.actor || transaction.oldItemIds.length === 0) return;
+
+    const deletable = transaction.oldItemIds.filter(
+        (id) => id !== transaction.createdItemId && transaction.actor.items.has(id)
+    );
+
+    if (deletable.length > 0) {
+        await transaction.actor.deleteEmbeddedDocuments("Item", deletable);
+    }
+}
+
+async function rollbackWhispersEffectTransaction(transaction) {
+    if (!transaction?.actor || !transaction.createdItemId) return;
+    if (transaction.actor.items.has(transaction.createdItemId)) {
+        await transaction.actor.deleteEmbeddedDocuments("Item", [
+            transaction.createdItemId,
+        ]);
+    }
+}
+
+/**
+ * Повышает штатный Cursebound на одну ступень либо создаёт его со значением 1.
+ */
+async function increaseCursebound({ actor, template }) {
+    const status = getCurseboundStatus(actor);
+    const existing = status.item;
+    const maximum = status.maximum;
+
+    if (status.current >= maximum) {
+        throw new Error(
+            `Cursebound уже достиг максимума ${maximum} для уровня персонажа.`
+        );
+    }
+
+    if (existing) {
+        const valuePath = getCurseboundValuePath(existing);
+        const next = Math.min(maximum, status.current + 1);
+
+        await existing.update({
+            [valuePath]: next,
+        });
+
+        return {
+            actor,
+            mode: "updated",
+            itemId: existing.id,
+            previousValue: status.current,
+            valuePath,
+        };
+    }
+
+    const source = template.toObject();
+    delete source._id;
+
+    source._stats = {
+        ...(source._stats ?? {}),
+        compendiumSource: template.uuid,
+    };
+
+    source.system = foundry.utils.deepClone(source.system ?? {});
+
+    const valuePath =
+        source.type === "condition" ||
+        source.system?.value?.isValued !== undefined ||
+        source.system?.value?.value !== undefined
+            ? "system.value.value"
+            : "system.badge.value";
+
+    if (valuePath === "system.value.value") {
+        source.system.value = {
+            ...(source.system.value ?? {}),
+            value: 1,
+        };
+    } else {
+        source.system.badge = {
+            ...(source.system.badge ?? {}),
+            value: 1,
+        };
+    }
+
+    const [created] = await actor.createEmbeddedDocuments("Item", [source]);
+    if (!created) {
+        throw new Error("PF2e не создала Cursebound.");
+    }
+
+    return {
+        actor,
+        mode: "created",
+        itemId: created.id,
+        previousValue: 0,
+        valuePath,
+    };
+}
+
+function getCurseboundStatus(actor) {
+    const item = findCurseboundItem(actor);
+    const current = item ? getCurseboundValue(item, actor) : 0;
+    const maximum = getCurseboundMaximumForActor(actor);
+
+    return {
+        item,
+        current,
+        maximum,
+        actorLevel: getActorLevel(actor),
+    };
+}
+
+function findCurseboundItem(actor) {
+    return (
+        actor?.items?.find((item) => {
+            const slug = getItemSlug(item);
+            return (
+                CURSEBOUND_SLUGS.includes(slug) ||
+                CURSEBOUND_NAMES.includes(item.name)
+            );
+        }) ?? null
+    );
+}
+
+function getActorLevel(actor) {
+    const candidates = [
+        actor?.level,
+        actor?.system?.details?.level?.value,
+        actor?.system?.details?.level,
+        actor?.system?.level?.value,
+        actor?.system?.level,
+    ];
+
+    for (const candidate of candidates) {
+        const level = Number(candidate);
+        if (Number.isFinite(level) && level >= 0) return level;
+    }
+
+    return 1;
+}
+
+function getCurseboundMaximumForActor(actor) {
+    const level = getActorLevel(actor);
+
+    if (level <= 10) return 2;
+    if (level <= 16) return 3;
+    return 4;
+}
+
+function getCurseboundValuePath(item) {
+    if (
+        item.type === "condition" ||
+        item.system?.value?.isValued !== undefined ||
+        item.system?.value?.value !== undefined
+    ) {
+        return "system.value.value";
+    }
+
+    return "system.badge.value";
+}
+
+function getCurseboundValue(item, actor) {
+    const candidates = [
+        item.system?.value?.value,
+        item.value,
+        item.system?.badge?.value,
+        actor.conditions?.cursebound?.value,
+        actor.conditions?.get?.("cursebound")?.value,
+    ];
+
+    for (const candidate of candidates) {
+        const number = Number(candidate);
+        if (Number.isFinite(number) && number >= 0) return number;
+    }
+
+    return 1;
+}
+
+async function rollbackCurseboundTransaction(transaction) {
+    if (!transaction?.actor || !transaction.itemId) return;
+
+    const item = transaction.actor.items.get(transaction.itemId);
+    if (!item) return;
+
+    if (transaction.mode === "created") {
+        await item.delete();
+    } else if (transaction.mode === "updated") {
+        await item.update({
+            [transaction.valuePath ?? getCurseboundValuePath(item)]:
+                transaction.previousValue,
+        });
+    }
+}
+
+function getTargetWeaknessTypes(actor) {
+    const raw =
+        actor.system?.attributes?.weaknesses ??
+        actor.attributes?.weaknesses ??
+        [];
+
+    const weaknesses = Array.isArray(raw) ? raw : Array.from(raw ?? []);
+    const types = weaknesses
+        .map((entry) => {
+            if (typeof entry === "string") return entry;
+
+            const type =
+                entry?.type ??
+                entry?.slug ??
+                entry?.name ??
+                entry?.label ??
+                null;
+
+            if (type === "custom") {
+                return (
+                    entry?.custom?.label ??
+                    entry?.custom ??
+                    entry?.label ??
+                    "custom"
+                );
+            }
+
+            return type;
+        })
+        .filter((type) => typeof type === "string" && type.trim().length > 0)
+        .map((type) => type.trim());
+
+    return Array.from(new Set(types));
+}
+
+function chooseRandomLowestSave(actor) {
+    const saves = ["fortitude", "reflex", "will"]
+        .map((key) => ({
+            key,
+            modifier: getSaveModifier(actor, key),
+        }))
+        .filter((save) => Number.isFinite(save.modifier));
+
+    if (saves.length === 0) return null;
+
+    const minimum = Math.min(...saves.map((save) => save.modifier));
+    const tied = saves.filter((save) => save.modifier === minimum);
+
+    return tied[Math.floor(Math.random() * tied.length)]?.key ?? null;
+}
+
+function getSaveModifier(actor, key) {
+    const candidates = [
+        actor.saves?.[key]?.mod,
+        actor.saves?.[key]?.modifier,
+        actor.system?.saves?.[key]?.mod,
+        actor.system?.saves?.[key]?.value,
+    ];
+
+    for (const candidate of candidates) {
+        const number = Number(candidate);
+        if (Number.isFinite(number)) return number;
+    }
+
+    return Number.NaN;
+}
+
+async function postWhispersOfWeaknessChat({
+    sourceActor,
+    sourceToken,
+    weaknessTypes,
+    lowestSave,
+}) {
+    const weaknesses =
+        weaknessTypes.length > 0
+            ? weaknessTypes
+                  .map((type) => localizeWeaknessType(type))
+                  .map(escapeHtml)
+                  .join(", ")
+            : "отсутствуют";
+
+    const saveLabel = {
+        fortitude: "Стойкость",
+        reflex: "Рефлекс",
+        will: "Воля",
+    }[lowestSave] ?? "не определён";
+
+    const content = `
+        <div class="olegs-qol whispers-of-weakness-chat">
+            <h3>Whispers of Weakness</h3>
+            <p><strong>Слабости:</strong> ${weaknesses}</p>
+            <p><strong>Самый низкий спасбросок:</strong> ${saveLabel}</p>
+        </div>
+    `;
+
+    await ChatMessage.create({
+        speaker: ChatMessage.getSpeaker({
+            actor: sourceActor,
+            token: sourceToken,
+        }),
+        content,
+    });
+}
+
+function localizeWeaknessType(type) {
+    const normalized = String(type ?? "").trim();
+    const configs = [
+        CONFIG.PF2E?.weaknessTypes,
+        CONFIG.PF2E?.damageTypes,
+        CONFIG.PF2E?.resistanceTypes,
+        CONFIG.PF2E?.iwrTypes,
+        CONFIG.PF2E?.materialDamageEffects,
+    ];
+
+    for (const config of configs) {
+        const value = config?.[normalized];
+        if (typeof value !== "string") continue;
+
+        const localized = game.i18n.localize(value);
+        if (localized && localized !== value) return localized;
+        if (value) return value;
+    }
+
+    return normalized
+        .replaceAll("-", " ")
+        .replace(/\b\p{L}/gu, (letter) => letter.toUpperCase());
+}
+
+function confirmWhispersOfWeakness() {
+    const DialogClass = foundry.appv1?.api?.Dialog ?? globalThis.Dialog;
+    if (!DialogClass) {
+        ui.notifications.error(`класс диалога Foundry не найден.`);
+        return Promise.resolve(false);
+    }
+
+    return new Promise((resolve) => {
+        let settled = false;
+        const finish = (value) => {
+            if (settled) return;
+            settled = true;
+            resolve(value);
+        };
+
+        new DialogClass({
+            title: "Whispers of Weakness",
+            content:
+                `<p>Хотите ли вы применить на цель Whispers of Weakness?</p>`,
+            buttons: {
+                yes: {
+                    icon: '<i class="fa-solid fa-check"></i>',
+                    label: "Да",
+                    callback: () => finish(true),
+                },
+                no: {
+                    icon: '<i class="fa-solid fa-xmark"></i>',
+                    label: "Нет",
+                    callback: () => finish(false),
+                },
+            },
+            default: "yes",
+            close: () => finish(false),
+        }).render(true);
+    });
+}
+
+/**
+ * Ищет штатный PF2e Item по стабильному slug и резервно по названию.
+ * UUID не зашивается в модуль, поэтому обновление локализации не ломает поиск.
+ */
+async function findPf2eSystemItem({
+    cacheKey,
+    preferredCollections = [],
+    names = [],
+    slugs = [],
+    types = [],
+}) {
+    const cached = systemItemCache.get(cacheKey);
+    if (cached) return cached;
+
+    const preferred = preferredCollections
+        .map((collection) => game.packs.get(collection))
+        .filter(Boolean);
+
+    const other = game.packs.filter(
+        (pack) =>
+            pack.documentName === "Item" &&
+            pack.metadata?.packageName === "pf2e" &&
+            !preferred.includes(pack)
+    );
+
+    const packs = [...preferred, ...other];
+    const normalizedNames = names.map((name) => name.toLocaleLowerCase());
+    const normalizedSlugs = slugs.map((slug) => slug.toLocaleLowerCase());
+
+    for (const pack of packs) {
+        if (pack.documentName !== "Item") continue;
+
+        let index;
+        try {
+            index = await pack.getIndex({ fields: ["system.slug", "type"] });
+        } catch (error) {
+            log("Не удалось прочитать индекс сборника PF2e.", {
+                collection: pack.collection,
+                error,
+            });
+            continue;
+        }
+
+        const entry = index.find((candidate) => {
+            const candidateType = String(candidate.type ?? "");
+            if (types.length > 0 && !types.includes(candidateType)) return false;
+
+            const name = String(candidate.name ?? "").toLocaleLowerCase();
+            const slug = String(candidate.system?.slug ?? "").toLocaleLowerCase();
+
+            return normalizedNames.includes(name) || normalizedSlugs.includes(slug);
+        });
+
+        if (!entry) continue;
+
+        const document = await pack.getDocument(entry._id);
+        if (document) {
+            systemItemCache.set(cacheKey, document);
+            return document;
+        }
+    }
+
+    return null;
+}
+
+function getItemSlug(item) {
+    return String(item?.slug ?? item?.system?.slug ?? "").toLocaleLowerCase();
+}
+
+/**
+ * Нативный обмен с активным ведущим без внешней зависимости SocketLib.
+ */
+function sendOlegsQolSocketRequest(action, payload) {
+    const requestId = payload.requestId ?? foundry.utils.randomID();
+
+    return new Promise((resolve, reject) => {
+        const timeout = window.setTimeout(() => {
+            pendingSocketRequests.delete(requestId);
+            reject(
+                new Error(
+                    `Ведущий не ответил на запрос ${action} в течение 20 секунд.`
+                )
+            );
+        }, 20_000);
+
+        pendingSocketRequests.set(requestId, {
+            resolve,
+            reject,
+            timeout,
+        });
+
+        game.socket.emit(SOCKET_CHANNEL, {
+            type: "request",
+            action,
+            requestId,
+            senderId: game.user.id,
+            payload: {
+                ...payload,
+                requestId,
+            },
+        });
+    });
+}
+
+async function handleOlegsQolSocketMessage(message) {
+    if (!message || typeof message !== "object") return;
+
+    if (
+        message.type === "response" &&
+        message.recipientId === game.user.id
+    ) {
+        const pending = pendingSocketRequests.get(message.requestId);
+        if (!pending) return;
+
+        window.clearTimeout(pending.timeout);
+        pendingSocketRequests.delete(message.requestId);
+
+        if (message.ok) {
+            pending.resolve(message.result);
+        } else {
+            pending.reject(new Error(message.error ?? "Неизвестная ошибка ведущего."));
+        }
+        return;
+    }
+
+    if (message.type !== "request") return;
+    if (!game.user.isGM || game.users.activeGM !== game.user) return;
+
+    let result;
+
+    try {
+        if (message.action === "prepareWhispersTarget") {
+            result = await prepareWhispersTargetApplication({
+                ...message.payload,
+                requestingUserId: message.senderId,
+            });
+        } else if (message.action === "rollbackWhispersTarget") {
+            result = await rollbackWhispersTargetApplication(message.payload);
+        } else if (message.action === "applyOracularWarning") {
+            result = await applyOracularWarningApplication({
+                ...message.payload,
+                requestingUserId: message.senderId,
+            });
+        } else if (
+            message.action === "applyTelekineticManeuverOutcome"
+        ) {
+            result = await applyTelekineticManeuverOutcome({
+                ...message.payload,
+                requestingUserId: message.senderId,
+            });
+        } else {
+            throw new Error(`Неизвестное действие сокета: ${message.action}`);
+        }
+
+        game.socket.emit(SOCKET_CHANNEL, {
+            type: "response",
+            requestId: message.requestId,
+            recipientId: message.senderId,
+            ok: true,
+            result,
+        });
+    } catch (error) {
+        console.error(`${MODULE_TITLE} | Ошибка сокет-запроса.`, error);
+
+        game.socket.emit(SOCKET_CHANNEL, {
+            type: "response",
+            requestId: message.requestId,
+            recipientId: message.senderId,
+            ok: false,
+            error: error.message,
+        });
+    }
+}
+
+async function resolveTokenUuid(uuid) {
+    const document = await fromUuid(uuid);
+    if (document?.documentName === "Token") return document;
+    if (document?.document?.documentName === "Token") return document.document;
+    return null;
+}
+
+async function ensureMacroCompendium() {
+    const pack = game.packs.get(MACRO_PACK_ID);
+
+    if (!pack) {
+        console.error(`${MODULE_TITLE} | Не найден сборник ${MACRO_PACK_ID}.`);
+        ui.notifications.error(
+            "Не найден сборник макросов. Переустанови модуль."
+        );
+        return;
+    }
+
+    const sources = [
+        getWhispersMacroSource(),
+        getOracularMacroSource(),
+    ];
+
+    const index = await pack.getIndex();
+    const missingSources = sources.filter((source) => {
+        return !(
+            index.get(source._id) ??
+            index.find((entry) => entry.name === source.name)
+        );
+    });
+
+    if (missingSources.length === 0) return;
+
+    const wasLocked = pack.locked;
+
+    try {
+        if (wasLocked) await pack.configure({ locked: false });
+
+        for (const source of missingSources) {
+            await pack.documentClass.create(source, {
+                pack: MACRO_PACK_ID,
+                keepId: true,
+            });
+        }
+
+        await pack.getIndex();
+
+        console.info(
+            `${MODULE_TITLE} | Недостающие макросы восстановлены в сборнике.`
+        );
+    } catch (error) {
+        console.error(
+            `${MODULE_TITLE} | Не удалось восстановить макросы в сборнике.`,
+            error
+        );
+        ui.notifications.error(
+            "Сборник макросов неполон и не может быть восстановлен автоматически."
+        );
+    } finally {
+        if (wasLocked && !pack.locked) {
+            await pack.configure({ locked: true });
+        }
+    }
+}
+
+function getWhispersMacroSource() {
+    return {
+        _id: WHISPERS_MACRO_ID,
+        name: WHISPERS_MACRO_NAME,
+        type: "script",
+        img: WHISPERS_ICON,
+        command:
+            `game.modules.get("${MODULE_ID}")?.api?.useWhispersOfWeakness();`,
+        scope: "global",
+        ownership: {
+            default: CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER,
+        },
+        flags: {},
+    };
+}
+
+function getOracularMacroSource() {
+    return {
+        _id: ORACULAR_MACRO_ID,
+        name: ORACULAR_MACRO_NAME,
+        type: "script",
+        img: ORACULAR_ICON,
+        command:
+            `game.modules.get("${MODULE_ID}")?.api?.useOracularWarning();`,
+        scope: "global",
+        ownership: {
+            default: CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER,
+        },
+        flags: {},
+    };
+}
+
+/**
+ * Удаляет только автоматически созданный мировой макрос прошлой сборки.
+ * Импортированные игроками копии с новым названием не затрагиваются.
+ */
+async function removeLegacyWhispersWorldMacro() {
+    const generatedCommand =
+        `game.modules.get("${MODULE_ID}")?.api?.useWhispersOfWeakness();`;
+
+    const macros = game.macros.filter((macro) => {
+        if (macro.type !== "script") return false;
+
+        return (
+            macro.name === LEGACY_WHISPERS_MACRO_NAME &&
+            String(macro.command ?? "").trim() === generatedCommand
+        );
+    });
+
+    for (const macro of macros) {
+        await macro.delete();
+        console.info(
+            `${MODULE_TITLE} | Удалён устаревший мировой макрос «${macro.name}».`
+        );
+    }
+}
+
+function escapeHtml(value) {
+    return String(value ?? "")
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;")
+        .replaceAll("'", "&#039;");
+}
+
+
+
+/**
+ * Автоматически обрабатывает результат спасброска, сделанного кнопкой из
+ * карточки Bloodspray Curse.
+ *
+ * Обработку выполняет активный ведущий. Если ведущего нет, её может выполнить
+ * автор броска, только когда у него есть права на актёра спасброска.
+ */
+function handleBloodspraySavingThrowMessage(message, _options, userId) {
+    if (!isBloodspraySavingThrowMessage(message)) return;
+    if (processedBloodspraySaveMessages.has(message.id)) return;
+
+    const targetActor = message.speakerActor ?? null;
+    if (!targetActor) {
+        log("Bloodspray Curse: у карточки спасброска не найден актёр.", {
+            messageId: message.id,
+        });
+        return;
+    }
+
+    const activeGM = game.users.activeGM ?? null;
+    const isExecutor = activeGM
+        ? activeGM === game.user
+        : userId === game.user.id &&
+          targetActor.canUserModify(game.user, "update");
+
+    if (!isExecutor) return;
+
+    processedBloodspraySaveMessages.add(message.id);
+
+    window.setTimeout(async () => {
+        try {
+            await processBloodspraySavingThrowMessage(message);
+        } catch (error) {
+            console.error(
+                `${MODULE_TITLE} | Ошибка автоматического применения Bloodspray Curse.`,
+                error
+            );
+
+            ui.notifications.error(
+                "Не удалось автоматически применить Bloodspray Curse. Резервный эффект из сборника остаётся доступен."
+            );
+        }
+    }, 0);
+}
+
+function isBloodspraySavingThrowMessage(message) {
+    const context = message?.flags?.pf2e?.context ?? null;
+    if (context?.type !== "saving-throw") return false;
+
+    const outcome = normalizeBloodspraySaveOutcome(
+        context.outcome ??
+        degreeOfSuccessStringFromRoll(message?.rolls?.[0])
+    );
+    if (!outcome) return false;
+
+    const origin = message?.flags?.pf2e?.origin ?? null;
+    if (origin?.type && origin.type !== "spell") return false;
+
+    const sourceMessage = origin?.messageId
+        ? game.messages.get(origin.messageId) ?? null
+        : null;
+
+    if (
+        sourceMessage &&
+        sourceMessage.flags?.pf2e?.context?.type !== "spell-cast"
+    ) {
+        return false;
+    }
+
+    const spell =
+        sourceMessage?.item ??
+        message.item ??
+        resolveBloodsprayOriginItem(origin);
+
+    return isBloodsprayCurseSpell(spell);
+}
+
+function isBloodsprayCurseSpell(item) {
+    if (!item || item.type !== "spell") return false;
+
+    const slug = getItemSlug(item);
+    const name = String(item.name ?? "")
+        .trim()
+        .toLocaleLowerCase();
+
+    return (
+        BLOODSPRAY_SPELL_SLUGS.includes(slug) ||
+        BLOODSPRAY_SPELL_NAMES.some(
+            (spellName) =>
+                spellName.toLocaleLowerCase() === name
+        )
+    );
+}
+
+function resolveBloodsprayOriginItem(origin) {
+    const uuid = String(origin?.uuid ?? "");
+    if (!uuid || uuid.startsWith("Compendium.")) return null;
+
+    try {
+        return fromUuidSync(uuid);
+    } catch (_error) {
+        return null;
+    }
+}
+
+async function processBloodspraySavingThrowMessage(message) {
+    const context = message.flags?.pf2e?.context ?? null;
+    const origin = message.flags?.pf2e?.origin ?? null;
+    const sourceMessage = origin?.messageId
+        ? game.messages.get(origin.messageId) ?? null
+        : null;
+
+    const spell =
+        sourceMessage?.item ??
+        message.item ??
+        resolveBloodsprayOriginItem(origin);
+
+    if (!isBloodsprayCurseSpell(spell)) return;
+
+    const targetActor = message.speakerActor ?? null;
+    if (!targetActor) {
+        throw new Error(
+            "Не удалось определить актёра, выполнившего спасбросок."
+        );
+    }
+
+    const rawOutcome =
+        context?.outcome ??
+        degreeOfSuccessStringFromRoll(message.rolls?.[0]);
+
+    const outcome = normalizeBloodspraySaveOutcome(rawOutcome);
+    if (!outcome) {
+        throw new Error(
+            "PF2e не передала степень успеха спасброска."
+        );
+    }
+
+    const castRank = getBloodsprayCastRank({
+        origin,
+        sourceMessage,
+        spell,
+    });
+
+    const sourceMessageId =
+        origin?.messageId ??
+        sourceMessage?.id ??
+        null;
+
+    if (outcome === "criticalSuccess") {
+        // Ничего не создаём. При перебросе удаляем только эффект,
+        // автоматически созданный этим же конкретным сотворением.
+        if (sourceMessageId) {
+            await removeAutomatedBloodsprayCurseForSource(
+                targetActor,
+                sourceMessageId
+            );
+        }
+
+        log("Bloodspray Curse: критический успех, эффект не создан.", {
+            messageId: message.id,
+            sourceMessageId,
+            targetActorUuid: targetActor.uuid,
+            castRank,
+        });
+        return;
+    }
+
+    const configuredOutcome =
+        outcome === "success"
+            ? "success"
+            : "failure";
+
+    await createAutomatedBloodsprayEffect(targetActor, {
+        outcome: configuredOutcome,
+        castRank,
+        sourceMessageId,
+        sourceActorUuid:
+            sourceMessage?.speakerActor?.uuid ??
+            origin?.actor ??
+            null,
+        sourceTokenUuid:
+            sourceMessage?.token?.uuid ??
+            context?.origin?.token ??
+            null,
+        targetTokenUuid:
+            message.token?.uuid ??
+            context?.target?.token ??
+            context?.token ??
+            null,
+        saveMessageId: message.id,
+        saveOutcome: outcome,
+    });
+
+    log("Bloodspray Curse автоматически настроен по спасброску.", {
+        messageId: message.id,
+        sourceMessageId,
+        targetActorUuid: targetActor.uuid,
+        saveOutcome: outcome,
+        configuredOutcome,
+        castRank,
+        dice: diceForAutomaticBloodsprayRank(castRank),
+    });
+}
+
+function normalizeBloodspraySaveOutcome(outcome) {
+    const normalized = String(outcome ?? "")
+        .trim()
+        .replaceAll("-", "")
+        .replaceAll("_", "")
+        .toLocaleLowerCase();
+
+    return {
+        criticalsuccess: "criticalSuccess",
+        success: "success",
+        failure: "failure",
+        criticalfailure: "criticalFailure",
+    }[normalized] ?? null;
+}
+
+function degreeOfSuccessStringFromRoll(roll) {
+    const degree = Number(roll?.options?.degreeOfSuccess);
+
+    return {
+        0: "criticalFailure",
+        1: "failure",
+        2: "success",
+        3: "criticalSuccess",
+    }[degree] ?? null;
+}
+
+function getBloodsprayCastRank({
+    origin,
+    sourceMessage,
+    spell,
+}) {
+    const candidates = [
+        origin?.castRank,
+        sourceMessage?.flags?.pf2e?.origin?.castRank,
+        sourceMessage?.item?.rank,
+        spell?.rank,
+        spell?.system?.level?.value,
+        4,
+    ];
+
+    for (const candidate of candidates) {
+        const rank = Number(candidate);
+        if (Number.isFinite(rank)) {
+            return normalizeAutomaticBloodsprayRank(rank);
+        }
+    }
+
+    return 4;
+}
+
+function normalizeAutomaticBloodsprayRank(rank) {
+    const numeric = Math.floor(Number(rank));
+    if (!Number.isFinite(numeric)) return 4;
+
+    return Math.clamp
+        ? Math.clamp(numeric, 4, 10)
+        : Math.min(10, Math.max(4, numeric));
+}
+
+function diceForAutomaticBloodsprayRank(rank) {
+    const normalized = normalizeAutomaticBloodsprayRank(rank);
+    return 2 + Math.floor((normalized - 4) / 2);
+}
+
+function supportedBloodsprayRankForCastRank(rank) {
+    const normalized = normalizeAutomaticBloodsprayRank(rank);
+    return 4 + 2 * Math.floor((normalized - 4) / 2);
+}
+
+async function createAutomatedBloodsprayEffect(
+    actor,
+    {
+        outcome,
+        castRank,
+        sourceMessageId,
+        sourceActorUuid,
+        sourceTokenUuid,
+        targetTokenUuid,
+        saveMessageId,
+        saveOutcome,
+    }
+) {
+    if (!actor) {
+        throw new Error(
+            "Не передан актёр для автоматического Bloodspray Curse."
+        );
+    }
+
+    // Сохраняется прежнее правило модуля: на жертве находится одна
+    // действующая копия Bloodspray Curse.
+    await removeBloodsprayCurse(actor);
+
+    const normalizedRank =
+        normalizeAutomaticBloodsprayRank(castRank);
+    const supportedRank =
+        supportedBloodsprayRankForCastRank(normalizedRank);
+    const dice =
+        diceForAutomaticBloodsprayRank(normalizedRank);
+
+    const configured = getConfiguredBloodsprayData({
+        outcome,
+        rank: supportedRank,
+    });
+
+    const outcomeLabel =
+        outcome === "failure"
+            ? "провал"
+            : "успех";
+
+    configured.name =
+        `Bloodspray Curse — ${outcomeLabel}, ранг ${normalizedRank}`;
+    configured.system.level.value = normalizedRank;
+
+    configured.system.description.value =
+        configured.system.description.value.replace(
+            `ранг заклинания: ${supportedRank}`,
+            `ранг заклинания: ${normalizedRank}`
+        );
+
+    const flag =
+        configured.flags[MODULE_ID].bloodsprayCurse;
+
+    flag.rank = normalizedRank;
+    flag.dice = dice;
+    flag.automatic = {
+        source: "saving-throw",
+        sourceMessageId,
+        sourceActorUuid,
+        sourceTokenUuid,
+        targetActorUuid: actor.uuid,
+        targetTokenUuid,
+        saveMessageId,
+        saveOutcome,
+    };
+
+    const [created] = await actor.createEmbeddedDocuments(
+        "Item",
+        [configured]
+    );
+
+    if (!created) {
+        throw new Error(
+            "PF2e не создала автоматический эффект Bloodspray Curse."
+        );
+    }
+
+    return created;
+}
+
+async function removeAutomatedBloodsprayCurseForSource(
+    actor,
+    sourceMessageId
+) {
+    const ids = actor.items
+        .filter((item) => {
+            const flag = item.getFlag(
+                MODULE_ID,
+                "bloodsprayCurse"
+            );
+
+            return (
+                item.type === "effect" &&
+                flag?.feature === FEATURE_ID &&
+                flag?.automatic?.sourceMessageId === sourceMessageId
+            );
+        })
+        .map((item) => item.id);
+
+    if (ids.length > 0) {
+        await actor.deleteEmbeddedDocuments("Item", ids);
+    }
+}
+
+/**
+ * Обрабатывает эффект-шаблон после его перетаскивания на актёра.
+ * createItem вызывается на всех клиентах, поэтому меню открывает только
+ * пользователь, который начал создание документа.
+ */
+async function handleBloodsprayTemplateCreated(item, _options, userId) {
+    if (userId !== game.user.id) return;
+    if (!item?.isEmbedded || item.parent?.documentName !== "Actor") return;
+
+    const marker = item.getFlag(MODULE_ID, "bloodsprayTemplate");
+    if (marker?.feature !== FEATURE_ID) return;
+
+    const actor = item.parent;
+
+    try {
+        const selection = await promptForBloodsprayConfiguration(actor);
+
+        if (!selection) {
+            await item.delete();
+            ui.notifications.info(
+                `создание Bloodspray Curse отменено.`
+            );
+            return;
+        }
+
+        await configureBloodsprayEffect(item, selection);
+
+        ui.notifications.info(
+            `Bloodspray Curse настроен для «${actor.name}».`
+        );
+    } catch (error) {
+        console.error(
+            `${MODULE_TITLE} | Не удалось настроить перетащенный Bloodspray Curse.`,
+            error
+        );
+
+        if (item.parent) {
+            try {
+                await item.delete();
+            } catch (deleteError) {
+                console.error(
+                    `${MODULE_TITLE} | Не удалось удалить незавершённый эффект.`,
+                    deleteError
+                );
+            }
+        }
+
+        ui.notifications.error(
+            `ошибка настройки Bloodspray Curse. Подробности находятся в консоли F12.`
+        );
+    }
+}
+
+/**
+ * Гарантирует наличие эффекта-шаблона в модульном сборнике.
+ * В архив также включён legacy NeDB pack; этот код является резервной
+ * самопроверкой на случай пустого или повреждённого сборника.
+ */
+async function ensureEffectCompendium() {
+    const pack = game.packs.get(EFFECT_PACK_ID);
+
+    if (!pack) {
+        console.error(
+            `${MODULE_TITLE} | Не найден сборник ${EFFECT_PACK_ID}.`
+        );
+        ui.notifications.error(
+            `не найден сборник эффектов. Переустанови модуль.`
+        );
+        return;
+    }
+
+    const index = await pack.getIndex();
+    const existing =
+        index.get(BLOODSPRAY_TEMPLATE_ID) ??
+        index.find((entry) => entry.name === "Bloodspray Curse");
+
+    if (existing) return;
+
+    const wasLocked = pack.locked;
+
+    try {
+        if (wasLocked) await pack.configure({ locked: false });
+
+        await pack.documentClass.create(getBloodsprayTemplateSource(), {
+            pack: EFFECT_PACK_ID,
+            keepId: true,
+        });
+
+        await pack.getIndex();
+
+        console.info(
+            `${MODULE_TITLE} | Эффект Bloodspray Curse восстановлен в сборнике.`
+        );
+    } catch (error) {
+        console.error(
+            `${MODULE_TITLE} | Не удалось восстановить эффект в сборнике.`,
+            error
+        );
+        ui.notifications.error(
+            `сборник эффектов пуст и не может быть восстановлен автоматически.`
+        );
+    } finally {
+        if (wasLocked && !pack.locked) {
+            await pack.configure({ locked: true });
+        }
+    }
+}
+
+/**
+ * Удаляет только старый макрос, который автоматически создавала предыдущая
+ * сборка модуля. Пользовательские макросы с другим кодом не затрагиваются.
+ */
+async function removeLegacyMacro() {
+    const generatedCommand =
+        `game.modules.get("${MODULE_ID}")?.api?.applyBloodsprayCurse();`;
+
+    const macros = game.macros.filter((macro) => {
+        if (macro.type !== "script") return false;
+
+        const command = String(macro.command ?? "").trim();
+        return (
+            macro.name === MACRO_NAME &&
+            (
+                command === generatedCommand ||
+                (
+                    command.includes(`game.modules.get("${MODULE_ID}")`) &&
+                    command.includes("applyBloodsprayCurse")
+                )
+            )
+        );
+    });
+
+    for (const macro of macros) {
+        await macro.delete();
+        console.info(
+            `${MODULE_TITLE} | Удалён устаревший автоматически созданный макрос «${macro.name}».`
+        );
+    }
+}
+
+function getBloodsprayTemplateSource() {
+    return {
+        _id: BLOODSPRAY_TEMPLATE_ID,
+        name: "Bloodspray Curse",
+        type: "effect",
+        img: EFFECT_ICON,
+        system: {
+            description: {
+                value:
+                    `<p>Перетащи этот эффект на жертву. Модуль предложит выбрать ` +
+                    `результат спасброска и ранг заклинания.</p>` +
+                    `<p>При отмене выбора незавершённый эффект будет удалён.</p>`,
+                gm: "",
+            },
+            rules: [],
+            slug: "bloodspray-curse-template",
+            level: { value: 4 },
+            traits: {
+                value: ["curse"],
+                otherTags: [],
+            },
+            duration: {
+                value: 1,
+                unit: "minutes",
+                expiry: "turn-start",
+                sustained: false,
+            },
+            tokenIcon: { show: true },
+            unidentified: false,
+            fromSpell: true,
+            badge: null,
+            context: null,
+        },
+        flags: {
+            [MODULE_ID]: {
+                bloodsprayTemplate: {
+                    feature: FEATURE_ID,
+                },
+            },
+        },
+    };
+}
+
+/**
+ * PF2e передаёт точное значение итогового урона в options.damageTaken
+ * во время штатного обновления актёра. Это значение уже учитывает IWR,
+ * твёрдость и Shield Block и не обрезается оставшимися ОЗ.
+ */
+function captureAppliedDamage(actor, _changes, options = {}) {
+    const damageTaken = Number(options.damageTaken);
+    if (!Number.isFinite(damageTaken)) return;
+
+    for (let index = activeDamageApplications.length - 1; index >= 0; index -= 1) {
+        const application = activeDamageApplications[index];
+        if (application.actorUuid !== actor.uuid || application.captured) continue;
+
+        application.damageTaken = damageTaken;
+        application.captured = true;
+
+        log("Получено итоговое значение damageTaken от PF2e.", {
+            actor: actor.name,
+            actorUuid: actor.uuid,
+            damageTaken,
+        });
+        return;
+    }
+}
+
+/**
+ * Оборачивает штатный ActorPF2e#applyDamage.
+ * PF2e вызывает его на контекстной копии актёра, поэтому все проверки
+ * и изменения эффекта выполняются на настоящем actor токена.
+ */
+function installApplyDamageWrapper() {
+    const ActorClass = CONFIG.Actor.documentClass;
+    const prototype = ActorClass?.prototype;
+
+    if (!prototype || typeof prototype.applyDamage !== "function") {
+        console.error(`${MODULE_TITLE} | Не найден ActorPF2e#applyDamage.`);
+        ui.notifications.error(`не удалось подключить обработчик урона.`);
+        return;
+    }
+
+    if (prototype.applyDamage.__olegsQolWrapped) {
+        originalApplyDamage = prototype.applyDamage.__olegsQolOriginal ?? prototype.applyDamage;
+        return;
+    }
+
+    originalApplyDamage = prototype.applyDamage;
+
+    const wrappedApplyDamage = async function (params = {}) {
+        const authoritativeActor = resolveAuthoritativeActor(this, params.token);
+        const inspection = inspectTriggerContext(authoritativeActor, params);
+        const triggerContext = inspection.context;
+
+        if (!triggerContext) {
+            if (inspection.effectFound) {
+                log("Bloodspray Curse не прошёл предварительную проверку.", {
+                    actor: authoritativeActor?.name ?? this.name,
+                    reason: inspection.reason,
+                    details: inspection.details,
+                });
+            }
+            return originalApplyDamage.call(this, params);
+        }
+
+        const application = {
+            actorUuid: authoritativeActor.uuid,
+            captured: false,
+            damageTaken: null,
+        };
+        activeDamageApplications.push(application);
+
+        let result;
+        try {
+            result = await originalApplyDamage.call(this, params);
+        } finally {
+            const index = activeDamageApplications.indexOf(application);
+            if (index >= 0) activeDamageApplications.splice(index, 1);
+        }
+
+        try {
+            await processBloodsprayTrigger({
+                actor: authoritativeActor,
+                params,
+                context: triggerContext,
+                appliedDamage: Number(application.damageTaken ?? 0),
+            });
+        } catch (error) {
+            console.error(`${MODULE_TITLE} | Ошибка автоматизации Bloodspray Curse.`, error);
+            ui.notifications.error(
+                `ошибка Bloodspray Curse. Подробности находятся в консоли F12.`
+            );
+        }
+
+        return result;
+    };
+
+    Object.defineProperties(wrappedApplyDamage, {
+        __olegsQolWrapped: { value: true },
+        __olegsQolOriginal: { value: originalApplyDamage },
+    });
+
+    Object.defineProperty(prototype, "applyDamage", {
+        configurable: true,
+        writable: true,
+        value: wrappedApplyDamage,
+    });
+
+    log("ActorPF2e#applyDamage успешно обёрнут.");
+}
+
+/**
+ * Выполняет все предварительные проверки до штатного применения урона.
+ */
+function inspectTriggerContext(actor, params) {
+    const reject = (reason, details = {}, effectFound = false) => ({
+        context: null,
+        reason,
+        details,
+        effectFound,
+    });
+
+    if (!actor || !params) return reject("actor-or-params-missing");
+    if (hasRollOption(params.rollOptions, EXTRA_ROLL_OPTION)) {
+        return reject("module-extra-damage");
+    }
+
+    const effect = findBloodsprayEffect(actor);
+    if (!effect) return reject("effect-not-found");
+
+    if (effect.isExpired) {
+        return reject("effect-expired", { effect: effect.name }, true);
+    }
+
+    const configuration = effect.getFlag(MODULE_ID, "bloodsprayCurse");
+    if (!configuration || configuration.feature !== FEATURE_ID) {
+        return reject("effect-flags-invalid", { effect: effect.name }, true);
+    }
+
+    const damage = params.damage;
+    if (!damage || typeof damage === "number") {
+        return reject("not-a-damage-roll", { damageType: typeof damage }, true);
+    }
+
+    const instances = Array.from(damage.instances ?? []);
+    if (instances.length === 0) {
+        return reject("damage-instances-empty", {}, true);
+    }
+
+    if (!isStrikeDamage(params.item, params.rollOptions, damage)) {
+        return reject(
+            "source-is-not-recognized-as-strike",
+            {
+                itemName: params.item?.name ?? null,
+                itemType: params.item?.type ?? null,
+                identifier:
+                    damage.options?.identifier ??
+                    damage.options?.damage?.identifier ??
+                    null,
+                rollOptions: normalizeRollOptions(params.rollOptions),
+            },
+            true
+        );
+    }
+
+    // В смешанном броске каждый DamageInstance хранит собственный тип.
+    // Суммируем все непостоянные компоненты одного типа, а не проверяем
+    // только общий итог броска и не предполагаем, что нужный тип первый.
+    const typedTotals = {
+        piercing: 0,
+        slashing: 0,
+    };
+
+    const diagnosticInstances = [];
+
+    for (const instance of instances) {
+        const type = String(instance.type ?? "");
+        const total = getDamageInstanceTotal(instance);
+        const persistent = Boolean(instance.persistent);
+
+        diagnosticInstances.push({
+            type,
+            total,
+            persistent,
+            formula: instance.formula ?? null,
+        });
+
+        if (
+            !persistent &&
+            (type === "piercing" || type === "slashing") &&
+            Number.isFinite(total)
+        ) {
+            typedTotals[type] += total;
+        }
+    }
+
+    const qualifyingTypes = Object.entries(typedTotals)
+        .filter(([, total]) => total >= TRIGGER_THRESHOLD)
+        .sort(([, left], [, right]) => right - left);
+
+    const [qualifyingType, qualifyingTotal] = qualifyingTypes[0] ?? [];
+
+    if (!qualifyingType) {
+        return reject(
+            "no-qualifying-damage-component",
+            {
+                typedTotals,
+                rollTotal: Number(damage.total ?? 0),
+                instances: diagnosticInstances,
+            },
+            true
+        );
+    }
+
+    return {
+        context: {
+            effectId: effect.id,
+            configuration: foundry.utils.deepClone(configuration),
+            damageType: qualifyingType,
+            qualifyingComponentTotal: Number(qualifyingTotal),
+            typedTotals,
+            DamageRollClass: damage.constructor,
+        },
+        reason: null,
+        details: {},
+        effectFound: true,
+    };
+}
+
+/**
+ * Безопасно получает итог отдельного компонента DamageRoll.
+ * В PF2e 8.3.0 штатным источником является getter total; запасные пути
+ * нужны только для диагностической устойчивости при иных представлениях.
+ */
+function getDamageInstanceTotal(instance) {
+    const candidates = [
+        instance?.total,
+        instance?._total,
+        instance?.head?.total,
+    ];
+
+    for (const candidate of candidates) {
+        const total = Number(candidate);
+        if (Number.isFinite(total)) return total;
+    }
+
+    return 0;
+}
+
+/**
+ * Проверяет окончательный урон после IWR и запускает добавочные броски.
+ */
+async function processBloodsprayTrigger({ actor, params, context, appliedDamage }) {
+    const triggerMode = game.settings.get(MODULE_ID, "bloodsprayTriggerMode");
+
+    log("Проверка срабатывания Bloodspray Curse.", {
+        actor: actor.name,
+        damageType: context.damageType,
+        qualifyingComponentTotal: context.qualifyingComponentTotal,
+        typedTotals: context.typedTotals,
+        appliedDamage,
+        triggerMode,
+    });
+
+    if (appliedDamage < TRIGGER_THRESHOLD) {
+        log("Срабатывание пропущено: итоговый урон меньше 10.", {
+            actor: actor.name,
+            appliedDamage,
+        });
+        return;
+    }
+
+    const effect = findBloodsprayEffect(actor);
+    if (!effect || effect.id !== context.effectId || effect.isExpired) {
+        log("Срабатывание пропущено: настоящий эффект больше не найден.", {
+            actor: actor.name,
+            expectedEffectId: context.effectId,
+        });
+        return;
+    }
+
+    const latestConfiguration =
+        effect.getFlag(MODULE_ID, "bloodsprayCurse") ?? context.configuration;
+
+    const useRoundLimit = triggerMode !== TRIGGER_MODES.ALWAYS;
+    const marker = useRoundLimit ? getRoundMarker(actor) : null;
+    const triggerKey = useRoundLimit
+        ? `${actor.uuid}:${effect.id}:${marker}`
+        : null;
+
+    if (
+        useRoundLimit &&
+        (
+            latestConfiguration.lastTrigger === marker ||
+            pendingTriggers.has(triggerKey)
+        )
+    ) {
+        log("Срабатывание пропущено: эффект уже действовал в этом раунде.", {
+            actor: actor.name,
+            marker,
+        });
+        return;
+    }
+
+    if (useRoundLimit) {
+        pendingTriggers.add(triggerKey);
+    }
+
+    try {
+        if (useRoundLimit) {
+            const updatedConfiguration = foundry.utils.deepClone(latestConfiguration);
+            updatedConfiguration.lastTrigger = marker;
+
+            // Метка ставится до добавочного броска, чтобы двойное нажатие
+            // на одну карточку не создало два срабатывания.
+            await effect.setFlag(MODULE_ID, "bloodsprayCurse", updatedConfiguration);
+        }
+
+        const rank = normalizeRank(latestConfiguration.rank);
+        const dice = diceForRank(rank);
+        const outcome =
+            latestConfiguration.outcome === "failure"
+                ? "failure"
+                : "success";
+        const token = resolveTokenDocument(actor, params.token);
+
+        await rollAndApplyExtraDamage({
+            actor,
+            token,
+            DamageRollClass: context.DamageRollClass,
+            formula: `${dice}d6[${context.damageType}]`,
+            flavor:
+                `<strong>Bloodspray Curse</strong>: ` +
+                `дополнительный ${localizeDamageType(context.damageType)} урон (${dice}d6)`,
+            rollOptions: params.rollOptions,
+            kind: "additional",
+            sourceDamageType: context.damageType,
+        });
+
+        if (outcome === "failure") {
+            await rollAndApplyExtraDamage({
+                actor,
+                token,
+                DamageRollClass: context.DamageRollClass,
+                formula: `${dice}d6[persistent,bleed]`,
+                flavor:
+                    `<strong>Bloodspray Curse</strong>: ` +
+                    `продолжительный урон от кровотечения (${dice}d6)`,
+                rollOptions: params.rollOptions,
+                kind: "persistent",
+                sourceDamageType: "bleed",
+            });
+        }
+
+        ui.notifications.info(
+            `Bloodspray Curse сработал на «${actor.name}».`
+        );
+
+        log("Bloodspray Curse успешно сработал.", {
+            actor: actor.name,
+            rank,
+            dice,
+            outcome,
+            damageType: context.damageType,
+            qualifyingComponentTotal: context.qualifyingComponentTotal,
+            triggerMode,
+            marker,
+        });
+    } finally {
+        if (useRoundLimit) {
+            pendingTriggers.delete(triggerKey);
+        }
+    }
+}
+
+async function rollAndApplyExtraDamage({
+    actor,
+    token,
+    DamageRollClass,
+    formula,
+    flavor,
+    rollOptions,
+    kind,
+    sourceDamageType,
+}) {
+    if (typeof DamageRollClass !== "function") {
+        throw new Error("Не удалось определить класс PF2e DamageRoll.");
+    }
+    if (typeof originalApplyDamage !== "function") {
+        throw new Error("Не сохранён штатный обработчик ActorPF2e#applyDamage.");
+    }
+
+    const roll = await new DamageRollClass(formula).evaluate();
+
+    await roll.toMessage({
+        speaker: ChatMessage.getSpeaker({ actor, token }),
+        flavor,
+        flags: {
+            pf2e: {
+                suppressDamageButtons: true,
+            },
+            [MODULE_ID]: {
+                bloodsprayExtra: {
+                    feature: FEATURE_ID,
+                    kind,
+                    sourceDamageType,
+                    targetActor: actor.uuid,
+                },
+            },
+        },
+    });
+
+    const options = new Set(normalizeRollOptions(rollOptions));
+    options.add(EXTRA_ROLL_OPTION);
+    options.add("origin:action:slug:bloodspray-curse");
+    options.add("item:trait:curse");
+
+    // Вызываем сохранённый штатный метод на настоящем актёре.
+    // Обёртка не вызывается повторно, поэтому рекурсия исключена.
+    await originalApplyDamage.call(actor, {
+        damage: roll,
+        token,
+        item: null,
+        rollOptions: options,
+        skipIWR: false,
+        shieldBlockRequest: false,
+        breakdown: ["Bloodspray Curse"],
+        notes: [],
+        outcome: null,
+        final: false,
+    });
+}
+
+/**
+ * Настраивает уже добавленный на актёра эффект-шаблон.
+ */
+async function configureBloodsprayEffect(
+    effect,
+    { outcome = "success", rank = 4 } = {}
+) {
+    const actor = effect?.parent;
+
+    if (!effect || effect.type !== "effect" || actor?.documentName !== "Actor") {
+        throw new Error("Для настройки не передан встроенный эффект PF2e.");
+    }
+
+    outcome = outcome === "failure" ? "failure" : "success";
+    rank = normalizeRank(rank);
+    const dice = diceForRank(rank);
+
+    // На одной жертве сохраняется только одна копия проклятия.
+    const oldEffectIds = actor.items
+        .filter(
+            (item) =>
+                item.id !== effect.id &&
+                item.type === "effect" &&
+                item.getFlag(MODULE_ID, "bloodsprayCurse")?.feature === FEATURE_ID
+        )
+        .map((item) => item.id);
+
+    if (oldEffectIds.length > 0) {
+        await actor.deleteEmbeddedDocuments("Item", oldEffectIds);
+    }
+
+    const configured = getConfiguredBloodsprayData({ outcome, rank });
+
+    await effect.update({
+        name: configured.name,
+        img: configured.img,
+        system: configured.system,
+        [`flags.${MODULE_ID}.bloodsprayCurse`]:
+            configured.flags[MODULE_ID].bloodsprayCurse,
+    });
+
+    await effect.unsetFlag(MODULE_ID, "bloodsprayTemplate");
+
+    return effect;
+}
+
+/**
+ * Оставлено как программный интерфейс модуля. Пользовательский способ
+ * применения — перетаскивание эффекта из сборника, макрос не требуется.
+ */
+async function createBloodsprayEffect(
+    actor,
+    { outcome = "success", rank = 4 } = {}
+) {
+    if (!actor) throw new Error("Не передан актёр для создания эффекта.");
+
+    await removeBloodsprayCurse(actor);
+
+    const configured = getConfiguredBloodsprayData({ outcome, rank });
+    const [created] = await actor.createEmbeddedDocuments("Item", [configured]);
+
+    return created ?? null;
+}
+
+function getConfiguredBloodsprayData({ outcome = "success", rank = 4 } = {}) {
+    outcome = outcome === "failure" ? "failure" : "success";
+    rank = normalizeRank(rank);
+
+    const dice = diceForRank(rank);
+    const outcomeLabel = outcome === "failure" ? "провал" : "успех";
+    const persistentText =
+        outcome === "failure"
+            ? `<p>При срабатывании также применяется <strong>${dice}d6 продолжительного урона от кровотечения</strong>.</p>`
+            : "";
+
+    return {
+        name: `Bloodspray Curse — ${outcomeLabel}, ранг ${rank}`,
+        type: "effect",
+        img: EFFECT_ICON,
+        system: {
+            description: {
+                value:
+                    `<p>Первый раз за каждый раунд, когда цель получает не менее 10 единиц ` +
+                    `рубящего или колющего урона от одного Strike, этот Strike наносит ` +
+                    `<strong>${dice}d6 дополнительного урона того же типа</strong>.</p>` +
+                    persistentText +
+                    `<p><em>Эффект создан модулем ${MODULE_TITLE}. Результат спасброска: ` +
+                    `${outcomeLabel}; ранг заклинания: ${rank}.</em></p>`,
+                gm: "",
+            },
+            rules: [],
+            slug: FEATURE_ID,
+            level: { value: rank },
+            traits: {
+                value: ["curse"],
+                otherTags: [],
+            },
+            duration: {
+                value: 1,
+                unit: "minutes",
+                expiry: "turn-start",
+                sustained: false,
+            },
+            tokenIcon: { show: true },
+            unidentified: false,
+            fromSpell: true,
+            badge: null,
+            context: null,
+        },
+        flags: {
+            [MODULE_ID]: {
+                bloodsprayCurse: {
+                    feature: FEATURE_ID,
+                    outcome,
+                    rank,
+                    dice,
+                    lastTrigger: null,
+                },
+            },
+        },
+    };
+}
+
+async function removeBloodsprayCurse(actor) {
+    const ids = actor.items
+        .filter(
+            (item) =>
+                item.type === "effect" &&
+                item.getFlag(MODULE_ID, "bloodsprayCurse")?.feature === FEATURE_ID
+        )
+        .map((item) => item.id);
+
+    if (ids.length > 0) {
+        await actor.deleteEmbeddedDocuments("Item", ids);
+    }
+}
+
+async function diagnoseBloodsprayCurse() {
+    const tokens = getSelectedTokens();
+    const actor = tokens[0]?.actor ?? null;
+    const effect = actor ? findBloodsprayEffect(actor) : null;
+
+    const report = {
+        moduleVersion: game.modules.get(MODULE_ID)?.version ?? "unknown",
+        systemVersion: game.system.version,
+        wrapperInstalled: !!CONFIG.Actor.documentClass?.prototype?.applyDamage?.__olegsQolWrapped,
+        actor: actor?.name ?? null,
+        actorUuid: actor?.uuid ?? null,
+        effect: effect?.name ?? null,
+        effectExpired: effect?.isExpired ?? null,
+        configuration: effect?.getFlag(MODULE_ID, "bloodsprayCurse") ?? null,
+    };
+
+    console.log(`${MODULE_TITLE} | Диагностика Bloodspray Curse`, report);
+    ui.notifications.info(
+        `диагностический отчёт записан в консоль F12.`
+    );
+    return report;
+}
+
+function promptForBloodsprayConfiguration(actor = null) {
+    const DialogClass = foundry.appv1?.api?.Dialog ?? globalThis.Dialog;
+    if (!DialogClass) {
+        ui.notifications.error(`класс диалога Foundry не найден.`);
+        return Promise.resolve(null);
+    }
+
+    return new Promise((resolve) => {
+        let settled = false;
+        const finish = (value) => {
+            if (settled) return;
+            settled = true;
+            resolve(value);
+        };
+
+        const content = `
+            <form class="olegs-qol bloodspray-dialog">
+                <p>
+                    Настройка эффекта для
+                    <strong>${actor?.name ?? "выбранной цели"}</strong>.
+                    Критический успех не создаёт эффект.
+                </p>
+                <div class="form-group">
+                    <label>Результат спасброска</label>
+                    <div class="form-fields">
+                        <select name="outcome">
+                            <option value="success">Успех</option>
+                            <option value="failure">Провал</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label>Ранг заклинания</label>
+                    <div class="form-fields">
+                        <select name="rank">
+                            <option value="4">4 — 2d6</option>
+                            <option value="6">6 — 3d6</option>
+                            <option value="8">8 — 4d6</option>
+                            <option value="10">10 — 5d6</option>
+                        </select>
+                    </div>
+                </div>
+            </form>
+        `;
+
+        new DialogClass({
+            title: "Bloodspray Curse",
+            content,
+            buttons: {
+                apply: {
+                    icon: '<i class="fa-solid fa-droplet"></i>',
+                    label: "Наложить эффект",
+                    callback: ($html) => {
+                        const root = $html?.[0] ?? $html;
+                        const form = root?.querySelector?.("form");
+                        const formData = form ? new FormData(form) : null;
+                        finish({
+                            outcome: String(formData?.get("outcome") ?? "success"),
+                            rank: Number(formData?.get("rank") ?? 4),
+                        });
+                    },
+                },
+                cancel: {
+                    icon: '<i class="fa-solid fa-xmark"></i>',
+                    label: "Отмена",
+                    callback: () => finish(null),
+                },
+            },
+            default: "apply",
+            close: () => finish(null),
+        }).render(true);
+    });
+}
+
+
+function findBloodsprayEffect(actor) {
+    return (
+        actor?.items?.find(
+            (item) =>
+                item.type === "effect" &&
+                item.getFlag(MODULE_ID, "bloodsprayCurse")?.feature === FEATURE_ID
+        ) ?? null
+    );
+}
+
+function getSelectedTokens() {
+    const targeted = Array.from(game.user.targets ?? []);
+    if (targeted.length > 0) return targeted;
+
+    return Array.from(canvas?.tokens?.controlled ?? []);
+}
+
+function isStrikeDamage(item, rollOptions, damage) {
+    if (item?.isOfType?.("weapon", "melee")) return true;
+    if (item && ["weapon", "melee"].includes(item.type)) return true;
+
+    const options = normalizeRollOptions(rollOptions);
+    if (
+        options.some(
+            (option) =>
+                option === "item:type:weapon" ||
+                option === "item:type:melee" ||
+                option === "action:slug:strike" ||
+                option === "origin:action:slug:strike"
+        )
+    ) {
+        return true;
+    }
+
+    if (
+        options.includes("item:trait:attack") &&
+        !options.includes("item:type:spell")
+    ) {
+        return true;
+    }
+
+    const embeddedItem =
+        damage?.options?.damage?.item ??
+        damage?.options?.item ??
+        null;
+
+    if (
+        embeddedItem?.type === "weapon" ||
+        embeddedItem?.type === "melee"
+    ) {
+        return true;
+    }
+
+    const identifier =
+        damage?.options?.identifier ??
+        damage?.options?.damage?.identifier ??
+        "";
+
+    return typeof identifier === "string" && /\.(?:melee|ranged)$/.test(identifier);
+}
+
+function normalizeRollOptions(rollOptions) {
+    if (rollOptions instanceof Set) return Array.from(rollOptions);
+    if (Array.isArray(rollOptions)) return rollOptions;
+    return [];
+}
+
+function hasRollOption(rollOptions, option) {
+    return normalizeRollOptions(rollOptions).includes(option);
+}
+
+function resolveAuthoritativeActor(contextActor, suppliedToken) {
+    const token = resolveTokenDocument(contextActor, suppliedToken);
+    if (token?.actor) return token.actor;
+
+    if (contextActor?.isToken && contextActor?.token?.actor) {
+        return contextActor.token.actor;
+    }
+
+    return game.actors.get(contextActor?.id ?? "") ?? contextActor;
+}
+
+function getRoundMarker(actor) {
+    const combat = game.combat;
+    const combatant =
+        actor.combatant ??
+        combat?.combatants?.find?.((entry) => entry.actor?.uuid === actor.uuid) ??
+        null;
+
+    if (combat && combatant && Number.isFinite(Number(combat.round))) {
+        return `combat:${combat.id}:round:${Number(combat.round)}`;
+    }
+
+    const worldTime = Number(game.time?.worldTime ?? 0);
+    return `world-time:${Math.floor(worldTime / 6)}`;
+}
+
+function resolveTokenDocument(actor, suppliedToken) {
+    if (suppliedToken?.documentName === "Token") return suppliedToken;
+    if (suppliedToken?.document?.documentName === "Token") return suppliedToken.document;
+    if (actor?.token?.documentName === "Token") return actor.token;
+
+    const active = actor?.getActiveTokens?.(false, true)?.[0];
+    return active?.document ?? null;
+}
+
+function normalizeRank(rank) {
+    const numericRank = Number(rank);
+    return SUPPORTED_RANKS.has(numericRank) ? numericRank : 4;
+}
+
+function diceForRank(rank) {
+    return 2 + Math.floor((normalizeRank(rank) - 4) / 2);
+}
+
+function localizeDamageType(type) {
+    return type === "slashing" ? "рубящий" : type === "piercing" ? "колющий" : type;
+}
+
+function log(message, data) {
+    if (!game.settings.get(MODULE_ID, "debug")) return;
+
+    if (data === undefined) {
+        console.log(`${MODULE_TITLE} | ${message}`);
+    } else {
+        console.log(`${MODULE_TITLE} | ${message}`, data);
+    }
+}

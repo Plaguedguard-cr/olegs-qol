@@ -1,0 +1,79 @@
+{
+  "id": "olegs-qol",
+  "title": "Oleg's QoL",
+  "description": "Локальные автоматизации PF2e, включая Bloodspray Curse: автоматическое применение по результату системного спасброска и резервный ручной эффект.",
+  "version": "0.1.3",
+  "authors": [
+    {
+      "name": "Олег"
+    }
+  ],
+  "compatibility": {
+    "minimum": "14.361",
+    "verified": "14.364",
+    "maximum": "14"
+  },
+  "system": [
+    "pf2e"
+  ],
+  "relationships": {
+    "systems": [
+      {
+        "id": "pf2e",
+        "type": "system",
+        "compatibility": {
+          "minimum": "8.3.0",
+          "verified": "8.3.0",
+          "maximum": "8.3.0"
+        }
+      }
+    ]
+  },
+  "esmodules": [
+    "scripts/olegs-qol.mjs"
+  ],
+  "styles": [
+    "styles/olegs-qol.css"
+  ],
+  "readme": "README.md",
+  "license": "LICENSE",
+  "packs": [
+    {
+      "name": "effects",
+      "label": "Oleg's QoL Effects",
+      "system": "pf2e",
+      "path": "packs/effects.db",
+      "type": "Item",
+      "ownership": {
+        "PLAYER": "OBSERVER",
+        "TRUSTED": "OBSERVER",
+        "ASSISTANT": "OWNER",
+        "GAMEMASTER": "OWNER"
+      }
+    },
+    {
+      "name": "macros",
+      "label": "Oleg's QoL Macros",
+      "system": "pf2e",
+      "path": "packs/macros.db",
+      "type": "Macro",
+      "ownership": {
+        "PLAYER": "OBSERVER",
+        "TRUSTED": "OBSERVER",
+        "ASSISTANT": "OWNER",
+        "GAMEMASTER": "OWNER"
+      }
+    }
+  ],
+  "packFolders": [
+    {
+      "name": "Oleg's QoL",
+      "sorting": "a",
+      "color": "#9b1535",
+      "packs": [
+        "effects",
+        "macros"
+      ]
+    }
+  ]
+}

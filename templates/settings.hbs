@@ -1,0 +1,64 @@
+<form class="olegs-qol-settings flexcol" autocomplete="off">
+    <section class="olegs-qol-settings-section">
+        <header class="olegs-qol-settings-header">
+            <h2><i class="fa-solid fa-flask"></i> DevMode</h2>
+            <p class="notes">
+                Режимы для проверки автоматизаций. По умолчанию используются
+                правила заклинания.
+            </p>
+        </header>
+
+        <div class="form-group">
+            <label for="olegs-qol-bloodspray-mode">
+                Blood Spray Curse
+            </label>
+            <div class="form-fields">
+                <select
+                    id="olegs-qol-bloodspray-mode"
+                    name="bloodsprayTriggerMode"
+                >
+                    <option
+                        value="first-per-round"
+                        {{#if triggerModeFirstPerRound}}selected{{/if}}
+                    >
+                        Первый раз за раунд
+                    </option>
+                    <option
+                        value="always"
+                        {{#if triggerModeAlways}}selected{{/if}}
+                    >
+                        Всегда
+                    </option>
+                </select>
+            </div>
+            <p class="hint">
+                «Всегда» отключает ограничение по раунду и предназначено
+                для ускоренного тестирования.
+            </p>
+        </div>
+
+        <div class="form-group">
+            <label for="olegs-qol-debug">
+                Диагностический журнал
+            </label>
+            <div class="form-fields">
+                <input
+                    id="olegs-qol-debug"
+                    type="checkbox"
+                    name="debug"
+                    {{#if debug}}checked{{/if}}
+                />
+            </div>
+            <p class="hint">
+                Подробные сообщения появляются в консоли браузера F12.
+            </p>
+        </div>
+    </section>
+
+    <footer class="sheet-footer flexrow">
+        <button type="submit">
+            <i class="fa-solid fa-floppy-disk"></i>
+            Сохранить
+        </button>
+    </footer>
+</form>
