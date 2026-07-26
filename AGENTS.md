@@ -88,3 +88,17 @@ After every JavaScript change:
 4. Do not claim the module was tested inside Foundry unless it was actually tested there.
 
 5. Report assumptions about undocumented or uncertain PF2e APIs.
+
+## Verified behavior
+
+Bloodspray Curse automatic saving-throw processing has been manually tested in Foundry VTT 14 with PF2e 8.3.0.
+
+Verified:
+- Critical Success;
+- Success;
+- Failure;
+- Critical Failure;
+- spell ranks 4 through 10;
+- correct Heightened (+2) scaling.
+
+Do not refactor or tighten Bloodspray Curse recognition without an explicit request and a new live Foundry test.
