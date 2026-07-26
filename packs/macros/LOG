@@ -1,3 +1,8 @@
-2026/07/26-12:40:04.396 1e20 Recovering log #28
-2026/07/26-12:40:04.400 1e20 Delete type=0 #28
-2026/07/26-12:40:04.400 1e20 Delete type=3 #26
+2026/07/26-15:14:38.927 205c Recovering log #36
+2026/07/26-15:14:38.932 205c Delete type=0 #36
+2026/07/26-15:14:38.932 205c Delete type=3 #34
+2026/07/26-15:20:34.586 21e4 Level-0 table #41: started
+2026/07/26-15:20:34.586 21e4 Level-0 table #41: 0 bytes OK
+2026/07/26-15:20:34.588 21e4 Delete type=0 #39
+2026/07/26-15:20:34.598 21e4 Manual compaction at level-0 from '!macros!OraclWarnMacro01' @ 72057594037927935 : 1 .. '!macros!WhsprWeakMacro01' @ 0 : 0; will stop at (end)
+2026/07/26-15:20:34.598 21e4 Manual compaction at level-1 from '!macros!OraclWarnMacro01' @ 72057594037927935 : 1 .. '!macros!WhsprWeakMacro01' @ 0 : 0; will stop at (end)

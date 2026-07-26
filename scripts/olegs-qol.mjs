@@ -62,6 +62,8 @@ const EFFECT_ICON = `modules/${MODULE_ID}/assets/bloodspray.svg`;
 const EXTRA_ROLL_OPTION = `${MODULE_ID}:bloodspray-extra`;
 const SUPPORTED_RANKS = new Set([4, 6, 8, 10]);
 const TRIGGER_THRESHOLD = 10;
+const BLOODSPRAY_PENDING_MATCH_WINDOW_MS = 60_000;
+const BLOODSPRAY_PENDING_CAST_TTL_MS = 120_000;
 const TRIGGER_MODES = Object.freeze({
     FIRST_PER_ROUND: "first-per-round",
     ALWAYS: "always",
@@ -72,6 +74,8 @@ const activeDamageApplications = [];
 const pendingSocketRequests = new Map();
 const systemItemCache = new Map();
 const pendingTelekineticMessages = new Set();
+const pendingBloodsprayCasts = new Map();
+const processingBloodspraySaveMessages = new Set();
 const processedBloodspraySaveMessages = new Set();
 let originalApplyDamage = null;
 
@@ -2918,30 +2922,48 @@ function escapeHtml(value) {
  * автор броска, только когда у него есть права на актёра спасброска.
  */
 function handleBloodspraySavingThrowMessage(message, _options, userId) {
-    if (!isBloodspraySavingThrowMessage(message)) return;
-    if (processedBloodspraySaveMessages.has(message.id)) return;
+    cleanupPendingBloodsprayCasts();
 
-    const targetActor = message.speakerActor ?? null;
-    if (!targetActor) {
-        log("Bloodspray Curse: у карточки спасброска не найден актёр.", {
-            messageId: message.id,
-        });
+    const contextType =
+        message?.flags?.pf2e?.context?.type ?? null;
+
+    if (contextType === "spell-cast") {
+        try {
+            registerPendingBloodsprayCast(message);
+        } catch (error) {
+            errorBloodsprayRecognition(
+                message,
+                "не удалось зарегистрировать карточку spell-cast.",
+                error
+            );
+        }
         return;
     }
 
+    if (contextType !== "saving-throw") return;
+    if (processingBloodspraySaveMessages.has(message.id)) return;
+    if (processedBloodspraySaveMessages.has(message.id)) return;
+
+    const recognition = inspectBloodsprayRecognition(message);
+    if (!recognition?.candidate) return;
+
+    const targetActor = message.speakerActor ?? null;
     const activeGM = game.users.activeGM ?? null;
     const isExecutor = activeGM
         ? activeGM === game.user
         : userId === game.user.id &&
-          targetActor.canUserModify(game.user, "update");
+          targetActor?.canUserModify(game.user, "update") === true;
 
     if (!isExecutor) return;
 
-    processedBloodspraySaveMessages.add(message.id);
+    processingBloodspraySaveMessages.add(message.id);
 
     window.setTimeout(async () => {
         try {
-            await processBloodspraySavingThrowMessage(message);
+            const success = await processBloodspraySavingThrowMessage(message);
+            if (success) {
+                processedBloodspraySaveMessages.add(message.id);
+            }
         } catch (error) {
             console.error(
                 `${MODULE_TITLE} | Ошибка автоматического применения Bloodspray Curse.`,
@@ -2951,40 +2973,620 @@ function handleBloodspraySavingThrowMessage(message, _options, userId) {
             ui.notifications.error(
                 "Не удалось автоматически применить Bloodspray Curse. Резервный эффект из сборника остаётся доступен."
             );
+        } finally {
+            processingBloodspraySaveMessages.delete(message.id);
         }
     }, 0);
 }
 
 function isBloodspraySavingThrowMessage(message) {
+    return Boolean(inspectBloodsprayRecognition(message)?.candidate);
+}
+
+function debugBloodsprayRecognition(message, reason, details = {}) {
+    log(`Bloodspray Curse: ${reason}`, {
+        messageId: message?.id ?? null,
+        ...details,
+    });
+}
+
+function warnBloodsprayRecognition(message, reason, details = {}) {
+    console.warn(`${MODULE_TITLE} | Bloodspray Curse: ${reason}`, {
+        messageId: message?.id ?? null,
+        ...details,
+    });
+}
+
+function errorBloodsprayRecognition(message, reason, error, details = {}) {
+    console.error(`${MODULE_TITLE} | Bloodspray Curse: ${reason}`, error, {
+        messageId: message?.id ?? null,
+        ...details,
+    });
+}
+
+function bloodsprayMessageTimestamp(message) {
+    const timestamp = Number(
+        message?.timestamp ??
+        message?._source?.timestamp
+    );
+
+    return Number.isFinite(timestamp) && timestamp > 0
+        ? timestamp
+        : Date.now();
+}
+
+function bloodsprayReferenceId(value) {
+    const reference = String(value ?? "").trim();
+    if (!reference) return null;
+    return reference.split(".").at(-1) || null;
+}
+
+function emptyBloodsprayTargetReferences() {
+    return {
+        actorUuids: [],
+        actorIds: [],
+        tokenUuids: [],
+        tokenIds: [],
+    };
+}
+
+function addBloodsprayReference(uuids, ids, value) {
+    const uuid =
+        typeof value === "string"
+            ? value.trim()
+            : String(value?.uuid ?? "").trim();
+    const id =
+        typeof value === "string" && !value.includes(".")
+            ? value.trim()
+            : String(value?.id ?? bloodsprayReferenceId(uuid) ?? "").trim();
+
+    if (uuid && uuid.includes(".") && !uuids.includes(uuid)) {
+        uuids.push(uuid);
+    }
+    if (id && !ids.includes(id)) {
+        ids.push(id);
+    }
+}
+
+function collectBloodsprayTargetReferences(
+    message,
+    { includeSpeaker = false } = {}
+) {
+    const references = emptyBloodsprayTargetReferences();
+    const pf2eFlags = message?.flags?.pf2e ?? {};
+    const context = pf2eFlags.context ?? {};
+    const targetEntries = [
+        context.target,
+        pf2eFlags.target,
+        ...(Array.isArray(context.targets) ? context.targets : []),
+        ...(Array.isArray(pf2eFlags.targets) ? pf2eFlags.targets : []),
+    ].filter(Boolean);
+
+    for (const target of targetEntries) {
+        addBloodsprayReference(
+            references.actorUuids,
+            references.actorIds,
+            target?.actor
+        );
+        addBloodsprayReference(
+            references.tokenUuids,
+            references.tokenIds,
+            target?.token
+        );
+    }
+
+    const resolvedTarget = message?.target ?? null;
+    addBloodsprayReference(
+        references.actorUuids,
+        references.actorIds,
+        resolvedTarget?.actor
+    );
+    addBloodsprayReference(
+        references.tokenUuids,
+        references.tokenIds,
+        resolvedTarget?.token
+    );
+
+    if (includeSpeaker) {
+        addBloodsprayReference(
+            references.actorUuids,
+            references.actorIds,
+            message?.speakerActor
+        );
+        addBloodsprayReference(
+            references.tokenUuids,
+            references.tokenIds,
+            message?.token
+        );
+        addBloodsprayReference(
+            references.actorUuids,
+            references.actorIds,
+            context.actor
+        );
+        addBloodsprayReference(
+            references.tokenUuids,
+            references.tokenIds,
+            context.token
+        );
+    }
+
+    return references;
+}
+
+function hasBloodsprayTargetReferences(references) {
+    return Object.values(references ?? {}).some(
+        (values) => Array.isArray(values) && values.length > 0
+    );
+}
+
+function bloodsprayTargetReferencesOverlap(left, right) {
+    return [
+        "actorUuids",
+        "actorIds",
+        "tokenUuids",
+        "tokenIds",
+    ].some((key) => {
+        const rightValues = new Set(right?.[key] ?? []);
+        return (left?.[key] ?? []).some((value) => rightValues.has(value));
+    });
+}
+
+function cleanupPendingBloodsprayCasts(now = Date.now()) {
+    for (const [messageId, pendingCast] of pendingBloodsprayCasts) {
+        if (
+            now - pendingCast.registeredAt >=
+            BLOODSPRAY_PENDING_CAST_TTL_MS
+        ) {
+            pendingBloodsprayCasts.delete(messageId);
+        }
+    }
+}
+
+function registerPendingBloodsprayCast(message) {
+    if (
+        message?.flags?.pf2e?.context?.type !== "spell-cast" ||
+        !message?.id
+    ) {
+        return null;
+    }
+
+    const origin = message.flags?.pf2e?.origin ?? null;
+    const spell =
+        message.item ??
+        resolveBloodsprayOriginItem(origin);
+    if (!isBloodsprayCurseSpell(spell)) return null;
+
+    const casterActorUuid =
+        origin?.actor ??
+        message.speakerActor?.uuid ??
+        null;
+    const spellItemUuid =
+        origin?.uuid ??
+        spell?.uuid ??
+        null;
+    const registeredAt = Date.now();
+    const pendingCast = {
+        sourceMessageId: message.id,
+        casterActorUuid,
+        casterActorId:
+            message.speakerActor?.id ??
+            bloodsprayReferenceId(casterActorUuid),
+        casterTokenUuid: message.token?.uuid ?? null,
+        casterTokenId: message.token?.id ?? null,
+        spellItemUuid,
+        spellItemId:
+            spell?.id ??
+            bloodsprayReferenceId(spellItemUuid),
+        spellSlug: getItemSlug(spell),
+        spellName: spell?.name ?? null,
+        castRank: getBloodsprayCastRank({
+            sourceMessage: message,
+        }),
+        rollOptions: Array.isArray(origin?.rollOptions)
+            ? [...origin.rollOptions]
+            : [],
+        timestamp: bloodsprayMessageTimestamp(message),
+        registeredAt,
+        targets: collectBloodsprayTargetReferences(message),
+    };
+
+    pendingBloodsprayCasts.set(message.id, pendingCast);
+    window.setTimeout(() => {
+        const current = pendingBloodsprayCasts.get(message.id);
+        if (
+            current === pendingCast &&
+            Date.now() - current.registeredAt >=
+                BLOODSPRAY_PENDING_CAST_TTL_MS
+        ) {
+            pendingBloodsprayCasts.delete(message.id);
+        }
+    }, BLOODSPRAY_PENDING_CAST_TTL_MS);
+
+    return pendingCast;
+}
+
+async function waitForBloodspraySourceMessage(origin, message) {
+    const sourceMessageId = origin?.messageId ?? null;
+    if (!sourceMessageId) return null;
+
+    let sourceMessage = game.messages.get(sourceMessageId) ?? null;
+    if (sourceMessage) return sourceMessage;
+
+    const delays = [100, 250, 500];
+    for (let attempt = 0; attempt < delays.length; attempt += 1) {
+        await new Promise((resolve) => window.setTimeout(resolve, delays[attempt]));
+        sourceMessage = game.messages.get(sourceMessageId) ?? null;
+        if (sourceMessage) return sourceMessage;
+    }
+
+    debugBloodsprayRecognition(message, "исходное ChatMessage не найдено после повторных попыток.", {
+        sourceMessageId,
+    });
+    return null;
+}
+
+async function waitForPendingBloodsprayCast(message) {
+    const delays = [100, 250, 500];
+    for (const delay of delays) {
+        await new Promise((resolve) => window.setTimeout(resolve, delay));
+        const recognition = inspectBloodsprayRecognition(message);
+        if (
+            recognition?.ok ||
+            recognition?.reason === "ambiguous-pending-cast"
+        ) {
+            return recognition;
+        }
+    }
+
+    return inspectBloodsprayRecognition(message);
+}
+
+function bloodspraySlugFromRollOptions(rollOptions) {
+    for (const option of rollOptions ?? []) {
+        const normalized = String(option ?? "").trim().toLocaleLowerCase();
+        const prefix = "origin:item:slug:";
+        if (normalized.startsWith(prefix)) {
+            return normalized.slice(prefix.length) || null;
+        }
+
+        const matchingSlug = BLOODSPRAY_SPELL_SLUGS.find(
+            (slug) => normalized === `origin:item:${slug}`
+        );
+        if (matchingSlug) return matchingSlug;
+    }
+
+    return null;
+}
+
+function getBloodspraySaveIdentity(message) {
+    const origin = message?.flags?.pf2e?.origin ?? null;
+    const spell =
+        message?.item ??
+        resolveBloodsprayOriginItem(origin);
+    const rollOptions = Array.isArray(origin?.rollOptions)
+        ? origin.rollOptions
+        : [];
+    const spellItemUuid =
+        origin?.uuid ??
+        spell?.uuid ??
+        null;
+    const casterActorUuid = origin?.actor ?? null;
+    const spellSlug =
+        getItemSlug(spell) ||
+        bloodspraySlugFromRollOptions(rollOptions);
+    const spellName = spell?.name ?? null;
+
+    return {
+        casterActorUuid,
+        casterActorId: bloodsprayReferenceId(casterActorUuid),
+        spellItemUuid,
+        spellItemId:
+            spell?.id ??
+            bloodsprayReferenceId(spellItemUuid),
+        spellSlug,
+        spellName,
+        castRank: normalizeAutomaticBloodsprayRank(origin?.castRank),
+        spell,
+        rollOptions,
+        targets: collectBloodsprayTargetReferences(message, {
+            includeSpeaker: true,
+        }),
+        isBloodsprayHint:
+            isBloodsprayCurseSpell(spell) ||
+            BLOODSPRAY_SPELL_SLUGS.includes(spellSlug),
+    };
+}
+
+function bloodsprayCasterMatch(pendingCast, identity) {
+    if (
+        pendingCast.casterActorUuid &&
+        identity.casterActorUuid
+    ) {
+        return pendingCast.casterActorUuid === identity.casterActorUuid;
+    }
+
+    return Boolean(
+        pendingCast.casterActorId &&
+        identity.casterActorId &&
+        pendingCast.casterActorId === identity.casterActorId
+    );
+}
+
+function bloodspraySpellMatchScore(pendingCast, identity) {
+    if (
+        pendingCast.spellItemUuid &&
+        identity.spellItemUuid
+    ) {
+        return pendingCast.spellItemUuid === identity.spellItemUuid
+            ? 12
+            : 0;
+    }
+
+    if (
+        pendingCast.spellItemId &&
+        identity.spellItemId
+    ) {
+        return pendingCast.spellItemId === identity.spellItemId
+            ? 10
+            : 0;
+    }
+
+    if (
+        pendingCast.spellSlug &&
+        identity.spellSlug &&
+        pendingCast.spellSlug === identity.spellSlug
+    ) {
+        return 6;
+    }
+
+    if (
+        pendingCast.spellName &&
+        identity.spellName &&
+        pendingCast.spellName.toLocaleLowerCase() ===
+            identity.spellName.toLocaleLowerCase()
+    ) {
+        return 4;
+    }
+
+    return 0;
+}
+
+function matchPendingBloodsprayCast(message, identity) {
+    cleanupPendingBloodsprayCasts();
+
+    const saveTimestamp = bloodsprayMessageTimestamp(message);
+    const matches = [];
+
+    for (const pendingCast of pendingBloodsprayCasts.values()) {
+        const age = saveTimestamp - pendingCast.timestamp;
+        if (
+            age < 0 ||
+            age > BLOODSPRAY_PENDING_MATCH_WINDOW_MS ||
+            !bloodsprayCasterMatch(pendingCast, identity)
+        ) {
+            continue;
+        }
+
+        const spellScore =
+            bloodspraySpellMatchScore(pendingCast, identity);
+        if (!spellScore) continue;
+
+        if (
+            pendingCast.castRank !== null &&
+            identity.castRank !== null &&
+            pendingCast.castRank !== identity.castRank
+        ) {
+            continue;
+        }
+
+        const pendingHasTargets =
+            hasBloodsprayTargetReferences(pendingCast.targets);
+        const saveHasTargets =
+            hasBloodsprayTargetReferences(identity.targets);
+        const targetMatch =
+            pendingHasTargets &&
+            saveHasTargets &&
+            bloodsprayTargetReferencesOverlap(
+                pendingCast.targets,
+                identity.targets
+            );
+        if (
+            pendingHasTargets &&
+            saveHasTargets &&
+            !targetMatch
+        ) {
+            continue;
+        }
+
+        matches.push({
+            pendingCast,
+            age,
+            score:
+                spellScore +
+                (pendingCast.casterActorUuid ===
+                identity.casterActorUuid
+                    ? 8
+                    : 6) +
+                (pendingCast.castRank !== null &&
+                pendingCast.castRank === identity.castRank
+                    ? 4
+                    : 0) +
+                (targetMatch ? 6 : 0),
+        });
+    }
+
+    matches.sort(
+        (left, right) =>
+            right.score - left.score ||
+            left.age - right.age
+    );
+
+    const best = matches[0] ?? null;
+    const next = matches[1] ?? null;
+    const ambiguous = Boolean(
+        best &&
+        next &&
+        best.score === next.score &&
+        best.age === next.age
+    );
+
+    return {
+        pendingCast: ambiguous
+            ? null
+            : best?.pendingCast ?? null,
+        ambiguous,
+        matchCount: matches.length,
+    };
+}
+
+function inspectBloodsprayRecognition(message) {
     const context = message?.flags?.pf2e?.context ?? null;
-    if (context?.type !== "saving-throw") return false;
+    if (context?.type !== "saving-throw") {
+        return { ok: false, candidate: false, reason: "not-saving-throw" };
+    }
+
+    const origin = message?.flags?.pf2e?.origin ?? null;
+    if (origin?.type && origin.type !== "spell") {
+        return { ok: false, candidate: false, reason: "origin-not-spell" };
+    }
+
+    const identity = getBloodspraySaveIdentity(message);
+    let sourceMessage = null;
+    let sourceMessageId = origin?.messageId ?? null;
+    let pendingCast = null;
+    let spell = null;
+    let matchMethod = null;
+
+    if (sourceMessageId) {
+        sourceMessage = game.messages.get(sourceMessageId) ?? null;
+        if (!sourceMessage) {
+            return {
+                ok: false,
+                candidate: identity.isBloodsprayHint,
+                reason: "source-message-not-yet-available",
+                context,
+                origin,
+                identity,
+                sourceMessageId,
+                matchMethod: "direct-message-id",
+            };
+        }
+
+        if (
+            sourceMessage.flags?.pf2e?.context?.type !==
+            "spell-cast"
+        ) {
+            return {
+                ok: false,
+                candidate: identity.isBloodsprayHint,
+                reason: "source-message-not-spell-cast",
+                context,
+                origin,
+                identity,
+                sourceMessage,
+                sourceMessageId,
+                matchMethod: "direct-message-id",
+            };
+        }
+
+        const sourceOrigin =
+            sourceMessage.flags?.pf2e?.origin ?? null;
+        spell =
+            sourceMessage.item ??
+            resolveBloodsprayOriginItem(sourceOrigin);
+        if (!isBloodsprayCurseSpell(spell)) {
+            return {
+                ok: false,
+                candidate: identity.isBloodsprayHint,
+                reason: spell
+                    ? "source-spell-not-bloodspray"
+                    : "missing-source-spell",
+                context,
+                origin,
+                identity,
+                sourceMessage,
+                sourceMessageId,
+                matchMethod: "direct-message-id",
+            };
+        }
+
+        pendingCast =
+            pendingBloodsprayCasts.get(sourceMessageId) ??
+            registerPendingBloodsprayCast(sourceMessage);
+        matchMethod = "direct-message-id";
+    } else {
+        const match = matchPendingBloodsprayCast(message, identity);
+        if (match.ambiguous) {
+            return {
+                ok: false,
+                candidate: true,
+                reason: "ambiguous-pending-cast",
+                context,
+                origin,
+                identity,
+                matchCount: match.matchCount,
+                matchMethod: "pending-cast",
+            };
+        }
+
+        pendingCast = match.pendingCast;
+        if (!pendingCast) {
+            return {
+                ok: false,
+                candidate: identity.isBloodsprayHint,
+                reason: "pending-cast-not-found",
+                context,
+                origin,
+                identity,
+                matchCount: match.matchCount,
+                matchMethod: "pending-cast",
+            };
+        }
+
+        sourceMessageId = pendingCast.sourceMessageId;
+        sourceMessage =
+            game.messages.get(sourceMessageId) ?? null;
+        spell =
+            identity.spell ??
+            sourceMessage?.item ??
+            null;
+        matchMethod = "pending-cast";
+    }
 
     const outcome = normalizeBloodspraySaveOutcome(
         context.outcome ??
         degreeOfSuccessStringFromRoll(message?.rolls?.[0])
     );
-    if (!outcome) return false;
-
-    const origin = message?.flags?.pf2e?.origin ?? null;
-    if (origin?.type && origin.type !== "spell") return false;
-
-    const sourceMessage = origin?.messageId
-        ? game.messages.get(origin.messageId) ?? null
-        : null;
-
-    if (
-        sourceMessage &&
-        sourceMessage.flags?.pf2e?.context?.type !== "spell-cast"
-    ) {
-        return false;
+    if (!outcome) {
+        return {
+            ok: false,
+            candidate: true,
+            reason: "missing-outcome",
+            context,
+            origin,
+            identity,
+            sourceMessage,
+            sourceMessageId,
+            pendingCast,
+            spell,
+            matchMethod,
+        };
     }
 
-    const spell =
-        sourceMessage?.item ??
-        message.item ??
-        resolveBloodsprayOriginItem(origin);
-
-    return isBloodsprayCurseSpell(spell);
+    return {
+        ok: true,
+        candidate: true,
+        reason: null,
+        context,
+        origin,
+        identity,
+        sourceMessage,
+        sourceMessageId,
+        pendingCast,
+        spell,
+        outcome,
+        matchMethod,
+    };
 }
 
 function isBloodsprayCurseSpell(item) {
@@ -3015,48 +3617,158 @@ function resolveBloodsprayOriginItem(origin) {
     }
 }
 
+function summarizeBloodsprayOrigin(origin) {
+    const rollOptions = Array.isArray(origin?.rollOptions)
+        ? origin.rollOptions
+            .map((option) => String(option))
+            .filter(
+                (option) =>
+                    option.includes("bloodspray") ||
+                    option.includes("blood-spray") ||
+                    option.startsWith("origin:item:")
+            )
+            .slice(0, 20)
+        : [];
+
+    return {
+        messageId: origin?.messageId ?? null,
+        actor: origin?.actor ?? null,
+        uuid: origin?.uuid ?? null,
+        type: origin?.type ?? null,
+        castRank: origin?.castRank ?? null,
+        rollOptions,
+    };
+}
+
+function debugBloodspraySaveDiagnostic(
+    message,
+    recognition,
+    {
+        castRank = null,
+        reason = null,
+    } = {}
+) {
+    const origin =
+        recognition?.origin ??
+        message?.flags?.pf2e?.origin ??
+        null;
+    const context =
+        recognition?.context ??
+        message?.flags?.pf2e?.context ??
+        null;
+    const spellItemUuids = [
+        origin?.uuid,
+        recognition?.identity?.spellItemUuid,
+        recognition?.sourceMessage?.flags?.pf2e?.origin?.uuid,
+        recognition?.pendingCast?.spellItemUuid,
+        recognition?.spell?.uuid,
+    ].filter((value, index, values) => value && values.indexOf(value) === index);
+
+    log("Bloodspray Curse: диагностика saving throw.", {
+        saveMessageId: message?.id ?? null,
+        context: {
+            type: context?.type ?? null,
+        },
+        outcome:
+            recognition?.outcome ??
+            context?.outcome ??
+            degreeOfSuccessStringFromRoll(message?.rolls?.[0]),
+        origin: summarizeBloodsprayOrigin(origin),
+        saveActorUuid: message?.speakerActor?.uuid ?? null,
+        spellItemUuids,
+        sourceMessageId: recognition?.sourceMessageId ?? null,
+        matchMethod: recognition?.matchMethod ?? null,
+        castRank,
+        reason: reason ?? recognition?.reason ?? null,
+    });
+}
+
+function rejectBloodsprayCandidate(
+    message,
+    recognition,
+    {
+        reason,
+        notification,
+    }
+) {
+    warnBloodsprayRecognition(message, reason, {
+        sourceMessageId: recognition?.sourceMessageId ?? null,
+        matchMethod: recognition?.matchMethod ?? null,
+        matchCount: recognition?.matchCount ?? null,
+    });
+    debugBloodspraySaveDiagnostic(message, recognition, {
+        reason: recognition?.reason ?? reason,
+    });
+    ui.notifications.warn(notification);
+    return false;
+}
+
 async function processBloodspraySavingThrowMessage(message) {
-    const context = message.flags?.pf2e?.context ?? null;
-    const origin = message.flags?.pf2e?.origin ?? null;
-    const sourceMessage = origin?.messageId
-        ? game.messages.get(origin.messageId) ?? null
-        : null;
+    let recognition = inspectBloodsprayRecognition(message);
+    if (!recognition?.candidate) return false;
 
-    const spell =
-        sourceMessage?.item ??
-        message.item ??
-        resolveBloodsprayOriginItem(origin);
+    if (recognition.reason === "source-message-not-yet-available") {
+        const sourceMessage = await waitForBloodspraySourceMessage(
+            recognition.origin,
+            message
+        );
+        if (sourceMessage) {
+            recognition = inspectBloodsprayRecognition(message);
+        }
+    } else if (recognition.reason === "pending-cast-not-found") {
+        recognition = await waitForPendingBloodsprayCast(message);
+    }
 
-    if (!isBloodsprayCurseSpell(spell)) return;
+    if (!recognition?.ok) {
+        const ambiguous =
+            recognition?.reason === "ambiguous-pending-cast";
+        return rejectBloodsprayCandidate(message, recognition, {
+            reason: ambiguous
+                ? "найдено несколько одинаково подходящих карточек spell-cast."
+                : "не удалось безопасно сопоставить saving throw с карточкой spell-cast.",
+            notification: ambiguous
+                ? "Найдено несколько подходящих карточек Bloodspray Curse. Используйте резервный эффект из сборника."
+                : "Не удалось сопоставить спасбросок с карточкой Bloodspray Curse. Используйте резервный эффект из сборника.",
+        });
+    }
 
+    const sourceMessage = recognition.sourceMessage;
+    const origin = recognition.origin;
+    const context = recognition.context;
     const targetActor = message.speakerActor ?? null;
     if (!targetActor) {
-        throw new Error(
-            "Не удалось определить актёра, выполнившего спасбросок."
-        );
+        return rejectBloodsprayCandidate(message, recognition, {
+            reason: "не удалось определить актёра спасброска.",
+            notification:
+                "Не удалось обработать Bloodspray Curse. Используйте резервный эффект из сборника.",
+        });
     }
 
-    const rawOutcome =
-        context?.outcome ??
-        degreeOfSuccessStringFromRoll(message.rolls?.[0]);
-
-    const outcome = normalizeBloodspraySaveOutcome(rawOutcome);
-    if (!outcome) {
-        throw new Error(
-            "PF2e не передала степень успеха спасброска."
-        );
-    }
+    const outcome = recognition.outcome;
 
     const castRank = getBloodsprayCastRank({
-        origin,
         sourceMessage,
-        spell,
+        pendingCast: recognition.pendingCast,
     });
 
-    const sourceMessageId =
-        origin?.messageId ??
-        sourceMessage?.id ??
-        null;
+    if (castRank === null) {
+        const notificationMessage =
+            "Не удалось определить ранг Bloodspray Curse. Используйте резервный эффект из сборника.";
+        warnBloodsprayRecognition(message, "не удалось определить ранг сотворения.", {
+            sourceMessageId: recognition.sourceMessageId,
+            matchMethod: recognition.matchMethod,
+        });
+        debugBloodspraySaveDiagnostic(message, recognition, {
+            reason: "missing-cast-rank",
+        });
+        ui.notifications.warn(notificationMessage);
+        return false;
+    }
+
+    const sourceMessageId = recognition.sourceMessageId;
+    debugBloodspraySaveDiagnostic(message, recognition, {
+        castRank,
+    });
 
     if (outcome === "criticalSuccess") {
         // Ничего не создаём. При перебросе удаляем только эффект,
@@ -3074,7 +3786,7 @@ async function processBloodspraySavingThrowMessage(message) {
             targetActorUuid: targetActor.uuid,
             castRank,
         });
-        return;
+        return true;
     }
 
     const configuredOutcome =
@@ -3082,26 +3794,40 @@ async function processBloodspraySavingThrowMessage(message) {
             ? "success"
             : "failure";
 
-    await createAutomatedBloodsprayEffect(targetActor, {
-        outcome: configuredOutcome,
-        castRank,
-        sourceMessageId,
-        sourceActorUuid:
-            sourceMessage?.speakerActor?.uuid ??
-            origin?.actor ??
-            null,
-        sourceTokenUuid:
-            sourceMessage?.token?.uuid ??
-            context?.origin?.token ??
-            null,
-        targetTokenUuid:
-            message.token?.uuid ??
-            context?.target?.token ??
-            context?.token ??
-            null,
-        saveMessageId: message.id,
-        saveOutcome: outcome,
-    });
+    try {
+        await createAutomatedBloodsprayEffect(targetActor, {
+            outcome: configuredOutcome,
+            castRank,
+            sourceMessageId,
+            sourceActorUuid:
+                recognition.pendingCast?.casterActorUuid ??
+                sourceMessage?.speakerActor?.uuid ??
+                origin?.actor ??
+                null,
+            sourceTokenUuid:
+                recognition.pendingCast?.casterTokenUuid ??
+                sourceMessage?.token?.uuid ??
+                context?.origin?.token ??
+                null,
+            targetTokenUuid:
+                message.token?.uuid ??
+                context?.target?.token ??
+                context?.token ??
+                null,
+            saveMessageId: message.id,
+            saveOutcome: outcome,
+        });
+    } catch (error) {
+        debugBloodspraySaveDiagnostic(message, recognition, {
+            castRank,
+            reason: "effect-creation-error",
+        });
+        errorBloodsprayRecognition(message, "не удалось создать автоматический эффект.", error, {
+            saveOutcome: outcome,
+            castRank,
+        });
+        throw error;
+    }
 
     log("Bloodspray Curse автоматически настроен по спасброску.", {
         messageId: message.id,
@@ -3112,6 +3838,7 @@ async function processBloodspraySavingThrowMessage(message) {
         castRank,
         dice: diceForAutomaticBloodsprayRank(castRank),
     });
+    return true;
 }
 
 function normalizeBloodspraySaveOutcome(outcome) {
@@ -3141,45 +3868,62 @@ function degreeOfSuccessStringFromRoll(roll) {
 }
 
 function getBloodsprayCastRank({
-    origin,
     sourceMessage,
-    spell,
+    pendingCast = null,
 }) {
     const candidates = [
-        origin?.castRank,
         sourceMessage?.flags?.pf2e?.origin?.castRank,
-        sourceMessage?.item?.rank,
-        spell?.rank,
-        spell?.system?.level?.value,
-        4,
+        pendingCast?.castRank,
     ];
 
     for (const candidate of candidates) {
+        if (
+            candidate === null ||
+            candidate === undefined ||
+            (typeof candidate === "string" && !candidate.trim())
+        ) {
+            continue;
+        }
+
         const rank = Number(candidate);
-        if (Number.isFinite(rank)) {
-            return normalizeAutomaticBloodsprayRank(rank);
+        if (
+            Number.isInteger(rank) &&
+            rank >= 4 &&
+            rank <= 10
+        ) {
+            return rank;
         }
     }
 
-    return 4;
+    return null;
 }
 
 function normalizeAutomaticBloodsprayRank(rank) {
-    const numeric = Math.floor(Number(rank));
-    if (!Number.isFinite(numeric)) return 4;
+    if (
+        rank === null ||
+        rank === undefined ||
+        (typeof rank === "string" && !rank.trim())
+    ) {
+        return null;
+    }
 
-    return Math.clamp
-        ? Math.clamp(numeric, 4, 10)
-        : Math.min(10, Math.max(4, numeric));
+    const numeric = Number(rank);
+    return Number.isInteger(numeric) &&
+        numeric >= 4 &&
+        numeric <= 10
+        ? numeric
+        : null;
 }
 
 function diceForAutomaticBloodsprayRank(rank) {
     const normalized = normalizeAutomaticBloodsprayRank(rank);
+    if (normalized === null) return null;
     return 2 + Math.floor((normalized - 4) / 2);
 }
 
 function supportedBloodsprayRankForCastRank(rank) {
     const normalized = normalizeAutomaticBloodsprayRank(rank);
+    if (normalized === null) return null;
     return 4 + 2 * Math.floor((normalized - 4) / 2);
 }
 
@@ -3208,6 +3952,12 @@ async function createAutomatedBloodsprayEffect(
 
     const normalizedRank =
         normalizeAutomaticBloodsprayRank(castRank);
+    if (normalizedRank === null) {
+        throw new Error(
+            "Не передан достоверный ранг сотворения Bloodspray Curse."
+        );
+    }
+
     const supportedRank =
         supportedBloodsprayRankForCastRank(normalizedRank);
     const dice =

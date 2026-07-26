@@ -1,7 +1,7 @@
-2026/07/26-12:18:19.148 1e20 Recovering log #54
-2026/07/26-12:18:19.152 1e20 Delete type=0 #54
-2026/07/26-12:18:19.152 1e20 Delete type=3 #52
-2026/07/26-12:27:27.832 2354 Level-0 table #59: started
-2026/07/26-12:27:27.833 2354 Level-0 table #59: 0 bytes OK
-2026/07/26-12:27:27.834 2354 Delete type=0 #57
-2026/07/26-12:27:27.836 2354 Manual compaction at level-0 from '!items!BldSprayCurse001' @ 72057594037927935 : 1 .. '!items!BldSprayCurse001' @ 0 : 0; will stop at (end)
+2026/07/26-14:48:03.472 5a0 Recovering log #63
+2026/07/26-14:48:03.477 5a0 Delete type=0 #63
+2026/07/26-14:48:03.477 5a0 Delete type=3 #62
+2026/07/26-14:54:55.360 4638 Level-0 table #67: started
+2026/07/26-14:54:55.360 4638 Level-0 table #67: 0 bytes OK
+2026/07/26-14:54:55.362 4638 Delete type=0 #65
+2026/07/26-14:54:55.362 4638 Manual compaction at level-0 from '!items!BldSprayCurse001' @ 72057594037927935 : 1 .. '!items!BldSprayCurse001' @ 0 : 0; will stop at (end)
