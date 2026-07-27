@@ -1,0 +1,199 @@
+{
+  "settings": {
+    "language": {
+      "name": "Module Language",
+      "hint": "Select the Oleg's QoL interface language for this client. Restart the Foundry VTT client after saving for the change to take effect.",
+      "changed": "Module language changed. Restart the Foundry VTT client for the change to take effect.",
+      "choices": {
+        "ru": "Русский",
+        "en": "English"
+      }
+    },
+    "devMode": {
+      "menuLabel": "Dev Mode Settings",
+      "menuHint": "Automation and testing mode settings.",
+      "title": "Dev Mode Settings",
+      "heading": "DevMode",
+      "intro": "Modes for testing automations. Spell rules are used by default.",
+      "bloodsprayMode": {
+        "name": "Blood Spray Curse",
+        "settingName": "Blood Spray Curse: Trigger Frequency",
+        "settingHint": "Determines whether the effect triggers on every qualifying Strike or only the first time each round.",
+        "hint": "Always disables the once-per-round limit and is intended for faster testing.",
+        "firstPerRound": "First time each round",
+        "always": "Always"
+      },
+      "debug": {
+        "name": "Diagnostic Log",
+        "hint": "Detailed messages appear in the browser console (F12).",
+        "settingHint": "Writes detailed Bloodspray Curse processing information to the browser console."
+      },
+      "save": "Save",
+      "saved": "Settings saved.",
+      "denied": "Dev Mode is available only to a user with the Gamemaster role."
+    }
+  },
+  "common": {
+    "dialogUnavailable": "The Foundry dialog class could not be found.",
+    "cancel": "Cancel",
+    "yes": "Yes",
+    "no": "No",
+    "packMissing": "The {pack} compendium could not be found. Reinstall the module.",
+    "packRestoreFailed": "The {pack} compendium is incomplete and could not be restored automatically."
+  },
+  "degree": {
+    "success": "Success",
+    "failure": "Failure"
+  },
+  "telekinetic": {
+    "genericError": "Telekinetic Maneuver could not be completed. See the F12 console for details.",
+    "casterMissing": "The character that cast Telekinetic Maneuver could not be determined.",
+    "controlOne": "Control exactly one of your tokens before casting Telekinetic Maneuver.",
+    "wrongToken": "The controlled token does not match the character that cast Telekinetic Maneuver.",
+    "noPermission": "You do not have permission to modify the character that cast Telekinetic Maneuver.",
+    "targetOne": "Target exactly one creature to use Telekinetic Maneuver.",
+    "targetMissing": "The actor for the selected target could not be determined.",
+    "statisticMissing": "The spell attack modifier for Telekinetic Maneuver could not be determined.",
+    "map": {
+      "title": "Telekinetic Maneuver — MAP",
+      "prompt": "<p>Select the Multiple Attack Penalty for the check.</p>",
+      "attack": "Attack",
+      "map5": "MAP −5",
+      "map10": "MAP −10"
+    },
+    "action": {
+      "title": "Telekinetic Maneuver",
+      "prompt": "<p>Select the maneuver to attempt using your spell attack modifier.</p>",
+      "disarm": "Disarm",
+      "shove": "Shove",
+      "reposition": "Reposition",
+      "trip": "Trip"
+    },
+    "gmRequired": "The check result was determined, but an active GM is required to apply conditions automatically.",
+    "documentsMissing": "The caster or target for the automatic result could not be determined.",
+    "requestPermission": "The user does not have permission to modify the character that used Telekinetic Maneuver.",
+    "tripDamageFlavor": "<strong>Telekinetic Maneuver — Trip</strong><br>Critical Success: 1d6 bludgeoning damage",
+    "temporaryOffGuardName": "Telekinetic Maneuver: Off-Guard",
+    "temporaryTrackerDescription": "<p>Internal timer for a temporary Telekinetic Maneuver condition.</p>",
+    "disarmEffectName": "Effect: Disarm Success",
+    "disarmEffectDescription": "<p>The target's grasp is weakened. Further attempts to Disarm that item gain a +2 circumstance bonus, and the target takes a –2 circumstance penalty to attacks with the item and other checks requiring a firm grasp. Remove the effect after the target Interacts to adjust its grip or is no longer holding the item.</p>"
+  },
+  "oracular": {
+    "controlOne": "Control exactly one of your tokens before using Oracular Warning.",
+    "actorMissing": "The actor for the controlled token could not be found.",
+    "noPermission": "You do not have permission to modify “{actor}”.",
+    "featMissing": "“{actor}” does not have the Oracular Warning feat.",
+    "curseboundMaximum": "Cursebound has already reached the maximum of {maximum} for this character's level.",
+    "gmRequired": "An active GM is required to apply the effect to allies.",
+    "genericFailure": "Oracular Warning could not be applied.",
+    "genericError": "Oracular Warning failed. See the F12 console for details.",
+    "requestDocumentsMissing": "The requesting user or controlled token could not be determined.",
+    "requestPermission": "The user does not have permission to modify the selected character.",
+    "requestFeatMissing": "The selected character does not have the Oracular Warning feat.",
+    "effectMissing": "“Effect: Oracular Warning” could not be found in the PF2e compendiums.",
+    "curseboundMissing": "The Cursebound effect could not be found in the PF2e compendiums.",
+    "chat": "<div class=\"olegs-qol oracular-warning-chat\"><h3>Oracular Warning</h3><p>The ability was used.</p><p><strong>Recipients:</strong> {count}</p></div>"
+  },
+  "whispers": {
+    "title": "Whispers of Weakness",
+    "controlOne": "Control exactly one of your tokens before using Whispers of Weakness.",
+    "targetOne": "Target exactly one creature before using Whispers of Weakness.",
+    "actorsMissing": "The actor for the controlled token or target could not be found.",
+    "noPermission": "You do not have permission to modify “{actor}”.",
+    "featMissing": "“{actor}” does not have the Whispers of Weakness feat.",
+    "curseboundMaximum": "Cursebound has already reached the maximum of {maximum} for this character's level.",
+    "distanceUnavailable": "The distance to the target could not be measured.",
+    "outOfRange": "The target is more than {distance} feet away.",
+    "gmRequired": "An active GM is required to read the target's hidden data and apply immunity.",
+    "effectMissing": "“Effect: Whispers of Weakness” could not be found in the PF2e compendiums.",
+    "curseboundMissing": "The Cursebound effect could not be found in the PF2e compendiums.",
+    "immune": "The target is already immune to another use of Whispers of Weakness by this character.",
+    "prepareFailed": "The target could not be prepared for Whispers of Weakness.",
+    "genericError": "Whispers of Weakness failed. See the F12 console for details.",
+    "requestDocumentsMissing": "The requesting user, source token, or target could not be determined.",
+    "requestPermission": "The user does not have permission to modify the selected character.",
+    "requestImmune": "The target already has personal immunity to this ability.",
+    "savesUnavailable": "The target's saves could not be read.",
+    "immunityCreateFailed": "Whispers of Weakness Immunity could not be created.",
+    "immunityName": "Whispers of Weakness Immunity",
+    "immunityDescription": "<p>The target is immune to another use of Whispers of Weakness by this character for 1 day.</p>",
+    "weaknessesNone": "none",
+    "saveUnknown": "not determined",
+    "save": {
+      "fortitude": "Fortitude",
+      "reflex": "Reflex",
+      "will": "Will"
+    },
+    "weaknessType": {
+      "acid": "acid",
+      "all-damage": "all damage",
+      "area-damage": "area damage",
+      "bleed": "bleed",
+      "bludgeoning": "bludgeoning",
+      "cold": "cold",
+      "cold-iron": "cold iron",
+      "critical-hits": "critical hits",
+      "electricity": "electricity",
+      "fire": "fire",
+      "force": "force",
+      "ghost-touch": "ghost touch",
+      "mental": "mental",
+      "physical": "physical",
+      "piercing": "piercing",
+      "poison": "poison",
+      "precision": "precision",
+      "salt": "salt",
+      "silver": "silver",
+      "slashing": "slashing",
+      "sonic": "sonic",
+      "splash-damage": "splash damage",
+      "spirit": "spirit",
+      "unarmed-attacks": "unarmed attacks",
+      "vitality": "vitality",
+      "void": "void"
+    },
+    "chat": "<div class=\"olegs-qol whispers-of-weakness-chat\"><h3>Whispers of Weakness</h3><p><strong>Weaknesses:</strong> {weaknesses}</p><p><strong>Lowest save:</strong> {save}</p></div>",
+    "confirmPrompt": "<p>Do you want to use Whispers of Weakness on the target?</p>"
+  },
+  "socket": {
+    "timeout": "The GM did not respond to {action} within 20 seconds.",
+    "unknownError": "Unknown GM error.",
+    "requestFailed": "The GM could not complete the {action} request."
+  },
+  "bloodspray": {
+    "automaticError": "Bloodspray Curse could not be applied automatically. The fallback compendium effect remains available.",
+    "ambiguousCast": "Multiple matching Bloodspray Curse cast cards were found. Use the fallback compendium effect.",
+    "castNotMatched": "The saving throw could not be matched to a Bloodspray Curse cast card. Use the fallback compendium effect.",
+    "processingFailed": "Bloodspray Curse could not be processed. Use the fallback compendium effect.",
+    "rankMissing": "The Bloodspray Curse spell rank could not be determined. Use the fallback compendium effect.",
+    "manualCancelled": "Bloodspray Curse creation cancelled.",
+    "manualConfigured": "Bloodspray Curse configured for “{actor}”.",
+    "configurationError": "Bloodspray Curse configuration failed. See the F12 console for details.",
+    "damageHandlerUnavailable": "The damage handler could not be connected.",
+    "automationError": "Bloodspray Curse failed. See the F12 console for details.",
+    "triggered": "Bloodspray Curse triggered on “{actor}”.",
+    "additionalDamage": "<strong>Bloodspray Curse</strong>: {dice}d6 additional {damageType} damage",
+    "persistentDamage": "<strong>Bloodspray Curse</strong>: {dice}d6 persistent bleed damage",
+    "damageType": {
+      "slashing": "slashing",
+      "piercing": "piercing"
+    },
+    "effect": {
+      "name": "Bloodspray Curse — {outcome}, rank {rank}",
+      "outcomeSuccess": "success",
+      "outcomeFailure": "failure",
+      "baseDescription": "<p>The first time each round the target takes at least 10 slashing or piercing damage from a single Strike, that Strike deals <strong>{dice}d6 additional damage of the same type</strong>.</p>",
+      "persistentDescription": "<p>When the curse triggers, it also deals <strong>{dice}d6 persistent bleed damage</strong>.</p>",
+      "metadata": "<p><em>Effect created by Oleg's QoL. Saving throw result: {outcome}; spell rank: {rank}.</em></p>"
+    },
+    "diagnosticWritten": "The diagnostic report was written to the F12 console.",
+    "dialog": {
+      "title": "Bloodspray Curse",
+      "intro": "Configuring the effect for <strong>{actor}</strong>. A critical success does not create an effect.",
+      "selectedTarget": "the selected target",
+      "outcome": "Saving Throw Result",
+      "rank": "Spell Rank",
+      "apply": "Apply Effect"
+    }
+  }
+}

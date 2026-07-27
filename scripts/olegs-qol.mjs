@@ -1,5 +1,10 @@
 const MODULE_ID = "olegs-qol";
 const MODULE_TITLE = "Oleg's QoL";
+const MODULE_LANGUAGES = Object.freeze(["ru", "en"]);
+const DEFAULT_MODULE_LANGUAGE = "ru";
+const MODULE_VERSION = "0.1.35";
+const DEV_MODE_MENU_KEY = "settingsMenu";
+const DEV_MODE_MENU_ID = `${MODULE_ID}.${DEV_MODE_MENU_KEY}`;
 const FEATURE_ID = "bloodspray-curse";
 const BLOODSPRAY_SPELL_NAMES = [
     "Bloodspray Curse",
@@ -27,10 +32,10 @@ const ORACULAR_ICON = `modules/${MODULE_ID}/assets/oracular-warning.svg`;
 const TELEKINETIC_MANEUVER_NAMES = ["Telekinetic Maneuver"];
 const TELEKINETIC_MANEUVER_SLUGS = ["telekinetic-maneuver"];
 const TELEKINETIC_ACTIONS = Object.freeze({
-    disarm: "Disarm",
-    shove: "Shove",
-    reposition: "Reposition",
-    trip: "Trip",
+    disarm: "telekinetic.action.disarm",
+    shove: "telekinetic.action.shove",
+    reposition: "telekinetic.action.reposition",
+    trip: "telekinetic.action.trip",
 });
 const PRONE_NAMES = ["Prone"];
 const PRONE_SLUGS = ["prone"];
@@ -69,6 +74,10 @@ const TRIGGER_MODES = Object.freeze({
     ALWAYS: "always",
 });
 
+const moduleTranslations = await loadModuleTranslations();
+const warnedLocalizationKeys = new Set();
+let moduleLanguage = readStoredModuleLanguage();
+
 const pendingTriggers = new Set();
 const activeDamageApplications = [];
 const pendingSocketRequests = new Map();
@@ -79,6 +88,211 @@ const processingBloodspraySaveMessages = new Set();
 const processedBloodspraySaveMessages = new Set();
 let originalApplyDamage = null;
 
+async function loadModuleTranslations() {
+    const entries = await Promise.all(
+        MODULE_LANGUAGES.map(async (language) => {
+            try {
+                const response = await fetch(
+                    `modules/${MODULE_ID}/lang/${language}.json`
+                );
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}`);
+                }
+                return [language, await response.json()];
+            } catch (error) {
+                console.error(
+                    `${MODULE_TITLE} | Failed to load ${language} localization.`,
+                    error
+                );
+                return [language, {}];
+            }
+        })
+    );
+
+    return Object.fromEntries(entries);
+}
+
+function normalizeModuleLanguage(language, fallback = DEFAULT_MODULE_LANGUAGE) {
+    const normalized = String(language ?? "").trim().toLocaleLowerCase();
+    return MODULE_LANGUAGES.includes(normalized) ? normalized : fallback;
+}
+
+function readStoredModuleLanguage() {
+    try {
+        const stored = game.settings.storage
+            .get("client")
+            ?.get(`${MODULE_ID}.language`);
+        return normalizeModuleLanguage(stored?.value ?? stored);
+    } catch {
+        return DEFAULT_MODULE_LANGUAGE;
+    }
+}
+
+function getModuleLanguage() {
+    try {
+        if (game.settings.settings.has(`${MODULE_ID}.language`)) {
+            return normalizeModuleLanguage(
+                game.settings.get(MODULE_ID, "language")
+            );
+        }
+    } catch {
+        // The setting is not available during early module initialization.
+    }
+
+    return normalizeModuleLanguage(moduleLanguage);
+}
+
+function getTranslationValue(language, key) {
+    return String(key ?? "")
+        .split(".")
+        .reduce(
+            (value, segment) =>
+                value && typeof value === "object"
+                    ? value[segment]
+                    : undefined,
+            moduleTranslations[language]
+        );
+}
+
+function isLocalizationDebugEnabled() {
+    try {
+        return (
+            game.settings.settings.has(`${MODULE_ID}.debug`) &&
+            game.settings.get(MODULE_ID, "debug")
+        );
+    } catch {
+        return false;
+    }
+}
+
+function localizeModule(
+    key,
+    replacements = {},
+    language = getModuleLanguage()
+) {
+    const selectedLanguage = normalizeModuleLanguage(language);
+    const selectedValue = getTranslationValue(selectedLanguage, key);
+    const russianValue = getTranslationValue(DEFAULT_MODULE_LANGUAGE, key);
+    const value =
+        typeof selectedValue === "string"
+            ? selectedValue
+            : typeof russianValue === "string"
+              ? russianValue
+              : String(key);
+
+    if (
+        typeof selectedValue !== "string" &&
+        isLocalizationDebugEnabled()
+    ) {
+        const warningId = `${selectedLanguage}:${key}`;
+        if (!warnedLocalizationKeys.has(warningId)) {
+            warnedLocalizationKeys.add(warningId);
+            console.warn(
+                `${MODULE_TITLE} | Missing ${selectedLanguage} localization: ${key}`
+            );
+        }
+    }
+
+    return value.replace(
+        /\{([A-Za-z][A-Za-z0-9]*)\}/g,
+        (match, name) =>
+            Object.prototype.hasOwnProperty.call(replacements, name)
+                ? String(replacements[name])
+                : match
+    );
+}
+
+function getMessageModuleLanguage(message) {
+    return normalizeModuleLanguage(
+        message?.getFlag?.(MODULE_ID, "language") ??
+        message?.flags?.[MODULE_ID]?.language
+    );
+}
+
+function isExactGamemaster(user = game.user) {
+    if (!user) return false;
+    if (typeof user.hasRole === "function") {
+        return user.hasRole(CONST.USER_ROLES.GAMEMASTER, true);
+    }
+    return user.role === CONST.USER_ROLES.GAMEMASTER;
+}
+
+function getDevModeMenuText(key, russianFallback) {
+    try {
+        const value = localizeModule(key);
+        return typeof value === "string" &&
+            value.trim() &&
+            value !== key
+            ? value
+            : russianFallback;
+    } catch {
+        return russianFallback;
+    }
+}
+
+function notifyDevModeAccessDenied() {
+    ui.notifications.warn(localizeModule("settings.devMode.denied"));
+}
+
+function filterDevModeMenuVisibility(app, html) {
+    const SettingsConfigClass =
+        foundry.applications?.settings?.SettingsConfig ??
+        globalThis.SettingsConfig;
+    if (
+        typeof SettingsConfigClass !== "function" ||
+        !(app instanceof SettingsConfigClass)
+    ) {
+        return;
+    }
+
+    const root =
+        app.element instanceof HTMLElement
+            ? app.element
+            : html instanceof HTMLElement
+              ? html
+              : html?.[0];
+    const languageInput = root?.querySelector(
+        `[name="${MODULE_ID}.language"]`
+    );
+    const languageRow = languageInput?.closest(".form-group");
+    const language = getModuleLanguage();
+    const languageLabel = languageRow?.querySelector("label");
+    const languageHint = languageRow?.querySelector(".hint");
+    if (languageLabel) {
+        languageLabel.textContent = localizeModule(
+            "settings.language.name",
+            {},
+            language
+        );
+    }
+    if (languageHint) {
+        languageHint.textContent = localizeModule(
+            "settings.language.hint",
+            {},
+            language
+        );
+    }
+
+    if (!game.settings.menus.has(DEV_MODE_MENU_ID)) return;
+
+    const menuButton = root?.querySelector(
+        `button[data-key="${DEV_MODE_MENU_ID}"]`
+    );
+    const menuRow = menuButton?.closest(".form-group");
+    if (menuRow) menuRow.hidden = !isExactGamemaster();
+}
+
+function debugDevModeMenuRegistration() {
+    if (!isLocalizationDebugEnabled()) return;
+
+    console.debug("Oleg's QoL | Dev Mode menu", {
+        registered: game.settings.menus.has(DEV_MODE_MENU_ID),
+        role: game.user?.role,
+        gamemasterRole: CONST.USER_ROLES.GAMEMASTER,
+        exactGamemaster: isExactGamemaster(),
+        menu: game.settings.menus.get(DEV_MODE_MENU_ID),
+    });
+}
 
 const FormApplicationBase =
     foundry.appv1?.api?.FormApplication ??
@@ -88,7 +302,7 @@ class OlegsQolSettings extends FormApplicationBase {
     static get defaultOptions() {
         return foundry.utils.mergeObject(super.defaultOptions, {
             id: "olegs-qol-settings",
-            title: "Oleg's QoL",
+            title: localizeModule("settings.devMode.title"),
             template: `modules/${MODULE_ID}/templates/settings.hbs`,
             width: 560,
             height: "auto",
@@ -99,6 +313,11 @@ class OlegsQolSettings extends FormApplicationBase {
     }
 
     getData(options = {}) {
+        if (!isExactGamemaster()) {
+            notifyDevModeAccessDenied();
+            return {};
+        }
+
         const data = super.getData(options);
         const triggerMode = game.settings.get(MODULE_ID, "bloodsprayTriggerMode");
 
@@ -108,10 +327,17 @@ class OlegsQolSettings extends FormApplicationBase {
             triggerModeFirstPerRound: triggerMode === TRIGGER_MODES.FIRST_PER_ROUND,
             triggerModeAlways: triggerMode === TRIGGER_MODES.ALWAYS,
             debug: game.settings.get(MODULE_ID, "debug"),
+            i18n: moduleTranslations[getModuleLanguage()] ??
+                moduleTranslations[DEFAULT_MODULE_LANGUAGE],
         };
     }
 
     async _updateObject(_event, formData) {
+        if (!isExactGamemaster()) {
+            notifyDevModeAccessDenied();
+            return;
+        }
+
         const triggerMode =
             formData.bloodsprayTriggerMode === TRIGGER_MODES.ALWAYS
                 ? TRIGGER_MODES.ALWAYS
@@ -120,14 +346,58 @@ class OlegsQolSettings extends FormApplicationBase {
         await game.settings.set(MODULE_ID, "bloodsprayTriggerMode", triggerMode);
         await game.settings.set(MODULE_ID, "debug", Boolean(formData.debug));
 
-        ui.notifications.info(`настройки сохранены.`);
+        ui.notifications.info(localizeModule("settings.devMode.saved"));
+    }
+
+    render(force = false, options = {}) {
+        if (!isExactGamemaster()) {
+            notifyDevModeAccessDenied();
+            return this;
+        }
+
+        return super.render(force, options);
     }
 }
 
 Hooks.once("init", () => {
+    game.settings.register(MODULE_ID, "language", {
+        name: localizeModule("settings.language.name", {}, moduleLanguage),
+        hint: localizeModule("settings.language.hint", {}, moduleLanguage),
+        scope: "client",
+        config: true,
+        type: String,
+        choices: {
+            ru: localizeModule(
+                "settings.language.choices.ru",
+                {},
+                moduleLanguage
+            ),
+            en: localizeModule(
+                "settings.language.choices.en",
+                {},
+                moduleLanguage
+            ),
+        },
+        default: DEFAULT_MODULE_LANGUAGE,
+        requiresReload: true,
+        onChange: (value) => {
+            const language = normalizeModuleLanguage(value);
+            moduleLanguage = language;
+            ui.notifications.info(
+                localizeModule(
+                    "settings.language.changed",
+                    {},
+                    language
+                )
+            );
+        },
+    });
+
+    moduleLanguage = getModuleLanguage();
+
     game.settings.register(MODULE_ID, "debug", {
-        name: "Диагностический журнал",
-        hint: "Выводит подробности работы Bloodspray Curse в консоль браузера.",
+        name: localizeModule("settings.devMode.debug.name"),
+        hint: localizeModule("settings.devMode.debug.settingHint"),
         scope: "world",
         config: false,
         type: Boolean,
@@ -135,27 +405,46 @@ Hooks.once("init", () => {
     });
 
     game.settings.register(MODULE_ID, "bloodsprayTriggerMode", {
-        name: "Blood Spray Curse: частота срабатывания",
-        hint: "Определяет, срабатывает ли эффект на каждом подходящем Strike или только впервые за раунд.",
+        name: localizeModule(
+            "settings.devMode.bloodsprayMode.settingName"
+        ),
+        hint: localizeModule(
+            "settings.devMode.bloodsprayMode.settingHint"
+        ),
         scope: "world",
         config: false,
         type: String,
         choices: {
-            [TRIGGER_MODES.FIRST_PER_ROUND]: "Первый раз за раунд",
-            [TRIGGER_MODES.ALWAYS]: "Всегда",
+            [TRIGGER_MODES.FIRST_PER_ROUND]: localizeModule(
+                "settings.devMode.bloodsprayMode.firstPerRound"
+            ),
+            [TRIGGER_MODES.ALWAYS]: localizeModule(
+                "settings.devMode.bloodsprayMode.always"
+            ),
         },
         default: TRIGGER_MODES.FIRST_PER_ROUND,
     });
 
-    game.settings.registerMenu(MODULE_ID, "settingsMenu", {
-        name: "Oleg's QoL",
-        label: "Открыть настройки",
-        hint: "Настройки автоматизаций и режимов тестирования.",
+    const devModeMenuLabel = getDevModeMenuText(
+        "settings.devMode.menuLabel",
+        "Dev mode настройки"
+    );
+    const devModeMenuHint = getDevModeMenuText(
+        "settings.devMode.menuHint",
+        "Настройки автоматизаций и режимов тестирования."
+    );
+    game.settings.registerMenu(MODULE_ID, DEV_MODE_MENU_KEY, {
+        name: devModeMenuLabel,
+        label: devModeMenuLabel,
+        hint: devModeMenuHint,
         icon: "fa-solid fa-gears",
         type: OlegsQolSettings,
         restricted: true,
+        config: true,
     });
 
+    Hooks.on("renderSettingsConfig", filterDevModeMenuVisibility);
+    Hooks.on("preCreateChatMessage", stampOlegsQolChatLanguage);
     Hooks.on("preUpdateActor", captureAppliedDamage);
     Hooks.on("createItem", handleBloodsprayTemplateCreated);
     Hooks.on("createChatMessage", handleTelekineticManeuverMessage);
@@ -164,6 +453,8 @@ Hooks.once("init", () => {
 });
 
 Hooks.once("ready", async () => {
+    debugDevModeMenuRegistration();
+
     if (game.system.id !== "pf2e") {
         console.error(`${MODULE_TITLE} | Модуль поддерживает только PF2e.`);
         return;
@@ -180,6 +471,8 @@ Hooks.once("ready", async () => {
             useOracularWarning,
             handleTelekineticManeuverMessage,
             handleBloodspraySavingThrowMessage,
+            localize: localizeModule,
+            getLanguage: getModuleLanguage,
         };
     }
 
@@ -200,7 +493,7 @@ Hooks.once("ready", async () => {
     }
 
     console.info(
-        `${MODULE_TITLE} | Версия 0.1.3 загружена. Перехват applyDamage: ${
+        `${MODULE_TITLE} | Версия ${MODULE_VERSION} загружена. Перехват applyDamage: ${
             typeof originalApplyDamage === "function" ? "подключён" : "НЕ подключён"
         }.`
     );
@@ -237,7 +530,7 @@ function handleTelekineticManeuverMessage(message, _options, userId) {
             );
 
             ui.notifications.error(
-                "Не удалось выполнить Telekinetic Maneuver. Подробности находятся в консоли F12."
+                localizeModule("telekinetic.genericError")
             );
         } finally {
             pendingTelekineticMessages.delete(message.id);
@@ -266,14 +559,14 @@ async function processTelekineticManeuverCast(message, spell) {
 
     if (!actor) {
         ui.notifications.error(
-            "Не удалось определить персонажа, сотворившего Telekinetic Maneuver."
+            localizeModule("telekinetic.casterMissing")
         );
         return;
     }
 
     if (controlled.length !== 1) {
         ui.notifications.warn(
-            "Перед применением Telekinetic Maneuver выбери ровно один свой токен."
+            localizeModule("telekinetic.controlOne")
         );
         return;
     }
@@ -282,21 +575,21 @@ async function processTelekineticManeuverCast(message, spell) {
 
     if (sourceTokenObject.actor?.uuid !== actor.uuid) {
         ui.notifications.warn(
-            "Выбранный токен не совпадает с персонажем, сотворившим Telekinetic Maneuver."
+            localizeModule("telekinetic.wrongToken")
         );
         return;
     }
 
     if (!actor.canUserModify(game.user, "update")) {
         ui.notifications.warn(
-            "У тебя нет прав на персонажа, сотворившего Telekinetic Maneuver."
+            localizeModule("telekinetic.noPermission")
         );
         return;
     }
 
     if (targets.length !== 1) {
         ui.notifications.warn(
-            "Для использования Telekinetic Maneuver необходимо выбрать одну цель"
+            localizeModule("telekinetic.targetOne")
         );
         return;
     }
@@ -304,7 +597,7 @@ async function processTelekineticManeuverCast(message, spell) {
     const targetTokenObject = targets[0];
     if (!targetTokenObject.actor) {
         ui.notifications.warn(
-            "Не удалось определить актёра выбранной цели."
+            localizeModule("telekinetic.targetMissing")
         );
         return;
     }
@@ -312,7 +605,7 @@ async function processTelekineticManeuverCast(message, spell) {
     const statistic = getTelekineticSpellAttackStatistic(message, spell, actor);
     if (!statistic?.slug) {
         ui.notifications.error(
-            "Не удалось получить модификатор атаки заклинанием для Telekinetic Maneuver."
+            localizeModule("telekinetic.statisticMissing")
         );
         return;
     }
@@ -363,7 +656,7 @@ function chooseTelekineticManeuverMap() {
 
     if (!DialogClass) {
         ui.notifications.error(
-            "Класс диалога Foundry не найден."
+            localizeModule("common.dialogUnavailable")
         );
         return Promise.resolve(null);
     }
@@ -378,25 +671,24 @@ function chooseTelekineticManeuverMap() {
         };
 
         new DialogClass({
-            title: "Telekinetic Maneuver — MAP",
-            content:
-                "<p>Выберите штраф Multiple Attack Penalty для проверки.</p>",
+            title: localizeModule("telekinetic.map.title"),
+            content: localizeModule("telekinetic.map.prompt"),
             buttons: {
                 attack: {
-                    label: "Атака",
+                    label: localizeModule("telekinetic.map.attack"),
                     callback: () => finish(0),
                 },
                 map5: {
-                    label: "MAP −5",
+                    label: localizeModule("telekinetic.map.map5"),
                     callback: () => finish(1),
                 },
                 map10: {
-                    label: "MAP −10",
+                    label: localizeModule("telekinetic.map.map10"),
                     callback: () => finish(2),
                 },
                 cancel: {
                     icon: '<i class="fa-solid fa-xmark"></i>',
-                    label: "Отмена",
+                    label: localizeModule("common.cancel"),
                     callback: () => finish(null),
                 },
             },
@@ -411,7 +703,7 @@ function chooseTelekineticManeuverAction() {
 
     if (!DialogClass) {
         ui.notifications.error(
-            "Класс диалога Foundry не найден."
+            localizeModule("common.dialogUnavailable")
         );
         return Promise.resolve(null);
     }
@@ -427,10 +719,10 @@ function chooseTelekineticManeuverAction() {
 
         const buttons = Object.fromEntries(
             Object.entries(TELEKINETIC_ACTIONS).map(
-                ([slug, label]) => [
+                ([slug, localizationKey]) => [
                     slug,
                     {
-                        label,
+                        label: localizeModule(localizationKey),
                         callback: () => finish(slug),
                     },
                 ]
@@ -439,14 +731,13 @@ function chooseTelekineticManeuverAction() {
 
         buttons.cancel = {
             icon: '<i class="fa-solid fa-xmark"></i>',
-            label: "Отмена",
+            label: localizeModule("common.cancel"),
             callback: () => finish(null),
         };
 
         new DialogClass({
-            title: "Telekinetic Maneuver",
-            content:
-                "<p>Выберите манёвр, который хотите выполнить модификатором атаки заклинанием.</p>",
+            title: localizeModule("telekinetic.action.title"),
+            content: localizeModule("telekinetic.action.prompt"),
             buttons,
             close: () => finish(null),
         }).render(true);
@@ -530,6 +821,7 @@ async function useTelekineticManeuverAction({
         outcome,
         sourceTokenUuid: sourceTokenObject.document.uuid,
         targetTokenUuid: targetTokenObject.document.uuid,
+        language: getModuleLanguage(),
     });
 }
 
@@ -554,13 +846,17 @@ async function requestTelekineticManeuverOutcomeApplication(payload) {
 
     if (!game.user.isGM && !game.users.activeGM) {
         ui.notifications.warn(
-            "Результат проверки определён, но для автоматического применения состояний нужен активный ведущий."
+            localizeModule("telekinetic.gmRequired")
         );
         return;
     }
 
     const requestId = foundry.utils.randomID();
-    const requestPayload = { ...payload, requestId };
+    const requestPayload = {
+        ...payload,
+        requestId,
+        language: normalizeModuleLanguage(payload.language),
+    };
 
     const result = game.user.isGM
         ? await applyTelekineticManeuverOutcome({
@@ -583,7 +879,9 @@ async function applyTelekineticManeuverOutcome({
     targetTokenUuid,
     actionSlug,
     outcome,
+    language,
 }) {
+    language = normalizeModuleLanguage(language);
     const requestingUser = game.users.get(requestingUserId);
     const sourceToken = await resolveTokenUuid(sourceTokenUuid);
     const targetToken = await resolveTokenUuid(targetTokenUuid);
@@ -593,16 +891,22 @@ async function applyTelekineticManeuverOutcome({
     if (!requestingUser || !sourceActor || !targetActor) {
         return {
             ok: false,
-            message:
-                "Не удалось определить заклинателя или цель для автоматического применения результата.",
+            message: localizeModule(
+                "telekinetic.documentsMissing",
+                {},
+                language
+            ),
         };
     }
 
     if (!sourceActor.canUserModify(requestingUser, "update")) {
         return {
             ok: false,
-            message:
-                "У пользователя нет прав на персонажа, применившего Telekinetic Maneuver.",
+            message: localizeModule(
+                "telekinetic.requestPermission",
+                {},
+                language
+            ),
         };
     }
 
@@ -614,6 +918,7 @@ async function applyTelekineticManeuverOutcome({
                     sourceToken,
                     targetActor,
                     targetToken,
+                    language,
                 });
 
                 await ensureTelekineticCondition(targetActor, {
@@ -653,7 +958,7 @@ async function applyTelekineticManeuverOutcome({
 
         case "disarm":
             if (outcome === "success") {
-                await applyDisarmSuccessEffect(targetActor);
+                await applyDisarmSuccessEffect(targetActor, language);
             } else if (outcome === "criticalFailure") {
                 await applyTemporaryTelekineticCondition(sourceActor, {
                     slug: "off-guard",
@@ -663,7 +968,12 @@ async function applyTelekineticManeuverOutcome({
                     rounds: 1,
                     expiry: "turn-start",
                     trackerName:
-                        "Telekinetic Maneuver: Off-Guard",
+                        localizeModule(
+                            "telekinetic.temporaryOffGuardName",
+                            {},
+                            language
+                        ),
+                    language,
                 });
             }
             // На критическом успехе конкретный удерживаемый предмет
@@ -750,7 +1060,9 @@ async function rollAndApplyTelekineticTripDamage({
     sourceToken,
     targetActor,
     targetToken,
+    language,
 }) {
+    language = normalizeModuleLanguage(language);
     const DamageRollClass =
         game.pf2e?.DamageRoll ??
         CONFIG.Dice?.rolls?.find?.(
@@ -773,14 +1085,17 @@ async function rollAndApplyTelekineticTripDamage({
             actor: sourceActor,
             token: sourceToken,
         }),
-        flavor:
-            "<strong>Telekinetic Maneuver — Trip</strong><br>" +
-            "Critical Success: 1d6 bludgeoning damage",
+        flavor: localizeModule(
+            "telekinetic.tripDamageFlavor",
+            {},
+            language
+        ),
         flags: {
             pf2e: {
                 suppressDamageButtons: true,
             },
             [MODULE_ID]: {
+                language,
                 telekineticManeuverDamage: {
                     feature: "telekinetic-maneuver",
                     action: "trip",
@@ -805,7 +1120,11 @@ async function rollAndApplyTelekineticTripDamage({
         skipIWR: false,
         shieldBlockRequest: false,
         breakdown: [
-            "Telekinetic Maneuver — Trip (Critical Success)",
+            localizeModule(
+                "telekinetic.tripDamageFlavor",
+                {},
+                language
+            ).replace(/<[^>]+>/g, " "),
         ],
         notes: [],
         outcome: "criticalSuccess",
@@ -886,6 +1205,7 @@ async function applyTemporaryTelekineticCondition(
         rounds,
         expiry,
         trackerName,
+        language,
     }
 ) {
     const existing = findActorItemBySlug(actor, slug, ["condition"]);
@@ -912,6 +1232,7 @@ async function applyTemporaryTelekineticCondition(
                     conditionItemId: condition.id,
                     rounds,
                     expiry,
+                    language,
                 }),
             ]
         );
@@ -939,6 +1260,7 @@ function createTemporaryConditionTrackerSource({
     conditionItemId,
     rounds,
     expiry,
+    language,
 }) {
     return {
         name,
@@ -946,8 +1268,11 @@ function createTemporaryConditionTrackerSource({
         img,
         system: {
             description: {
-                value:
-                    "<p>Служебный таймер временного состояния Telekinetic Maneuver.</p>",
+                value: localizeModule(
+                    "telekinetic.temporaryTrackerDescription",
+                    {},
+                    language
+                ),
                 gm: "",
             },
             rules: [],
@@ -1008,7 +1333,7 @@ async function handleTemporaryConditionTrackerDeleted(
     }
 }
 
-async function applyDisarmSuccessEffect(actor) {
+async function applyDisarmSuccessEffect(actor, language = getModuleLanguage()) {
     const existing = actor.items.find((item) => {
         const slug = getItemSlug(item);
         return (
@@ -1036,7 +1361,7 @@ async function applyDisarmSuccessEffect(actor) {
 
     const source = template
         ? template.toObject()
-        : createDisarmSuccessReminderSource();
+        : createDisarmSuccessReminderSource(language);
 
     delete source._id;
 
@@ -1061,15 +1386,22 @@ async function applyDisarmSuccessEffect(actor) {
     return created;
 }
 
-function createDisarmSuccessReminderSource() {
+function createDisarmSuccessReminderSource(language = getModuleLanguage()) {
     return {
-        name: "Effect: Disarm Success",
+        name: localizeModule(
+            "telekinetic.disarmEffectName",
+            {},
+            language
+        ),
         type: "effect",
         img: "icons/skills/melee/hand-grip-sword-orange.webp",
         system: {
             description: {
-                value:
-                    "<p>Хватка цели ослаблена. Дальнейшие попытки Disarm этого предмета получают +2 circumstance bonus, а цель получает –2 circumstance penalty к атакам этим предметом и другим проверкам, требующим крепкой хватки. Удалите эффект после Interact для изменения хватки или когда предмет больше не удерживается.</p>",
+                value: localizeModule(
+                    "telekinetic.disarmEffectDescription",
+                    {},
+                    language
+                ),
                 gm: "",
             },
             rules: [],
@@ -1399,7 +1731,7 @@ async function useOracularWarning() {
 
     if (controlled.length !== 1) {
         ui.notifications.warn(
-            "Выбери ровно один свой токен перед использованием Oracular Warning."
+            localizeModule("oracular.controlOne")
         );
         return;
     }
@@ -1410,21 +1742,25 @@ async function useOracularWarning() {
 
     if (!sourceActor) {
         ui.notifications.error(
-            "Не удалось получить актёра выбранного токена."
+            localizeModule("oracular.actorMissing")
         );
         return;
     }
 
     if (!sourceActor.canUserModify(game.user, "update")) {
         ui.notifications.warn(
-            `У тебя нет прав на изменение «${sourceActor.name}».`
+            localizeModule("oracular.noPermission", {
+                actor: sourceActor.name,
+            })
         );
         return;
     }
 
     if (!hasOracularWarningFeat(sourceActor)) {
         ui.notifications.warn(
-            `У «${sourceActor.name}» нет фиты Oracular Warning.`
+            localizeModule("oracular.featMissing", {
+                actor: sourceActor.name,
+            })
         );
         return;
     }
@@ -1433,14 +1769,16 @@ async function useOracularWarning() {
 
     if (curseboundStatus.current >= curseboundStatus.maximum) {
         ui.notifications.warn(
-            `Cursebound уже достиг максимума ${curseboundStatus.maximum} для текущего уровня персонажа.`
+            localizeModule("oracular.curseboundMaximum", {
+                maximum: curseboundStatus.maximum,
+            })
         );
         return;
     }
 
     if (!game.user.isGM && !game.users.activeGM) {
         ui.notifications.error(
-            "Для применения эффекта к союзникам нужен активный ведущий."
+            localizeModule("oracular.gmRequired")
         );
         return;
     }
@@ -1485,6 +1823,7 @@ async function useOracularWarning() {
         requestId,
         sourceTokenUuid: sourceToken.uuid,
         recipientTokenUuids,
+        language: getModuleLanguage(),
     };
 
     try {
@@ -1501,7 +1840,7 @@ async function useOracularWarning() {
         if (!result?.ok) {
             ui.notifications.warn(
                 result?.message ??
-                "Не удалось применить Oracular Warning."
+                localizeModule("oracular.genericFailure")
             );
         }
     } catch (error) {
@@ -1511,7 +1850,7 @@ async function useOracularWarning() {
         );
 
         ui.notifications.error(
-            "Применение Oracular Warning завершилось ошибкой. Подробности находятся в консоли F12."
+            localizeModule("oracular.genericError")
         );
     }
 }
@@ -1525,7 +1864,9 @@ async function applyOracularWarningApplication({
     requestingUserId,
     sourceTokenUuid,
     recipientTokenUuids,
+    language,
 }) {
+    language = normalizeModuleLanguage(language);
     const requestingUser = game.users.get(requestingUserId);
     const sourceToken = await resolveTokenUuid(sourceTokenUuid);
     const sourceActor = sourceToken?.actor ?? null;
@@ -1533,21 +1874,33 @@ async function applyOracularWarningApplication({
     if (!requestingUser || !sourceToken || !sourceActor) {
         return {
             ok: false,
-            message: "Не удалось определить пользователя или выбранный токен.",
+            message: localizeModule(
+                "oracular.requestDocumentsMissing",
+                {},
+                language
+            ),
         };
     }
 
     if (!sourceActor.canUserModify(requestingUser, "update")) {
         return {
             ok: false,
-            message: "У пользователя нет прав на выбранного персонажа.",
+            message: localizeModule(
+                "oracular.requestPermission",
+                {},
+                language
+            ),
         };
     }
 
     if (!hasOracularWarningFeat(sourceActor)) {
         return {
             ok: false,
-            message: "У выбранного персонажа нет фиты Oracular Warning.",
+            message: localizeModule(
+                "oracular.requestFeatMissing",
+                {},
+                language
+            ),
         };
     }
 
@@ -1555,9 +1908,11 @@ async function applyOracularWarningApplication({
     if (curseboundStatus.current >= curseboundStatus.maximum) {
         return {
             ok: false,
-            message:
-                `Cursebound уже достиг максимума ${curseboundStatus.maximum} ` +
-                "для текущего уровня персонажа.",
+            message: localizeModule(
+                "oracular.curseboundMaximum",
+                { maximum: curseboundStatus.maximum },
+                language
+            ),
         };
     }
 
@@ -1594,15 +1949,22 @@ async function applyOracularWarningApplication({
     if (!effectTemplate) {
         return {
             ok: false,
-            message:
-                "В сборниках PF2e не найден «Effect: Oracular Warning».",
+            message: localizeModule(
+                "oracular.effectMissing",
+                {},
+                language
+            ),
         };
     }
 
     if (!curseboundTemplate) {
         return {
             ok: false,
-            message: "В сборниках PF2e не найден эффект Cursebound.",
+            message: localizeModule(
+                "oracular.curseboundMissing",
+                {},
+                language
+            ),
         };
     }
 
@@ -1666,6 +2028,7 @@ async function applyOracularWarningApplication({
             sourceActor,
             sourceToken,
             recipientCount: recipients.length,
+            language,
         });
 
         return {
@@ -1783,14 +2146,14 @@ async function postOracularWarningChat({
     sourceActor,
     sourceToken,
     recipientCount,
+    language,
 }) {
-    const content = `
-        <div class="olegs-qol oracular-warning-chat">
-            <h3>Oracular Warning</h3>
-            <p>Способность была применена.</p>
-            <p><strong>Эффект получили:</strong> ${recipientCount}</p>
-        </div>
-    `;
+    language = normalizeModuleLanguage(language);
+    const content = localizeModule(
+        "oracular.chat",
+        { count: recipientCount },
+        language
+    );
 
     await ChatMessage.create({
         speaker: ChatMessage.getSpeaker({
@@ -1798,6 +2161,9 @@ async function postOracularWarningChat({
             token: sourceToken,
         }),
         content,
+        flags: {
+            [MODULE_ID]: { language },
+        },
     });
 }
 
@@ -1810,14 +2176,14 @@ async function useWhispersOfWeakness() {
 
     if (controlled.length !== 1) {
         ui.notifications.warn(
-            `выбери ровно один свой токен перед использованием Whispers of Weakness.`
+            localizeModule("whispers.controlOne")
         );
         return;
     }
 
     if (targets.length !== 1) {
         ui.notifications.warn(
-            `назначь ровно одну цель перед использованием Whispers of Weakness.`
+            localizeModule("whispers.targetOne")
         );
         return;
     }
@@ -1831,21 +2197,25 @@ async function useWhispersOfWeakness() {
 
     if (!sourceActor || !targetActor) {
         ui.notifications.error(
-            `не удалось получить актёра выбранного токена или цели.`
+            localizeModule("whispers.actorsMissing")
         );
         return;
     }
 
     if (!sourceActor.canUserModify(game.user, "update")) {
         ui.notifications.warn(
-            `у тебя нет прав на изменение «${sourceActor.name}».`
+            localizeModule("whispers.noPermission", {
+                actor: sourceActor.name,
+            })
         );
         return;
     }
 
     if (!hasWhispersOfWeaknessFeat(sourceActor)) {
         ui.notifications.warn(
-            `У «${sourceActor.name}» нет фиты Whispers of Weakness.`
+            localizeModule("whispers.featMissing", {
+                actor: sourceActor.name,
+            })
         );
         return;
     }
@@ -1854,7 +2224,9 @@ async function useWhispersOfWeakness() {
 
     if (curseboundStatus.current >= curseboundStatus.maximum) {
         ui.notifications.warn(
-            `Cursebound уже достиг максимума ${curseboundStatus.maximum} для текущего уровня персонажа.`
+            localizeModule("whispers.curseboundMaximum", {
+                maximum: curseboundStatus.maximum,
+            })
         );
         return;
     }
@@ -1863,14 +2235,14 @@ async function useWhispersOfWeakness() {
 
     if (!Number.isFinite(distance)) {
         ui.notifications.error(
-            `не удалось измерить расстояние до цели.`
+            localizeModule("whispers.distanceUnavailable")
         );
         return;
     }
 
     if (distance > 60) {
         ui.notifications.warn(
-            `цель находится дальше 60 футов.`
+            localizeModule("whispers.outOfRange", { distance: 60 })
         );
         return;
     }
@@ -1880,7 +2252,7 @@ async function useWhispersOfWeakness() {
 
     if (!game.user.isGM && !game.users.activeGM) {
         ui.notifications.error(
-            `для чтения скрытых данных цели и наложения иммунитета нужен активный ведущий.`
+            localizeModule("whispers.gmRequired")
         );
         return;
     }
@@ -1911,14 +2283,14 @@ async function useWhispersOfWeakness() {
 
     if (!whispersTemplate) {
         ui.notifications.error(
-            `в сборниках PF2e не найден «Effect: Whispers of Weakness».`
+            localizeModule("whispers.effectMissing")
         );
         return;
     }
 
     if (!curseboundTemplate) {
         ui.notifications.error(
-            `в сборниках PF2e не найден эффект Cursebound.`
+            localizeModule("whispers.curseboundMissing")
         );
         return;
     }
@@ -1930,6 +2302,7 @@ async function useWhispersOfWeakness() {
               requestingUserId: game.user.id,
               sourceTokenUuid: sourceToken.uuid,
               targetTokenUuid: targetToken.uuid,
+              language: getModuleLanguage(),
           })
         : await sendOlegsQolSocketRequest("prepareWhispersTarget", {
               requestId,
@@ -1940,9 +2313,9 @@ async function useWhispersOfWeakness() {
     if (!targetPreparation?.ok) {
         const message =
             targetPreparation?.code === "immune"
-                ? "цель уже имеет иммунитет к повторному применению Whispers of Weakness этим персонажем."
+                ? localizeModule("whispers.immune")
                 : targetPreparation?.message ??
-                  "Не удалось подготовить цель для Whispers of Weakness.";
+                  localizeModule("whispers.prepareFailed");
 
         ui.notifications.warn(`${message}`);
         return;
@@ -1980,6 +2353,7 @@ async function useWhispersOfWeakness() {
             sourceToken,
             weaknessTypes: targetPreparation.weaknessTypes ?? [],
             lowestSave: targetPreparation.lowestSave,
+            language: getModuleLanguage(),
         });
 
     } catch (error) {
@@ -2012,7 +2386,7 @@ async function useWhispersOfWeakness() {
         }
 
         ui.notifications.error(
-            `применение Whispers of Weakness завершилось ошибкой. Подробности находятся в консоли F12.`
+            localizeModule("whispers.genericError")
         );
     }
 }
@@ -2026,7 +2400,9 @@ async function prepareWhispersTargetApplication({
     requestingUserId,
     sourceTokenUuid,
     targetTokenUuid,
+    language,
 }) {
+    language = normalizeModuleLanguage(language);
     const requestingUser = game.users.get(requestingUserId);
     const sourceToken = await resolveTokenUuid(sourceTokenUuid);
     const targetToken = await resolveTokenUuid(targetTokenUuid);
@@ -2037,7 +2413,11 @@ async function prepareWhispersTargetApplication({
         return {
             ok: false,
             code: "invalid-documents",
-            message: "не удалось определить пользователя, исходный токен или цель.",
+            message: localizeModule(
+                "whispers.requestDocumentsMissing",
+                {},
+                language
+            ),
         };
     }
 
@@ -2045,7 +2425,11 @@ async function prepareWhispersTargetApplication({
         return {
             ok: false,
             code: "permission",
-            message: `у пользователя нет прав на «${sourceActor.name}».`,
+            message: localizeModule(
+                "whispers.requestPermission",
+                {},
+                language
+            ),
         };
     }
 
@@ -2063,7 +2447,11 @@ async function prepareWhispersTargetApplication({
         return {
             ok: false,
             code: "immune",
-            message: `цель уже имеет персональный иммунитет к этой способности.`,
+            message: localizeModule(
+                "whispers.requestImmune",
+                {},
+                language
+            ),
         };
     }
 
@@ -2082,7 +2470,11 @@ async function prepareWhispersTargetApplication({
         return {
             ok: false,
             code: "saves-unavailable",
-            message: "не удалось прочитать спасброски цели.",
+            message: localizeModule(
+                "whispers.savesUnavailable",
+                {},
+                language
+            ),
         };
     }
 
@@ -2093,6 +2485,7 @@ async function prepareWhispersTargetApplication({
             sourceToken,
             targetActor,
             targetToken,
+            language,
         }),
     ]);
 
@@ -2100,7 +2493,11 @@ async function prepareWhispersTargetApplication({
         return {
             ok: false,
             code: "immunity-create-failed",
-            message: "не удалось создать Whispers of Weakness Immunity.",
+            message: localizeModule(
+                "whispers.immunityCreateFailed",
+                {},
+                language
+            ),
         };
     }
 
@@ -2145,16 +2542,20 @@ function createWhispersImmunitySource({
     sourceToken,
     targetActor,
     targetToken,
+    language,
 }) {
+    language = normalizeModuleLanguage(language);
     return {
-        name: "Whispers of Weakness Immunity",
+        name: localizeModule("whispers.immunityName", {}, language),
         type: "effect",
         img: WHISPERS_ICON,
         system: {
             description: {
-                value:
-                    `<p>Цель имеет иммунитет к повторному применению ` +
-                    `Whispers of Weakness этим персонажем в течение 1 дня.</p>`,
+                value: localizeModule(
+                    "whispers.immunityDescription",
+                    {},
+                    language
+                ),
                 gm: "",
             },
             rules: [],
@@ -2178,6 +2579,7 @@ function createWhispersImmunitySource({
         },
         flags: {
             [MODULE_ID]: {
+                language,
                 whispersOfWeaknessImmunity: {
                     feature: WHISPERS_FEATURE_ID,
                     requestId,
@@ -2514,28 +2916,26 @@ async function postWhispersOfWeaknessChat({
     sourceToken,
     weaknessTypes,
     lowestSave,
+    language,
 }) {
+    language = normalizeModuleLanguage(language);
     const weaknesses =
         weaknessTypes.length > 0
             ? weaknessTypes
-                  .map((type) => localizeWeaknessType(type))
+                  .map((type) => localizeWeaknessType(type, language))
                   .map(escapeHtml)
                   .join(", ")
-            : "отсутствуют";
+            : localizeModule("whispers.weaknessesNone", {}, language);
 
-    const saveLabel = {
-        fortitude: "Стойкость",
-        reflex: "Рефлекс",
-        will: "Воля",
-    }[lowestSave] ?? "не определён";
+    const saveLabel = ["fortitude", "reflex", "will"].includes(lowestSave)
+        ? localizeModule(`whispers.save.${lowestSave}`, {}, language)
+        : localizeModule("whispers.saveUnknown", {}, language);
 
-    const content = `
-        <div class="olegs-qol whispers-of-weakness-chat">
-            <h3>Whispers of Weakness</h3>
-            <p><strong>Слабости:</strong> ${weaknesses}</p>
-            <p><strong>Самый низкий спасбросок:</strong> ${saveLabel}</p>
-        </div>
-    `;
+    const content = localizeModule(
+        "whispers.chat",
+        { weaknesses, save: escapeHtml(saveLabel) },
+        language
+    );
 
     await ChatMessage.create({
         speaker: ChatMessage.getSpeaker({
@@ -2543,27 +2943,24 @@ async function postWhispersOfWeaknessChat({
             token: sourceToken,
         }),
         content,
+        flags: {
+            [MODULE_ID]: { language },
+        },
     });
 }
 
-function localizeWeaknessType(type) {
+function localizeWeaknessType(type, language = getModuleLanguage()) {
     const normalized = String(type ?? "").trim();
-    const configs = [
-        CONFIG.PF2E?.weaknessTypes,
-        CONFIG.PF2E?.damageTypes,
-        CONFIG.PF2E?.resistanceTypes,
-        CONFIG.PF2E?.iwrTypes,
-        CONFIG.PF2E?.materialDamageEffects,
-    ];
-
-    for (const config of configs) {
-        const value = config?.[normalized];
-        if (typeof value !== "string") continue;
-
-        const localized = game.i18n.localize(value);
-        if (localized && localized !== value) return localized;
-        if (value) return value;
-    }
+    const selected = getTranslationValue(
+        normalizeModuleLanguage(language),
+        `whispers.weaknessType.${normalized}`
+    );
+    const russian = getTranslationValue(
+        DEFAULT_MODULE_LANGUAGE,
+        `whispers.weaknessType.${normalized}`
+    );
+    if (typeof selected === "string") return selected;
+    if (typeof russian === "string") return russian;
 
     return normalized
         .replaceAll("-", " ")
@@ -2573,7 +2970,9 @@ function localizeWeaknessType(type) {
 function confirmWhispersOfWeakness() {
     const DialogClass = foundry.appv1?.api?.Dialog ?? globalThis.Dialog;
     if (!DialogClass) {
-        ui.notifications.error(`класс диалога Foundry не найден.`);
+        ui.notifications.error(
+            localizeModule("common.dialogUnavailable")
+        );
         return Promise.resolve(false);
     }
 
@@ -2586,18 +2985,17 @@ function confirmWhispersOfWeakness() {
         };
 
         new DialogClass({
-            title: "Whispers of Weakness",
-            content:
-                `<p>Хотите ли вы применить на цель Whispers of Weakness?</p>`,
+            title: localizeModule("whispers.title"),
+            content: localizeModule("whispers.confirmPrompt"),
             buttons: {
                 yes: {
                     icon: '<i class="fa-solid fa-check"></i>',
-                    label: "Да",
+                    label: localizeModule("common.yes"),
                     callback: () => finish(true),
                 },
                 no: {
                     icon: '<i class="fa-solid fa-xmark"></i>',
-                    label: "Нет",
+                    label: localizeModule("common.no"),
                     callback: () => finish(false),
                 },
             },
@@ -2681,13 +3079,20 @@ function getItemSlug(item) {
  */
 function sendOlegsQolSocketRequest(action, payload) {
     const requestId = payload.requestId ?? foundry.utils.randomID();
+    const language = normalizeModuleLanguage(
+        payload.language ?? getModuleLanguage()
+    );
 
     return new Promise((resolve, reject) => {
         const timeout = window.setTimeout(() => {
             pendingSocketRequests.delete(requestId);
             reject(
                 new Error(
-                    `Ведущий не ответил на запрос ${action} в течение 20 секунд.`
+                    localizeModule(
+                        "socket.timeout",
+                        { action },
+                        language
+                    )
                 )
             );
         }, 20_000);
@@ -2706,6 +3111,7 @@ function sendOlegsQolSocketRequest(action, payload) {
             payload: {
                 ...payload,
                 requestId,
+                language,
             },
         });
     });
@@ -2727,7 +3133,12 @@ async function handleOlegsQolSocketMessage(message) {
         if (message.ok) {
             pending.resolve(message.result);
         } else {
-            pending.reject(new Error(message.error ?? "Неизвестная ошибка ведущего."));
+            pending.reject(
+                new Error(
+                    message.error ??
+                    localizeModule("socket.unknownError")
+                )
+            );
         }
         return;
     }
@@ -2776,7 +3187,11 @@ async function handleOlegsQolSocketMessage(message) {
             requestId: message.requestId,
             recipientId: message.senderId,
             ok: false,
-            error: error.message,
+            error: localizeModule(
+                "socket.requestFailed",
+                { action: message.action },
+                normalizeModuleLanguage(message.payload?.language)
+            ),
         });
     }
 }
@@ -2794,7 +3209,9 @@ async function ensureMacroCompendium() {
     if (!pack) {
         console.error(`${MODULE_TITLE} | Не найден сборник ${MACRO_PACK_ID}.`);
         ui.notifications.error(
-            "Не найден сборник макросов. Переустанови модуль."
+            localizeModule("common.packMissing", {
+                pack: "Oleg's QoL Macros",
+            })
         );
         return;
     }
@@ -2837,7 +3254,9 @@ async function ensureMacroCompendium() {
             error
         );
         ui.notifications.error(
-            "Сборник макросов неполон и не может быть восстановлен автоматически."
+            localizeModule("common.packRestoreFailed", {
+                pack: "Oleg's QoL Macros",
+            })
         );
     } finally {
         if (wasLocked && !pack.locked) {
@@ -2912,6 +3331,17 @@ function escapeHtml(value) {
         .replaceAll("'", "&#039;");
 }
 
+function stampOlegsQolChatLanguage(message, _data, _options, userId) {
+    if (userId !== game.user.id) return;
+
+    const contextType = message?.flags?.pf2e?.context?.type ?? null;
+    if (!["spell-cast", "saving-throw"].includes(contextType)) return;
+
+    message.updateSource({
+        [`flags.${MODULE_ID}.language`]: getModuleLanguage(),
+    });
+}
+
 
 
 /**
@@ -2971,7 +3401,11 @@ function handleBloodspraySavingThrowMessage(message, _options, userId) {
             );
 
             ui.notifications.error(
-                "Не удалось автоматически применить Bloodspray Curse. Резервный эффект из сборника остаётся доступен."
+                localizeModule(
+                    "bloodspray.automaticError",
+                    {},
+                    getMessageModuleLanguage(message)
+                )
             );
         } finally {
             processingBloodspraySaveMessages.delete(message.id);
@@ -3182,6 +3616,7 @@ function registerPendingBloodsprayCast(message) {
         castRank: getBloodsprayCastRank({
             sourceMessage: message,
         }),
+        language: getMessageModuleLanguage(message),
         rollOptions: Array.isArray(origin?.rollOptions)
             ? [...origin.rollOptions]
             : [],
@@ -3719,6 +4154,14 @@ async function processBloodspraySavingThrowMessage(message) {
         recognition = await waitForPendingBloodsprayCast(message);
     }
 
+    const language = normalizeModuleLanguage(
+        message?.getFlag?.(MODULE_ID, "language") ??
+        message?.flags?.[MODULE_ID]?.language ??
+        recognition?.sourceMessage?.getFlag?.(MODULE_ID, "language") ??
+        recognition?.sourceMessage?.flags?.[MODULE_ID]?.language ??
+        recognition?.pendingCast?.language
+    );
+
     if (!recognition?.ok) {
         const ambiguous =
             recognition?.reason === "ambiguous-pending-cast";
@@ -3727,8 +4170,8 @@ async function processBloodspraySavingThrowMessage(message) {
                 ? "найдено несколько одинаково подходящих карточек spell-cast."
                 : "не удалось безопасно сопоставить saving throw с карточкой spell-cast.",
             notification: ambiguous
-                ? "Найдено несколько подходящих карточек Bloodspray Curse. Используйте резервный эффект из сборника."
-                : "Не удалось сопоставить спасбросок с карточкой Bloodspray Curse. Используйте резервный эффект из сборника.",
+                ? localizeModule("bloodspray.ambiguousCast", {}, language)
+                : localizeModule("bloodspray.castNotMatched", {}, language),
         });
     }
 
@@ -3739,8 +4182,11 @@ async function processBloodspraySavingThrowMessage(message) {
     if (!targetActor) {
         return rejectBloodsprayCandidate(message, recognition, {
             reason: "не удалось определить актёра спасброска.",
-            notification:
-                "Не удалось обработать Bloodspray Curse. Используйте резервный эффект из сборника.",
+            notification: localizeModule(
+                "bloodspray.processingFailed",
+                {},
+                language
+            ),
         });
     }
 
@@ -3753,7 +4199,7 @@ async function processBloodspraySavingThrowMessage(message) {
 
     if (castRank === null) {
         const notificationMessage =
-            "Не удалось определить ранг Bloodspray Curse. Используйте резервный эффект из сборника.";
+            localizeModule("bloodspray.rankMissing", {}, language);
         warnBloodsprayRecognition(message, "не удалось определить ранг сотворения.", {
             sourceMessageId: recognition.sourceMessageId,
             matchMethod: recognition.matchMethod,
@@ -3816,6 +4262,7 @@ async function processBloodspraySavingThrowMessage(message) {
                 null,
             saveMessageId: message.id,
             saveOutcome: outcome,
+            language,
         });
     } catch (error) {
         debugBloodspraySaveDiagnostic(message, recognition, {
@@ -3938,8 +4385,11 @@ async function createAutomatedBloodsprayEffect(
         targetTokenUuid,
         saveMessageId,
         saveOutcome,
+        language,
     }
 ) {
+    language = normalizeModuleLanguage(language);
+
     if (!actor) {
         throw new Error(
             "Не передан актёр для автоматического Bloodspray Curse."
@@ -3966,28 +4416,25 @@ async function createAutomatedBloodsprayEffect(
     const configured = getConfiguredBloodsprayData({
         outcome,
         rank: supportedRank,
+        language,
     });
 
-    const outcomeLabel =
-        outcome === "failure"
-            ? "провал"
-            : "успех";
-
-    configured.name =
-        `Bloodspray Curse — ${outcomeLabel}, ранг ${normalizedRank}`;
+    const presentation = getBloodsprayEffectPresentation({
+        outcome,
+        rank: normalizedRank,
+        dice,
+        language,
+    });
+    configured.name = presentation.name;
     configured.system.level.value = normalizedRank;
-
-    configured.system.description.value =
-        configured.system.description.value.replace(
-            `ранг заклинания: ${supportedRank}`,
-            `ранг заклинания: ${normalizedRank}`
-        );
+    configured.system.description.value = presentation.description;
 
     const flag =
         configured.flags[MODULE_ID].bloodsprayCurse;
 
     flag.rank = normalizedRank;
     flag.dice = dice;
+    flag.language = language;
     flag.automatic = {
         source: "saving-throw",
         sourceMessageId,
@@ -4057,7 +4504,7 @@ async function handleBloodsprayTemplateCreated(item, _options, userId) {
         if (!selection) {
             await item.delete();
             ui.notifications.info(
-                `создание Bloodspray Curse отменено.`
+                localizeModule("bloodspray.manualCancelled")
             );
             return;
         }
@@ -4065,7 +4512,9 @@ async function handleBloodsprayTemplateCreated(item, _options, userId) {
         await configureBloodsprayEffect(item, selection);
 
         ui.notifications.info(
-            `Bloodspray Curse настроен для «${actor.name}».`
+            localizeModule("bloodspray.manualConfigured", {
+                actor: actor.name,
+            })
         );
     } catch (error) {
         console.error(
@@ -4085,7 +4534,7 @@ async function handleBloodsprayTemplateCreated(item, _options, userId) {
         }
 
         ui.notifications.error(
-            `ошибка настройки Bloodspray Curse. Подробности находятся в консоли F12.`
+            localizeModule("bloodspray.configurationError")
         );
     }
 }
@@ -4103,7 +4552,9 @@ async function ensureEffectCompendium() {
             `${MODULE_TITLE} | Не найден сборник ${EFFECT_PACK_ID}.`
         );
         ui.notifications.error(
-            `не найден сборник эффектов. Переустанови модуль.`
+            localizeModule("common.packMissing", {
+                pack: "Oleg's QoL Effects",
+            })
         );
         return;
     }
@@ -4136,7 +4587,9 @@ async function ensureEffectCompendium() {
             error
         );
         ui.notifications.error(
-            `сборник эффектов пуст и не может быть восстановлен автоматически.`
+            localizeModule("common.packRestoreFailed", {
+                pack: "Oleg's QoL Effects",
+            })
         );
     } finally {
         if (wasLocked && !pack.locked) {
@@ -4256,7 +4709,9 @@ function installApplyDamageWrapper() {
 
     if (!prototype || typeof prototype.applyDamage !== "function") {
         console.error(`${MODULE_TITLE} | Не найден ActorPF2e#applyDamage.`);
-        ui.notifications.error(`не удалось подключить обработчик урона.`);
+        ui.notifications.error(
+            localizeModule("bloodspray.damageHandlerUnavailable")
+        );
         return;
     }
 
@@ -4308,7 +4763,11 @@ function installApplyDamageWrapper() {
         } catch (error) {
             console.error(`${MODULE_TITLE} | Ошибка автоматизации Bloodspray Curse.`, error);
             ui.notifications.error(
-                `ошибка Bloodspray Curse. Подробности находятся в консоли F12.`
+                localizeModule(
+                    "bloodspray.automationError",
+                    {},
+                    triggerContext.configuration?.language
+                )
             );
         }
 
@@ -4542,6 +5001,9 @@ async function processBloodsprayTrigger({ actor, params, context, appliedDamage 
             latestConfiguration.outcome === "failure"
                 ? "failure"
                 : "success";
+        const language = normalizeModuleLanguage(
+            latestConfiguration.language
+        );
         const token = resolveTokenDocument(actor, params.token);
 
         await rollAndApplyExtraDamage({
@@ -4549,12 +5011,21 @@ async function processBloodsprayTrigger({ actor, params, context, appliedDamage 
             token,
             DamageRollClass: context.DamageRollClass,
             formula: `${dice}d6[${context.damageType}]`,
-            flavor:
-                `<strong>Bloodspray Curse</strong>: ` +
-                `дополнительный ${localizeDamageType(context.damageType)} урон (${dice}d6)`,
+            flavor: localizeModule(
+                "bloodspray.additionalDamage",
+                {
+                    damageType: localizeDamageType(
+                        context.damageType,
+                        language
+                    ),
+                    dice,
+                },
+                language
+            ),
             rollOptions: params.rollOptions,
             kind: "additional",
             sourceDamageType: context.damageType,
+            language,
         });
 
         if (outcome === "failure") {
@@ -4563,17 +5034,24 @@ async function processBloodsprayTrigger({ actor, params, context, appliedDamage 
                 token,
                 DamageRollClass: context.DamageRollClass,
                 formula: `${dice}d6[persistent,bleed]`,
-                flavor:
-                    `<strong>Bloodspray Curse</strong>: ` +
-                    `продолжительный урон от кровотечения (${dice}d6)`,
+                flavor: localizeModule(
+                    "bloodspray.persistentDamage",
+                    { dice },
+                    language
+                ),
                 rollOptions: params.rollOptions,
                 kind: "persistent",
                 sourceDamageType: "bleed",
+                language,
             });
         }
 
         ui.notifications.info(
-            `Bloodspray Curse сработал на «${actor.name}».`
+            localizeModule(
+                "bloodspray.triggered",
+                { actor: actor.name },
+                language
+            )
         );
 
         log("Bloodspray Curse успешно сработал.", {
@@ -4602,7 +5080,9 @@ async function rollAndApplyExtraDamage({
     rollOptions,
     kind,
     sourceDamageType,
+    language,
 }) {
+    language = normalizeModuleLanguage(language);
     if (typeof DamageRollClass !== "function") {
         throw new Error("Не удалось определить класс PF2e DamageRoll.");
     }
@@ -4620,6 +5100,7 @@ async function rollAndApplyExtraDamage({
                 suppressDamageButtons: true,
             },
             [MODULE_ID]: {
+                language,
                 bloodsprayExtra: {
                     feature: FEATURE_ID,
                     kind,
@@ -4656,7 +5137,11 @@ async function rollAndApplyExtraDamage({
  */
 async function configureBloodsprayEffect(
     effect,
-    { outcome = "success", rank = 4 } = {}
+    {
+        outcome = "success",
+        rank = 4,
+        language = getModuleLanguage(),
+    } = {}
 ) {
     const actor = effect?.parent;
 
@@ -4666,6 +5151,7 @@ async function configureBloodsprayEffect(
 
     outcome = outcome === "failure" ? "failure" : "success";
     rank = normalizeRank(rank);
+    language = normalizeModuleLanguage(language);
     const dice = diceForRank(rank);
 
     // На одной жертве сохраняется только одна копия проклятия.
@@ -4682,7 +5168,11 @@ async function configureBloodsprayEffect(
         await actor.deleteEmbeddedDocuments("Item", oldEffectIds);
     }
 
-    const configured = getConfiguredBloodsprayData({ outcome, rank });
+    const configured = getConfiguredBloodsprayData({
+        outcome,
+        rank,
+        language,
+    });
 
     await effect.update({
         name: configured.name,
@@ -4703,42 +5193,50 @@ async function configureBloodsprayEffect(
  */
 async function createBloodsprayEffect(
     actor,
-    { outcome = "success", rank = 4 } = {}
+    {
+        outcome = "success",
+        rank = 4,
+        language = getModuleLanguage(),
+    } = {}
 ) {
     if (!actor) throw new Error("Не передан актёр для создания эффекта.");
 
     await removeBloodsprayCurse(actor);
 
-    const configured = getConfiguredBloodsprayData({ outcome, rank });
+    const configured = getConfiguredBloodsprayData({
+        outcome,
+        rank,
+        language,
+    });
     const [created] = await actor.createEmbeddedDocuments("Item", [configured]);
 
     return created ?? null;
 }
 
-function getConfiguredBloodsprayData({ outcome = "success", rank = 4 } = {}) {
+function getConfiguredBloodsprayData({
+    outcome = "success",
+    rank = 4,
+    language = getModuleLanguage(),
+} = {}) {
     outcome = outcome === "failure" ? "failure" : "success";
     rank = normalizeRank(rank);
+    language = normalizeModuleLanguage(language);
 
     const dice = diceForRank(rank);
-    const outcomeLabel = outcome === "failure" ? "провал" : "успех";
-    const persistentText =
-        outcome === "failure"
-            ? `<p>При срабатывании также применяется <strong>${dice}d6 продолжительного урона от кровотечения</strong>.</p>`
-            : "";
+    const presentation = getBloodsprayEffectPresentation({
+        outcome,
+        rank,
+        dice,
+        language,
+    });
 
     return {
-        name: `Bloodspray Curse — ${outcomeLabel}, ранг ${rank}`,
+        name: presentation.name,
         type: "effect",
         img: EFFECT_ICON,
         system: {
             description: {
-                value:
-                    `<p>Первый раз за каждый раунд, когда цель получает не менее 10 единиц ` +
-                    `рубящего или колющего урона от одного Strike, этот Strike наносит ` +
-                    `<strong>${dice}d6 дополнительного урона того же типа</strong>.</p>` +
-                    persistentText +
-                    `<p><em>Эффект создан модулем ${MODULE_TITLE}. Результат спасброска: ` +
-                    `${outcomeLabel}; ранг заклинания: ${rank}.</em></p>`,
+                value: presentation.description,
                 gm: "",
             },
             rules: [],
@@ -4767,10 +5265,56 @@ function getConfiguredBloodsprayData({ outcome = "success", rank = 4 } = {}) {
                     outcome,
                     rank,
                     dice,
+                    language,
                     lastTrigger: null,
                 },
             },
         },
+    };
+}
+
+function getBloodsprayEffectPresentation({
+    outcome,
+    rank,
+    dice,
+    language,
+}) {
+    language = normalizeModuleLanguage(language);
+    const outcomeLabel = localizeModule(
+        outcome === "failure"
+            ? "bloodspray.effect.outcomeFailure"
+            : "bloodspray.effect.outcomeSuccess",
+        {},
+        language
+    );
+    const replacements = { outcome: outcomeLabel, rank, dice };
+    const persistent =
+        outcome === "failure"
+            ? localizeModule(
+                  "bloodspray.effect.persistentDescription",
+                  replacements,
+                  language
+              )
+            : "";
+
+    return {
+        name: localizeModule(
+            "bloodspray.effect.name",
+            replacements,
+            language
+        ),
+        description:
+            localizeModule(
+                "bloodspray.effect.baseDescription",
+                replacements,
+                language
+            ) +
+            persistent +
+            localizeModule(
+                "bloodspray.effect.metadata",
+                replacements,
+                language
+            ),
     };
 }
 
@@ -4806,7 +5350,7 @@ async function diagnoseBloodsprayCurse() {
 
     console.log(`${MODULE_TITLE} | Диагностика Bloodspray Curse`, report);
     ui.notifications.info(
-        `диагностический отчёт записан в консоль F12.`
+        localizeModule("bloodspray.diagnosticWritten")
     );
     return report;
 }
@@ -4814,11 +5358,14 @@ async function diagnoseBloodsprayCurse() {
 function promptForBloodsprayConfiguration(actor = null) {
     const DialogClass = foundry.appv1?.api?.Dialog ?? globalThis.Dialog;
     if (!DialogClass) {
-        ui.notifications.error(`класс диалога Foundry не найден.`);
+        ui.notifications.error(
+            localizeModule("common.dialogUnavailable")
+        );
         return Promise.resolve(null);
     }
 
     return new Promise((resolve) => {
+        const language = getModuleLanguage();
         let settled = false;
         const finish = (value) => {
             if (settled) return;
@@ -4829,21 +5376,32 @@ function promptForBloodsprayConfiguration(actor = null) {
         const content = `
             <form class="olegs-qol bloodspray-dialog">
                 <p>
-                    Настройка эффекта для
-                    <strong>${actor?.name ?? "выбранной цели"}</strong>.
-                    Критический успех не создаёт эффект.
+                    ${localizeModule(
+                        "bloodspray.dialog.intro",
+                        {
+                            actor: escapeHtml(
+                                actor?.name ??
+                                localizeModule(
+                                    "bloodspray.dialog.selectedTarget",
+                                    {},
+                                    language
+                                )
+                            ),
+                        },
+                        language
+                    )}
                 </p>
                 <div class="form-group">
-                    <label>Результат спасброска</label>
+                    <label>${localizeModule("bloodspray.dialog.outcome", {}, language)}</label>
                     <div class="form-fields">
                         <select name="outcome">
-                            <option value="success">Успех</option>
-                            <option value="failure">Провал</option>
+                            <option value="success">${localizeModule("degree.success", {}, language)}</option>
+                            <option value="failure">${localizeModule("degree.failure", {}, language)}</option>
                         </select>
                     </div>
                 </div>
                 <div class="form-group">
-                    <label>Ранг заклинания</label>
+                    <label>${localizeModule("bloodspray.dialog.rank", {}, language)}</label>
                     <div class="form-fields">
                         <select name="rank">
                             <option value="4">4 — 2d6</option>
@@ -4857,12 +5415,20 @@ function promptForBloodsprayConfiguration(actor = null) {
         `;
 
         new DialogClass({
-            title: "Bloodspray Curse",
+            title: localizeModule(
+                "bloodspray.dialog.title",
+                {},
+                language
+            ),
             content,
             buttons: {
                 apply: {
                     icon: '<i class="fa-solid fa-droplet"></i>',
-                    label: "Наложить эффект",
+                    label: localizeModule(
+                        "bloodspray.dialog.apply",
+                        {},
+                        language
+                    ),
                     callback: ($html) => {
                         const root = $html?.[0] ?? $html;
                         const form = root?.querySelector?.("form");
@@ -4870,12 +5436,13 @@ function promptForBloodsprayConfiguration(actor = null) {
                         finish({
                             outcome: String(formData?.get("outcome") ?? "success"),
                             rank: Number(formData?.get("rank") ?? 4),
+                            language,
                         });
                     },
                 },
                 cancel: {
                     icon: '<i class="fa-solid fa-xmark"></i>',
-                    label: "Отмена",
+                    label: localizeModule("common.cancel", {}, language),
                     callback: () => finish(null),
                 },
             },
@@ -5001,8 +5568,13 @@ function diceForRank(rank) {
     return 2 + Math.floor((normalizeRank(rank) - 4) / 2);
 }
 
-function localizeDamageType(type) {
-    return type === "slashing" ? "рубящий" : type === "piercing" ? "колющий" : type;
+function localizeDamageType(type, language = getModuleLanguage()) {
+    if (!["slashing", "piercing"].includes(type)) return type;
+    return localizeModule(
+        `bloodspray.damageType.${type}`,
+        {},
+        language
+    );
 }
 
 function log(message, data) {

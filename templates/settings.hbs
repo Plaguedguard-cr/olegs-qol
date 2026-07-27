@@ -1,16 +1,15 @@
 <form class="olegs-qol-settings flexcol" autocomplete="off">
     <section class="olegs-qol-settings-section">
         <header class="olegs-qol-settings-header">
-            <h2><i class="fa-solid fa-flask"></i> DevMode</h2>
+            <h2><i class="fa-solid fa-flask"></i> {{i18n.settings.devMode.heading}}</h2>
             <p class="notes">
-                Режимы для проверки автоматизаций. По умолчанию используются
-                правила заклинания.
+                {{i18n.settings.devMode.intro}}
             </p>
         </header>
 
         <div class="form-group">
             <label for="olegs-qol-bloodspray-mode">
-                Blood Spray Curse
+                {{i18n.settings.devMode.bloodsprayMode.name}}
             </label>
             <div class="form-fields">
                 <select
@@ -21,25 +20,24 @@
                         value="first-per-round"
                         {{#if triggerModeFirstPerRound}}selected{{/if}}
                     >
-                        Первый раз за раунд
+                        {{i18n.settings.devMode.bloodsprayMode.firstPerRound}}
                     </option>
                     <option
                         value="always"
                         {{#if triggerModeAlways}}selected{{/if}}
                     >
-                        Всегда
+                        {{i18n.settings.devMode.bloodsprayMode.always}}
                     </option>
                 </select>
             </div>
             <p class="hint">
-                «Всегда» отключает ограничение по раунду и предназначено
-                для ускоренного тестирования.
+                {{i18n.settings.devMode.bloodsprayMode.hint}}
             </p>
         </div>
 
         <div class="form-group">
             <label for="olegs-qol-debug">
-                Диагностический журнал
+                {{i18n.settings.devMode.debug.name}}
             </label>
             <div class="form-fields">
                 <input
@@ -50,7 +48,7 @@
                 />
             </div>
             <p class="hint">
-                Подробные сообщения появляются в консоли браузера F12.
+                {{i18n.settings.devMode.debug.hint}}
             </p>
         </div>
     </section>
@@ -58,7 +56,7 @@
     <footer class="sheet-footer flexrow">
         <button type="submit">
             <i class="fa-solid fa-floppy-disk"></i>
-            Сохранить
+            {{i18n.settings.devMode.save}}
         </button>
     </footer>
 </form>

@@ -1,0 +1,199 @@
+{
+  "settings": {
+    "language": {
+      "name": "Язык модуля",
+      "hint": "Выберите язык интерфейса Oleg's QoL для этого клиента. После сохранения перезапустите клиент Foundry VTT, чтобы изменение вступило в силу.",
+      "changed": "Язык модуля изменён. Перезапустите клиент Foundry VTT, чтобы изменение вступило в силу.",
+      "choices": {
+        "ru": "Русский",
+        "en": "English"
+      }
+    },
+    "devMode": {
+      "menuLabel": "Dev mode настройки",
+      "menuHint": "Настройки автоматизаций и режимов тестирования.",
+      "title": "Dev mode настройки",
+      "heading": "DevMode",
+      "intro": "Режимы для проверки автоматизаций. По умолчанию используются правила заклинания.",
+      "bloodsprayMode": {
+        "name": "Blood Spray Curse",
+        "settingName": "Blood Spray Curse: частота срабатывания",
+        "settingHint": "Определяет, срабатывает ли эффект на каждом подходящем Strike или только впервые за раунд.",
+        "hint": "«Всегда» отключает ограничение по раунду и предназначено для ускоренного тестирования.",
+        "firstPerRound": "Первый раз за раунд",
+        "always": "Всегда"
+      },
+      "debug": {
+        "name": "Диагностический журнал",
+        "hint": "Подробные сообщения появляются в консоли браузера F12.",
+        "settingHint": "Выводит подробности работы Bloodspray Curse в консоль браузера."
+      },
+      "save": "Сохранить",
+      "saved": "Настройки сохранены.",
+      "denied": "Dev Mode доступен только пользователю с ролью Gamemaster."
+    }
+  },
+  "common": {
+    "dialogUnavailable": "Класс диалога Foundry не найден.",
+    "cancel": "Отмена",
+    "yes": "Да",
+    "no": "Нет",
+    "packMissing": "Не найден сборник {pack}. Переустанови модуль.",
+    "packRestoreFailed": "Сборник {pack} неполон и не может быть восстановлен автоматически."
+  },
+  "degree": {
+    "success": "Успех",
+    "failure": "Провал"
+  },
+  "telekinetic": {
+    "genericError": "Не удалось выполнить Telekinetic Maneuver. Подробности находятся в консоли F12.",
+    "casterMissing": "Не удалось определить персонажа, сотворившего Telekinetic Maneuver.",
+    "controlOne": "Перед применением Telekinetic Maneuver выбери ровно один свой токен.",
+    "wrongToken": "Выбранный токен не совпадает с персонажем, сотворившим Telekinetic Maneuver.",
+    "noPermission": "У тебя нет прав на персонажа, сотворившего Telekinetic Maneuver.",
+    "targetOne": "Для использования Telekinetic Maneuver необходимо выбрать одну цель.",
+    "targetMissing": "Не удалось определить актёра выбранной цели.",
+    "statisticMissing": "Не удалось получить модификатор атаки заклинанием для Telekinetic Maneuver.",
+    "map": {
+      "title": "Telekinetic Maneuver — MAP",
+      "prompt": "<p>Выберите штраф Multiple Attack Penalty для проверки.</p>",
+      "attack": "Атака",
+      "map5": "MAP −5",
+      "map10": "MAP −10"
+    },
+    "action": {
+      "title": "Telekinetic Maneuver",
+      "prompt": "<p>Выберите манёвр, который хотите выполнить модификатором атаки заклинанием.</p>",
+      "disarm": "Разоружить",
+      "shove": "Толкнуть",
+      "reposition": "Переместить",
+      "trip": "Опрокинуть"
+    },
+    "gmRequired": "Результат проверки определён, но для автоматического применения состояний нужен активный ведущий.",
+    "documentsMissing": "Не удалось определить заклинателя или цель для автоматического применения результата.",
+    "requestPermission": "У пользователя нет прав на персонажа, применившего Telekinetic Maneuver.",
+    "tripDamageFlavor": "<strong>Telekinetic Maneuver — Опрокинуть</strong><br>Критический успех: 1d6 дробящего урона",
+    "temporaryOffGuardName": "Telekinetic Maneuver: застигнут врасплох",
+    "temporaryTrackerDescription": "<p>Служебный таймер временного состояния Telekinetic Maneuver.</p>",
+    "disarmEffectName": "Эффект: успешное разоружение",
+    "disarmEffectDescription": "<p>Хватка цели ослаблена. Дальнейшие попытки Разоружить этот предмет получают +2 обстоятельственный бонус, а цель получает –2 обстоятельственный штраф к атакам этим предметом и другим проверкам, требующим крепкой хватки. Удалите эффект после Взаимодействия для изменения хватки или когда предмет больше не удерживается.</p>"
+  },
+  "oracular": {
+    "controlOne": "Выбери ровно один свой токен перед использованием Oracular Warning.",
+    "actorMissing": "Не удалось получить актёра выбранного токена.",
+    "noPermission": "У тебя нет прав на изменение «{actor}».",
+    "featMissing": "У «{actor}» нет фиты Oracular Warning.",
+    "curseboundMaximum": "Cursebound уже достиг максимума {maximum} для текущего уровня персонажа.",
+    "gmRequired": "Для применения эффекта к союзникам нужен активный ведущий.",
+    "genericFailure": "Не удалось применить Oracular Warning.",
+    "genericError": "Применение Oracular Warning завершилось ошибкой. Подробности находятся в консоли F12.",
+    "requestDocumentsMissing": "Не удалось определить пользователя или выбранный токен.",
+    "requestPermission": "У пользователя нет прав на выбранного персонажа.",
+    "requestFeatMissing": "У выбранного персонажа нет фиты Oracular Warning.",
+    "effectMissing": "В сборниках PF2e не найден «Effect: Oracular Warning».",
+    "curseboundMissing": "В сборниках PF2e не найден эффект Cursebound.",
+    "chat": "<div class=\"olegs-qol oracular-warning-chat\"><h3>Oracular Warning</h3><p>Способность была применена.</p><p><strong>Эффект получили:</strong> {count}</p></div>"
+  },
+  "whispers": {
+    "title": "Whispers of Weakness",
+    "controlOne": "Выбери ровно один свой токен перед использованием Whispers of Weakness.",
+    "targetOne": "Назначь ровно одну цель перед использованием Whispers of Weakness.",
+    "actorsMissing": "Не удалось получить актёра выбранного токена или цели.",
+    "noPermission": "У тебя нет прав на изменение «{actor}».",
+    "featMissing": "У «{actor}» нет фиты Whispers of Weakness.",
+    "curseboundMaximum": "Cursebound уже достиг максимума {maximum} для текущего уровня персонажа.",
+    "distanceUnavailable": "Не удалось измерить расстояние до цели.",
+    "outOfRange": "Цель находится дальше {distance} футов.",
+    "gmRequired": "Для чтения скрытых данных цели и наложения иммунитета нужен активный ведущий.",
+    "effectMissing": "В сборниках PF2e не найден «Effect: Whispers of Weakness».",
+    "curseboundMissing": "В сборниках PF2e не найден эффект Cursebound.",
+    "immune": "Цель уже имеет иммунитет к повторному применению Whispers of Weakness этим персонажем.",
+    "prepareFailed": "Не удалось подготовить цель для Whispers of Weakness.",
+    "genericError": "Применение Whispers of Weakness завершилось ошибкой. Подробности находятся в консоли F12.",
+    "requestDocumentsMissing": "Не удалось определить пользователя, исходный токен или цель.",
+    "requestPermission": "У пользователя нет прав на выбранного персонажа.",
+    "requestImmune": "Цель уже имеет персональный иммунитет к этой способности.",
+    "savesUnavailable": "Не удалось прочитать спасброски цели.",
+    "immunityCreateFailed": "Не удалось создать Whispers of Weakness Immunity.",
+    "immunityName": "Whispers of Weakness — иммунитет",
+    "immunityDescription": "<p>Цель имеет иммунитет к повторному применению Whispers of Weakness этим персонажем в течение 1 дня.</p>",
+    "weaknessesNone": "отсутствуют",
+    "saveUnknown": "не определён",
+    "save": {
+      "fortitude": "Стойкость",
+      "reflex": "Рефлекс",
+      "will": "Воля"
+    },
+    "weaknessType": {
+      "acid": "кислота",
+      "all-damage": "весь урон",
+      "area-damage": "урон по области",
+      "bleed": "кровотечение",
+      "bludgeoning": "дробящий",
+      "cold": "холод",
+      "cold-iron": "холодное железо",
+      "critical-hits": "критические попадания",
+      "electricity": "электричество",
+      "fire": "огонь",
+      "force": "сила",
+      "ghost-touch": "призрачное касание",
+      "mental": "ментальный",
+      "physical": "физический",
+      "piercing": "колющий",
+      "poison": "яд",
+      "precision": "точный урон",
+      "salt": "соль",
+      "silver": "серебро",
+      "slashing": "рубящий",
+      "sonic": "звук",
+      "splash-damage": "урон брызгами",
+      "spirit": "духовный",
+      "unarmed-attacks": "безоружные атаки",
+      "vitality": "жизненная сила",
+      "void": "пустота"
+    },
+    "chat": "<div class=\"olegs-qol whispers-of-weakness-chat\"><h3>Whispers of Weakness</h3><p><strong>Слабости:</strong> {weaknesses}</p><p><strong>Самый низкий спасбросок:</strong> {save}</p></div>",
+    "confirmPrompt": "<p>Хотите ли вы применить на цель Whispers of Weakness?</p>"
+  },
+  "socket": {
+    "timeout": "Ведущий не ответил на запрос {action} в течение 20 секунд.",
+    "unknownError": "Неизвестная ошибка ведущего.",
+    "requestFailed": "Ведущий не смог выполнить запрос {action}."
+  },
+  "bloodspray": {
+    "automaticError": "Не удалось автоматически применить Bloodspray Curse. Резервный эффект из сборника остаётся доступен.",
+    "ambiguousCast": "Найдено несколько подходящих карточек Bloodspray Curse. Используйте резервный эффект из сборника.",
+    "castNotMatched": "Не удалось сопоставить спасбросок с карточкой Bloodspray Curse. Используйте резервный эффект из сборника.",
+    "processingFailed": "Не удалось обработать Bloodspray Curse. Используйте резервный эффект из сборника.",
+    "rankMissing": "Не удалось определить ранг Bloodspray Curse. Используйте резервный эффект из сборника.",
+    "manualCancelled": "Создание Bloodspray Curse отменено.",
+    "manualConfigured": "Bloodspray Curse настроен для «{actor}».",
+    "configurationError": "Ошибка настройки Bloodspray Curse. Подробности находятся в консоли F12.",
+    "damageHandlerUnavailable": "Не удалось подключить обработчик урона.",
+    "automationError": "Ошибка Bloodspray Curse. Подробности находятся в консоли F12.",
+    "triggered": "Bloodspray Curse сработал на «{actor}».",
+    "additionalDamage": "<strong>Bloodspray Curse</strong>: дополнительный {damageType} урон ({dice}d6)",
+    "persistentDamage": "<strong>Bloodspray Curse</strong>: продолжительный урон от кровотечения ({dice}d6)",
+    "damageType": {
+      "slashing": "рубящий",
+      "piercing": "колющий"
+    },
+    "effect": {
+      "name": "Bloodspray Curse — {outcome}, ранг {rank}",
+      "outcomeSuccess": "успех",
+      "outcomeFailure": "провал",
+      "baseDescription": "<p>Первый раз за каждый раунд, когда цель получает не менее 10 единиц рубящего или колющего урона от одного Strike, этот Strike наносит <strong>{dice}d6 дополнительного урона того же типа</strong>.</p>",
+      "persistentDescription": "<p>При срабатывании также применяется <strong>{dice}d6 продолжительного урона от кровотечения</strong>.</p>",
+      "metadata": "<p><em>Эффект создан модулем Oleg's QoL. Результат спасброска: {outcome}; ранг заклинания: {rank}.</em></p>"
+    },
+    "diagnosticWritten": "Диагностический отчёт записан в консоль F12.",
+    "dialog": {
+      "title": "Bloodspray Curse",
+      "intro": "Настройка эффекта для <strong>{actor}</strong>. Критический успех не создаёт эффект.",
+      "selectedTarget": "выбранной цели",
+      "outcome": "Результат спасброска",
+      "rank": "Ранг заклинания",
+      "apply": "Наложить эффект"
+    }
+  }
+}
