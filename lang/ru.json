@@ -155,6 +155,70 @@
     "chat": "<div class=\"olegs-qol whispers-of-weakness-chat\"><h3>Whispers of Weakness</h3><p><strong>Слабости:</strong> {weaknesses}</p><p><strong>Самый низкий спасбросок:</strong> {save}</p></div>",
     "confirmPrompt": "<p>Хотите ли вы применить на цель Whispers of Weakness?</p>"
   },
+  "guidingShot": {
+    "common": {
+      "choose": "Выбрать",
+      "roll": "Выполнить Strike"
+    },
+    "validation": {
+      "tokenMissing": "Перед использованием Guiding Shot выберите один контролируемый токен.",
+      "tooManyTokens": "Для Guiding Shot должен быть выбран ровно один контролируемый токен.",
+      "targetMissing": "Перед использованием Guiding Shot назначьте одну цель средствами Foundry.",
+      "tooManyTargets": "Для Guiding Shot должна быть назначена ровно одна цель.",
+      "actorMissing": "Не удалось определить актёра выбранного токена или цели.",
+      "actorType": "Выбранный токен должен представлять персонажа или совместимое существо.",
+      "noPermission": "У вас нет прав на использование выбранного персонажа.",
+      "featMissing": "У выбранного персонажа нет фиты Guiding Shot.",
+      "noRangedWeapon": "Нет готового к применению Strike дистанционным оружием.",
+      "noEncounter": "Guiding Shot можно использовать только в активном бою.",
+      "notTurn": "Guiding Shot можно использовать только в ход этого персонажа в активном бою.",
+      "alreadyRunning": "Для этого персонажа уже открыто другое окно выбора Guiding Shot."
+    },
+    "weapon": {
+      "title": "Guiding Shot — дистанционное оружие",
+      "prompt": "<div class=\"olegs-qol guiding-shot-dialog\"><p>Выберите готовый Strike дистанционным оружием.</p><p><strong>Flourish:</strong> модуль не пытается учитывать действия Flourish из других источников.</p><div class=\"form-group\"><select name=\"guiding-shot-weapon\">{options}</select></div></div>",
+      "option": "{weapon} ({modifier})"
+    },
+    "map": {
+      "title": "Guiding Shot — Multiple Attack Penalty",
+      "prompt": "<div class=\"olegs-qol guiding-shot-dialog\"><p>Выберите вариант Strike. Текущий Multiple Attack Penalty предоставляет PF2e.</p><div class=\"form-group\"><select name=\"guiding-shot-map\">{options}</select></div></div>",
+      "option": "{stage}: {systemLabel}",
+      "stage0": "Первая атака",
+      "stage1": "Вторая атака",
+      "stage2": "Третья атака"
+    },
+    "strike": {
+      "error": "Не удалось запустить штатный PF2e Strike для Guiding Shot. Подробности находятся в консоли F12."
+    },
+    "result": {
+      "success": "Успех",
+      "criticalSuccess": "Критически успешен",
+      "unknown": "Не удалось определить степень успеха attack roll для Guiding Shot."
+    },
+    "effect": {
+      "description": "<p>Guiding Shot отмечает это существо. Следующий attack roll по нему от существа, отличного от источника эффекта, получает обстоятельственный бонус +{bonus}. После этого эффект расходуется независимо от результата либо истекает в начале следующего хода источника.</p>",
+      "bonus1": "Обстоятельственный бонус Guiding Shot +1",
+      "bonus2": "Обстоятельственный бонус Guiding Shot +2",
+      "expired": "Guiding Shot истёк в начале следующего хода источника."
+    },
+    "application": {
+      "gmRequired": "Для применения Guiding Shot к этой цели нужен активный ведущий.",
+      "documentsMissing": "Не удалось определить источник или цель Guiding Shot.",
+      "noPermission": "У запросившего пользователя нет прав на актёра — источник Guiding Shot.",
+      "effectMissing": "В Oleg's QoL Effects не найден шаблон эффекта Guiding Shot.",
+      "signatureMissing": "PF2e не предоставила сигнатуру актёра — источника Guiding Shot.",
+      "failed": "Не удалось отметить цель с помощью Guiding Shot.",
+      "stale": "Запрос Guiding Shot истёк до обработки активным ведущим.",
+      "busy": "Другое применение Guiding Shot от этого источника к этой цели ещё обрабатывается."
+    },
+    "consumption": {
+      "gmRequired": "Для расходования Guiding Shot на этой цели нужен активный ведущий.",
+      "failed": "Не удалось израсходовать Guiding Shot после attack roll."
+    },
+    "chat": {
+      "applied": "<div class=\"olegs-qol guiding-shot-chat\"><h3>Guiding Shot</h3><p>Strike успешен. Цель отмечена и даёт обстоятельственный бонус +{bonus} до начала следующего хода источника.</p></div>"
+    }
+  },
   "socket": {
     "timeout": "Ведущий не ответил на запрос {action} в течение 20 секунд.",
     "unknownError": "Неизвестная ошибка ведущего.",

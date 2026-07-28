@@ -155,6 +155,70 @@
     "chat": "<div class=\"olegs-qol whispers-of-weakness-chat\"><h3>Whispers of Weakness</h3><p><strong>Weaknesses:</strong> {weaknesses}</p><p><strong>Lowest save:</strong> {save}</p></div>",
     "confirmPrompt": "<p>Do you want to use Whispers of Weakness on the target?</p>"
   },
+  "guidingShot": {
+    "common": {
+      "choose": "Choose",
+      "roll": "Roll Strike"
+    },
+    "validation": {
+      "tokenMissing": "Control one token before using Guiding Shot.",
+      "tooManyTokens": "Control exactly one token before using Guiding Shot.",
+      "targetMissing": "Select one target with Foundry targeting before using Guiding Shot.",
+      "tooManyTargets": "Select exactly one target before using Guiding Shot.",
+      "actorMissing": "The actor for the controlled token or target could not be determined.",
+      "actorType": "The controlled token must represent a character or compatible creature actor.",
+      "noPermission": "You do not have permission to use the controlled character.",
+      "featMissing": "The controlled character does not have the Guiding Shot feat.",
+      "noRangedWeapon": "No ready ranged weapon Strike is available.",
+      "noEncounter": "Guiding Shot can be used only in an active encounter.",
+      "notTurn": "Guiding Shot can be used only during this character's turn in the active encounter.",
+      "alreadyRunning": "Another Guiding Shot selection is already open for this character."
+    },
+    "weapon": {
+      "title": "Guiding Shot — Ranged Weapon",
+      "prompt": "<div class=\"olegs-qol guiding-shot-dialog\"><p>Choose a ready ranged weapon Strike.</p><p><strong>Flourish:</strong> the module does not attempt to track Flourish actions from other sources.</p><div class=\"form-group\"><select name=\"guiding-shot-weapon\">{options}</select></div></div>",
+      "option": "{weapon} ({modifier})"
+    },
+    "map": {
+      "title": "Guiding Shot — Multiple Attack Penalty",
+      "prompt": "<div class=\"olegs-qol guiding-shot-dialog\"><p>Choose the Strike variant. PF2e supplies the current Multiple Attack Penalty.</p><div class=\"form-group\"><select name=\"guiding-shot-map\">{options}</select></div></div>",
+      "option": "{stage}: {systemLabel}",
+      "stage0": "First attack",
+      "stage1": "Second attack",
+      "stage2": "Third attack"
+    },
+    "strike": {
+      "error": "Guiding Shot could not start the PF2e Strike. See the F12 console for details."
+    },
+    "result": {
+      "success": "Success",
+      "criticalSuccess": "Critical Success",
+      "unknown": "The degree of success for this Guiding Shot attack roll could not be determined."
+    },
+    "effect": {
+      "description": "<p>Guiding Shot marks this creature. The next attack roll against it by a creature other than the source gains a +{bonus} circumstance bonus. The effect is then consumed, regardless of the result, or expires at the start of the source's next turn.</p>",
+      "bonus1": "Guiding Shot circumstance bonus +1",
+      "bonus2": "Guiding Shot circumstance bonus +2",
+      "expired": "Guiding Shot expired at the start of the source's next turn."
+    },
+    "application": {
+      "gmRequired": "An active GM is required to apply Guiding Shot to this target.",
+      "documentsMissing": "The source or target for Guiding Shot could not be determined.",
+      "noPermission": "The requesting user does not have permission to use the Guiding Shot source actor.",
+      "effectMissing": "The Guiding Shot effect template could not be found in Oleg's QoL Effects.",
+      "signatureMissing": "PF2e did not provide the source actor signature required by Guiding Shot.",
+      "failed": "Guiding Shot could not mark the target.",
+      "stale": "The Guiding Shot request expired before the active GM processed it.",
+      "busy": "Another Guiding Shot application for this source and target is still being processed."
+    },
+    "consumption": {
+      "gmRequired": "An active GM is required to consume Guiding Shot on this target.",
+      "failed": "Guiding Shot could not be consumed after the attack roll."
+    },
+    "chat": {
+      "applied": "<div class=\"olegs-qol guiding-shot-chat\"><h3>Guiding Shot</h3><p>The Strike succeeded. The target is marked with a +{bonus} circumstance bonus until the start of the source's next turn.</p></div>"
+    }
+  },
   "socket": {
     "timeout": "The GM did not respond to {action} within 20 seconds.",
     "unknownError": "Unknown GM error.",

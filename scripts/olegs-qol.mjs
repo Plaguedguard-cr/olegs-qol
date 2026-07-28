@@ -2,7 +2,7 @@ const MODULE_ID = "olegs-qol";
 const MODULE_TITLE = "Oleg's QoL";
 const MODULE_LANGUAGES = Object.freeze(["ru", "en"]);
 const DEFAULT_MODULE_LANGUAGE = "ru";
-const MODULE_VERSION = "0.1.35";
+const MODULE_VERSION = "0.0.36";
 const DEV_MODE_MENU_KEY = "settingsMenu";
 const DEV_MODE_MENU_ID = `${MODULE_ID}.${DEV_MODE_MENU_KEY}`;
 const FEATURE_ID = "bloodspray-curse";
@@ -29,6 +29,19 @@ const ORACULAR_FEAT_SLUGS = ["oracular-warning"];
 const ORACULAR_EFFECT_NAMES = ["Effect: Oracular Warning", "Oracular Warning"];
 const ORACULAR_EFFECT_SLUGS = ["effect-oracular-warning", "oracular-warning"];
 const ORACULAR_ICON = `modules/${MODULE_ID}/assets/oracular-warning.svg`;
+const GUIDING_SHOT_FEATURE_ID = "guiding-shot";
+const GUIDING_SHOT_FEAT_SLUG = "guiding-shot";
+const GUIDING_SHOT_MACRO_NAME = "Guiding Shot";
+const GUIDING_SHOT_MACRO_ID = "GuidShotMacro001";
+const GUIDING_SHOT_EFFECT_ID = "GuidShotEffect01";
+const GUIDING_SHOT_BONUS_EFFECT_ID = "GuidShotBonus001";
+const GUIDING_SHOT_ICON = `modules/${MODULE_ID}/assets/guiding-shot.svg`;
+const GUIDING_SHOT_EFFECT_UUID =
+    `Compendium.${MODULE_ID}.effects.Item.${GUIDING_SHOT_EFFECT_ID}`;
+const GUIDING_SHOT_BONUS_EFFECT_UUID =
+    `Compendium.${MODULE_ID}.effects.Item.${GUIDING_SHOT_BONUS_EFFECT_ID}`;
+const GUIDING_SHOT_MESSAGE_TTL_MS = 5 * 60_000;
+const GUIDING_SHOT_SOCKET_TTL_MS = 60_000;
 const TELEKINETIC_MANEUVER_NAMES = ["Telekinetic Maneuver"];
 const TELEKINETIC_MANEUVER_SLUGS = ["telekinetic-maneuver"];
 const TELEKINETIC_ACTIONS = Object.freeze({
@@ -86,6 +99,14 @@ const pendingTelekineticMessages = new Set();
 const pendingBloodsprayCasts = new Map();
 const processingBloodspraySaveMessages = new Set();
 const processedBloodspraySaveMessages = new Set();
+const activeGuidingShotUses = new Set();
+const processingGuidingShotApplications = new Set();
+const processedGuidingShotApplications = new Map();
+const guidingShotActivations = new Map();
+const processingGuidingShotAttackMessages = new Set();
+const processedGuidingShotAttackMessages = new Map();
+const processingGuidingShotActivations = new Set();
+const processedGuidingShotSocketRequests = new Map();
 let originalApplyDamage = null;
 
 async function loadModuleTranslations() {
@@ -448,8 +469,15 @@ Hooks.once("init", () => {
     Hooks.on("preUpdateActor", captureAppliedDamage);
     Hooks.on("createItem", handleBloodsprayTemplateCreated);
     Hooks.on("createChatMessage", handleTelekineticManeuverMessage);
+    Hooks.on("createChatMessage", handleGuidingShotAttackMessage);
     Hooks.on("createChatMessage", handleBloodspraySavingThrowMessage);
+    Hooks.on("createItem", handleGuidingShotItemCreated);
     Hooks.on("deleteItem", handleTemporaryConditionTrackerDeleted);
+    Hooks.on("deleteItem", handleGuidingShotItemDeleted);
+    Hooks.on("updateCombat", handleGuidingShotCombatUpdate);
+    Hooks.on("deleteCombatant", handleGuidingShotCombatantDeleted);
+    Hooks.on("deleteCombat", handleGuidingShotCombatDeleted);
+    Hooks.on("canvasReady", rebuildGuidingShotActivationRegistry);
 });
 
 Hooks.once("ready", async () => {
@@ -469,6 +497,7 @@ Hooks.once("ready", async () => {
             diagnoseBloodsprayCurse,
             useWhispersOfWeakness,
             useOracularWarning,
+            useGuidingShot,
             handleTelekineticManeuverMessage,
             handleBloodspraySavingThrowMessage,
             localize: localizeModule,
@@ -484,6 +513,7 @@ Hooks.once("ready", async () => {
         await ensureMacroCompendium();
         await removeLegacyMacro();
         await removeLegacyWhispersWorldMacro();
+        await rebuildGuidingShotActivationRegistry();
     }
 
     if (game.system.version !== "8.3.0") {
@@ -498,6 +528,1256 @@ Hooks.once("ready", async () => {
         }.`
     );
 });
+
+/**
+ * Выполняет Guiding Shot через подготовленный PF2e Strike. Макрос из
+ * compendium остаётся только диспетчером к этой публичной функции.
+ */
+async function useGuidingShot({ event = null } = {}) {
+    const language = getModuleLanguage();
+    const controlled = Array.from(canvas?.tokens?.controlled ?? []);
+    const targets = Array.from(game.user.targets ?? []);
+
+    if (controlled.length === 0) {
+        ui.notifications.warn(
+            localizeModule("guidingShot.validation.tokenMissing", {}, language)
+        );
+        return;
+    }
+    if (controlled.length > 1) {
+        ui.notifications.warn(
+            localizeModule("guidingShot.validation.tooManyTokens", {}, language)
+        );
+        return;
+    }
+    if (targets.length === 0) {
+        ui.notifications.warn(
+            localizeModule("guidingShot.validation.targetMissing", {}, language)
+        );
+        return;
+    }
+    if (targets.length > 1) {
+        ui.notifications.warn(
+            localizeModule("guidingShot.validation.tooManyTargets", {}, language)
+        );
+        return;
+    }
+
+    const sourceTokenObject = controlled[0];
+    const targetTokenObject = targets[0];
+    const sourceToken = sourceTokenObject.document;
+    const targetToken = targetTokenObject.document;
+    const sourceActor = sourceTokenObject.actor ?? null;
+    const targetActor = targetTokenObject.actor ?? null;
+
+    if (!sourceActor || !targetActor) {
+        ui.notifications.warn(
+            localizeModule("guidingShot.validation.actorMissing", {}, language)
+        );
+        return;
+    }
+
+    const compatibleCreature =
+        sourceActor.isOfType?.("character", "creature") ??
+        ["character", "npc", "familiar"].includes(sourceActor.type);
+    if (!compatibleCreature) {
+        ui.notifications.warn(
+            localizeModule("guidingShot.validation.actorType", {}, language)
+        );
+        return;
+    }
+
+    if (
+        !sourceActor.testUserPermission(
+            game.user,
+            CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER
+        )
+    ) {
+        ui.notifications.warn(
+            localizeModule("guidingShot.validation.noPermission", {}, language)
+        );
+        return;
+    }
+
+    if (
+        !findActorItemBySlug(
+            sourceActor,
+            GUIDING_SHOT_FEAT_SLUG,
+            ["feat"]
+        )
+    ) {
+        ui.notifications.warn(
+            localizeModule("guidingShot.validation.featMissing", {}, language)
+        );
+        return;
+    }
+
+    const combat = game.combat ?? null;
+    if (!combat || !(combat.started ?? Number(combat.round) > 0)) {
+        ui.notifications.warn(
+            localizeModule("guidingShot.validation.noEncounter", {}, language)
+        );
+        return;
+    }
+
+    const sourceCombatant = combat.combatants.find(
+        (combatant) =>
+            combatant.tokenId === sourceToken.id &&
+            combatant.sceneId === sourceToken.parent?.id
+    );
+    if (!sourceCombatant || combat.combatant?.id !== sourceCombatant.id) {
+        ui.notifications.warn(
+            localizeModule("guidingShot.validation.notTurn", {}, language)
+        );
+        return;
+    }
+
+    if (activeGuidingShotUses.has(sourceActor.uuid)) {
+        ui.notifications.warn(
+            localizeModule("guidingShot.validation.alreadyRunning", {}, language)
+        );
+        return;
+    }
+
+    activeGuidingShotUses.add(sourceActor.uuid);
+
+    try {
+        const strikes = getGuidingShotRangedStrikes(sourceActor);
+        if (strikes.length === 0) {
+            ui.notifications.warn(
+                localizeModule("guidingShot.validation.noRangedWeapon", {}, language)
+            );
+            return;
+        }
+
+        const strike =
+            strikes.length === 1
+                ? strikes[0]
+                : await chooseGuidingShotStrike(strikes, language);
+        if (!strike) return;
+
+        const mapVariant = await chooseGuidingShotMapVariant(
+            strike.variants,
+            language
+        );
+        if (!mapVariant) return;
+        if (
+            game.combat?.id !== combat.id ||
+            combat.combatant?.id !== sourceCombatant.id
+        ) {
+            ui.notifications.warn(
+                localizeModule("guidingShot.validation.notTurn", {}, language)
+            );
+            return;
+        }
+
+        const activationId = foundry.utils.randomID();
+        const rollOption =
+            `${MODULE_ID}:guiding-shot:${activationId}`.toLocaleLowerCase();
+        const captured = {
+            activationId,
+            userId: game.user.id,
+            language,
+            sourceActorUuid: sourceActor.uuid,
+            sourceTokenUuid: sourceToken.uuid,
+            sourceCombatantId: sourceCombatant.id,
+            combatId: combat.id,
+            round: Number(combat.round),
+            turn: Number(combat.turn),
+            targetActorUuid: targetActor.uuid,
+            targetTokenUuid: targetToken.uuid,
+            weaponItemUuid: strike.item.uuid,
+            strikeSlug: String(strike.slug ?? strike.item.slug ?? ""),
+            mapVariant: mapVariant.index,
+            startedAt: Date.now(),
+            rollOption,
+        };
+
+        let callbackOutcome = null;
+        let rollMessageId = null;
+        const roll = await mapVariant.variant.roll({
+            event: getGuidingShotRollEvent(event),
+            target: targetTokenObject,
+            options: [rollOption],
+            callback: (_roll, outcome, message) => {
+                callbackOutcome = normalizeDegreeOfSuccess(outcome);
+                rollMessageId = message?.id ?? null;
+            },
+        });
+
+        if (!roll) return;
+
+        const outcome =
+            callbackOutcome ??
+            getGuidingShotOutcomeFromRoll(roll);
+        if (!outcome) {
+            ui.notifications.warn(
+                localizeModule("guidingShot.result.unknown", {}, language)
+            );
+            return;
+        }
+        if (!rollMessageId) {
+            ui.notifications.warn(
+                localizeModule("guidingShot.result.unknown", {}, language)
+            );
+            return;
+        }
+
+        const bonus =
+            outcome === "criticalSuccess"
+                ? 2
+                : outcome === "success"
+                  ? 1
+                  : 0;
+        if (bonus === 0) return;
+
+        await requestGuidingShotApplication({
+            ...captured,
+            outcome,
+            bonus,
+            rollMessageId,
+        });
+    } catch (error) {
+        console.error(`${MODULE_TITLE} | Guiding Shot failed.`, error);
+        ui.notifications.error(
+            localizeModule("guidingShot.strike.error", {}, language)
+        );
+    } finally {
+        activeGuidingShotUses.delete(sourceActor.uuid);
+    }
+}
+
+function getGuidingShotRangedStrikes(actor) {
+    return Array.from(actor.system?.actions ?? []).filter((strike) => {
+        const weapon = strike?.item ?? null;
+        return (
+            strike?.type === "strike" &&
+            strike.ready === true &&
+            strike.canAttack !== false &&
+            weapon?.type === "weapon" &&
+            weapon.isRanged === true &&
+            weapon.category !== "unarmed" &&
+            weapon.altUsageType !== "thrown" &&
+            Array.isArray(strike.variants) &&
+            strike.variants.some(
+                (variant) => variant?.roll instanceof Function
+            )
+        );
+    });
+}
+
+function chooseGuidingShotStrike(strikes, language) {
+    const DialogClass = foundry.appv1?.api?.Dialog ?? globalThis.Dialog;
+    if (!DialogClass) {
+        ui.notifications.error(
+            localizeModule("common.dialogUnavailable", {}, language)
+        );
+        return Promise.resolve(null);
+    }
+
+    const options = strikes
+        .map((strike, index) => {
+            const modifier = Number(strike.totalModifier);
+            const signedModifier = Number.isFinite(modifier)
+                ? `${modifier >= 0 ? "+" : ""}${modifier}`
+                : String(strike.variants?.[0]?.label ?? "");
+            const label = localizeModule(
+                "guidingShot.weapon.option",
+                {
+                    weapon: strike.label,
+                    modifier: signedModifier,
+                },
+                language
+            );
+            return `<option value="${index}">${escapeHtml(label)}</option>`;
+        })
+        .join("");
+    const content = localizeModule(
+        "guidingShot.weapon.prompt",
+        { options },
+        language
+    );
+
+    return new Promise((resolve) => {
+        let settled = false;
+        const finish = (value) => {
+            if (settled) return;
+            settled = true;
+            resolve(value);
+        };
+
+        new DialogClass({
+            title: localizeModule("guidingShot.weapon.title", {}, language),
+            content,
+            buttons: {
+                choose: {
+                    icon: '<i class="fa-solid fa-check"></i>',
+                    label: localizeModule("guidingShot.common.choose", {}, language),
+                    callback: (html) => {
+                        const root =
+                            html instanceof HTMLElement
+                                ? html
+                                : html?.[0];
+                        const index = Number(
+                            root?.querySelector(
+                                '[name="guiding-shot-weapon"]'
+                            )?.value
+                        );
+                        finish(strikes[index] ?? null);
+                    },
+                },
+                cancel: {
+                    icon: '<i class="fa-solid fa-xmark"></i>',
+                    label: localizeModule("common.cancel", {}, language),
+                    callback: () => finish(null),
+                },
+            },
+            default: "choose",
+            close: () => finish(null),
+        }).render(true);
+    });
+}
+
+function chooseGuidingShotMapVariant(variants, language) {
+    const available = Array.from(variants ?? [])
+        .map((variant, index) => ({ variant, index }))
+        .filter(({ variant }) => variant?.roll instanceof Function)
+        .slice(0, 3);
+    if (available.length === 0) return Promise.resolve(null);
+
+    const DialogClass = foundry.appv1?.api?.Dialog ?? globalThis.Dialog;
+    if (!DialogClass) {
+        ui.notifications.error(
+            localizeModule("common.dialogUnavailable", {}, language)
+        );
+        return Promise.resolve(null);
+    }
+
+    const options = available
+        .map(({ variant, index }) => {
+            const stage = localizeModule(
+                `guidingShot.map.stage${index}`,
+                {},
+                language
+            );
+            const label = localizeModule(
+                "guidingShot.map.option",
+                {
+                    stage,
+                    systemLabel: variant.label,
+                },
+                language
+            );
+            return `<option value="${index}">${escapeHtml(label)}</option>`;
+        })
+        .join("");
+    const content = localizeModule(
+        "guidingShot.map.prompt",
+        { options },
+        language
+    );
+
+    return new Promise((resolve) => {
+        let settled = false;
+        const finish = (value) => {
+            if (settled) return;
+            settled = true;
+            resolve(value);
+        };
+
+        new DialogClass({
+            title: localizeModule("guidingShot.map.title", {}, language),
+            content,
+            buttons: {
+                choose: {
+                    icon: '<i class="fa-solid fa-dice-d20"></i>',
+                    label: localizeModule("guidingShot.common.roll", {}, language),
+                    callback: (html) => {
+                        const root =
+                            html instanceof HTMLElement
+                                ? html
+                                : html?.[0];
+                        const index = Number(
+                            root?.querySelector(
+                                '[name="guiding-shot-map"]'
+                            )?.value
+                        );
+                        finish(
+                            available.find(
+                                (entry) => entry.index === index
+                            ) ?? null
+                        );
+                    },
+                },
+                cancel: {
+                    icon: '<i class="fa-solid fa-xmark"></i>',
+                    label: localizeModule("common.cancel", {}, language),
+                    callback: () => finish(null),
+                },
+            },
+            default: "choose",
+            close: () => finish(null),
+        }).render(true);
+    });
+}
+
+/**
+ * PF2e 8.3.0 читает из event модификаторы клавиш и пользовательскую
+ * настройку окна. Значение shift инвертируется только когда это необходимо,
+ * чтобы Guiding Shot всегда открыл штатный CheckModifiersDialog.
+ */
+function getGuidingShotRollEvent(event) {
+    const showCheckDialogs = game.user.settings?.showCheckDialogs ?? true;
+    return {
+        ctrlKey: Boolean(event?.ctrlKey),
+        metaKey: Boolean(event?.metaKey),
+        shiftKey: !showCheckDialogs,
+    };
+}
+
+function getGuidingShotOutcomeFromRoll(roll) {
+    const rawDegree =
+        roll?.degreeOfSuccess ??
+        roll?.options?.degreeOfSuccess;
+    const degree =
+        rawDegree === null || rawDegree === undefined
+            ? Number.NaN
+            : Number(rawDegree);
+    if (Number.isInteger(degree) && degree >= 0 && degree <= 3) {
+        return [
+            "criticalFailure",
+            "failure",
+            "success",
+            "criticalSuccess",
+        ][degree];
+    }
+    return normalizeDegreeOfSuccess(roll?.options?.outcome);
+}
+
+async function requestGuidingShotApplication(payload) {
+    const targetActor = await fromUuid(payload.targetActorUuid);
+    if (targetActor?.documentName !== "Actor") {
+        ui.notifications.warn(
+            localizeModule(
+                "guidingShot.application.documentsMissing",
+                {},
+                payload.language
+            )
+        );
+        return;
+    }
+
+    if (!targetActor.isOwner && !game.users.activeGM) {
+        ui.notifications.warn(
+            localizeModule("guidingShot.application.gmRequired", {}, payload.language)
+        );
+        return;
+    }
+
+    const requestPayload = {
+        ...payload,
+        requestId: foundry.utils.randomID(),
+        requestedAt: Date.now(),
+        language: normalizeModuleLanguage(payload.language),
+    };
+    const result = targetActor.isOwner
+        ? await applyGuidingShotEffect({
+              ...requestPayload,
+              requestingUserId: game.user.id,
+          })
+        : await sendOlegsQolSocketRequest(
+              "applyGuidingShot",
+              requestPayload
+          );
+
+    if (!result?.ok) {
+        ui.notifications.warn(
+            result?.message ??
+            localizeModule(
+                "guidingShot.application.failed",
+                {},
+                payload.language
+            )
+        );
+    }
+}
+
+async function applyGuidingShotEffect({
+    requestingUserId,
+    requestId,
+    requestedAt,
+    activationId,
+    language,
+    sourceActorUuid,
+    sourceTokenUuid,
+    sourceCombatantId,
+    combatId,
+    round,
+    turn,
+    targetActorUuid,
+    targetTokenUuid,
+    weaponItemUuid,
+    strikeSlug,
+    mapVariant,
+    startedAt,
+    rollOption,
+    rollMessageId,
+    outcome,
+    bonus,
+}) {
+    language = normalizeModuleLanguage(language);
+    if (
+        !activationId ||
+        !sourceActorUuid ||
+        !sourceTokenUuid ||
+        !targetActorUuid ||
+        !targetTokenUuid ||
+        !combatId ||
+        !sourceCombatantId ||
+        !rollMessageId
+    ) {
+        return {
+            ok: false,
+            message: localizeModule(
+                "guidingShot.application.documentsMissing",
+                {},
+                language
+            ),
+        };
+    }
+    if (
+        activationId &&
+        processedGuidingShotApplications.has(activationId)
+    ) {
+        return processedGuidingShotApplications.get(activationId);
+    }
+    if (
+        requestId &&
+        processedGuidingShotSocketRequests.has(requestId)
+    ) {
+        return processedGuidingShotSocketRequests.get(requestId);
+    }
+    if (
+        requestedAt &&
+        Date.now() - Number(requestedAt) > GUIDING_SHOT_SOCKET_TTL_MS
+    ) {
+        return {
+            ok: false,
+            message: localizeModule(
+                "guidingShot.application.stale",
+                {},
+                language
+            ),
+        };
+    }
+
+    const applicationKey = `${targetActorUuid}:${sourceActorUuid}`;
+    if (processingGuidingShotApplications.has(applicationKey)) {
+        return {
+            ok: false,
+            message: localizeModule(
+                "guidingShot.application.busy",
+                {},
+                language
+            ),
+        };
+    }
+    processingGuidingShotApplications.add(applicationKey);
+
+    try {
+        const requestingUser = game.users.get(requestingUserId);
+        const sourceToken = await resolveTokenUuid(sourceTokenUuid);
+        const targetToken = await resolveTokenUuid(targetTokenUuid);
+        const sourceActor = sourceToken?.actor ?? null;
+        const targetActor = targetToken?.actor ?? null;
+        const combat = game.combats.get(combatId);
+        const sourceCombatant = combat?.combatants.get(sourceCombatantId);
+
+        if (
+            !requestingUser ||
+            !sourceActor ||
+            !targetActor ||
+            sourceActor.uuid !== sourceActorUuid ||
+            targetActor.uuid !== targetActorUuid
+        ) {
+            return {
+                ok: false,
+                message: localizeModule(
+                    "guidingShot.application.documentsMissing",
+                    {},
+                    language
+                ),
+            };
+        }
+        if (
+            !sourceActor.testUserPermission(
+                requestingUser,
+                CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER
+            )
+        ) {
+            return {
+                ok: false,
+                message: localizeModule(
+                    "guidingShot.application.noPermission",
+                    {},
+                    language
+                ),
+            };
+        }
+        if (
+            !findActorItemBySlug(
+                sourceActor,
+                GUIDING_SHOT_FEAT_SLUG,
+                ["feat"]
+            )
+        ) {
+            return {
+                ok: false,
+                message: localizeModule(
+                    "guidingShot.validation.featMissing",
+                    {},
+                    language
+                ),
+            };
+        }
+        if (
+            !combat ||
+            !sourceCombatant ||
+            sourceCombatant.actor?.uuid !== sourceActor.uuid ||
+            sourceCombatant.tokenId !== sourceToken.id ||
+            sourceCombatant.sceneId !== sourceToken.parent?.id
+        ) {
+            return {
+                ok: false,
+                message: localizeModule(
+                    "guidingShot.validation.notTurn",
+                    {},
+                    language
+                ),
+            };
+        }
+        if (
+            combat.combatant?.id === sourceCombatant.id &&
+            (
+                Number(combat.round) !== Number(round) ||
+                Number(combat.turn) !== Number(turn)
+            )
+        ) {
+            return {
+                ok: false,
+                message: localizeModule(
+                    "guidingShot.application.stale",
+                    {},
+                    language
+                ),
+            };
+        }
+        const expectedBonus =
+            outcome === "criticalSuccess"
+                ? 2
+                : outcome === "success"
+                  ? 1
+                  : 0;
+        if (Number(bonus) !== expectedBonus || expectedBonus === 0) {
+            return {
+                ok: false,
+                message: localizeModule(
+                    "guidingShot.result.unknown",
+                    {},
+                    language
+                ),
+            };
+        }
+
+        const preparedStrike = Array.from(
+            sourceActor.system?.actions ?? []
+        ).find(
+            (strike) =>
+                strike?.type === "strike" &&
+                strike.item?.type === "weapon" &&
+                strike.item.isRanged === true &&
+                strike.item.category !== "unarmed" &&
+                strike.item.altUsageType !== "thrown" &&
+                strike.item?.uuid === weaponItemUuid &&
+                String(strike.slug ?? strike.item?.slug ?? "") === strikeSlug &&
+                strike.variants?.[Number(mapVariant)]?.roll instanceof Function
+        );
+        if (!preparedStrike) {
+            return {
+                ok: false,
+                message: localizeModule(
+                    "guidingShot.validation.noRangedWeapon",
+                    {},
+                    language
+                ),
+            };
+        }
+
+        const rollMessage = game.messages.get(rollMessageId);
+        const context = rollMessage?.flags?.pf2e?.context;
+        const messageOutcome = normalizeDegreeOfSuccess(
+            context?.outcome
+        );
+        if (
+            !rollMessage ||
+            rollMessage.author?.id !== requestingUserId ||
+            context?.type !== "attack-roll" ||
+            context.origin?.actor !== sourceActorUuid ||
+            context.target?.actor !== targetActorUuid ||
+            context.target?.token !== targetTokenUuid ||
+            !context.options?.includes(rollOption) ||
+            messageOutcome !== outcome
+        ) {
+            return {
+                ok: false,
+                message: localizeModule(
+                    "guidingShot.result.unknown",
+                    {},
+                    language
+                ),
+            };
+        }
+
+        const sourceSignature = String(sourceActor.signature ?? "").trim();
+        if (!sourceSignature) {
+            return {
+                ok: false,
+                message: localizeModule(
+                    "guidingShot.application.signatureMissing",
+                    {},
+                    language
+                ),
+            };
+        }
+
+        const template = await game.packs
+            .get(EFFECT_PACK_ID)
+            ?.getDocument(GUIDING_SHOT_EFFECT_ID);
+        if (!template) {
+            return {
+                ok: false,
+                message: localizeModule(
+                    "guidingShot.application.effectMissing",
+                    {},
+                    language
+                ),
+            };
+        }
+
+        const existingIds = getGuidingShotEffects(targetActor)
+            .filter(
+                (effect) =>
+                    getGuidingShotData(effect)?.sourceActorUuid ===
+                    sourceActorUuid
+            )
+            .map((effect) => effect.id);
+        if (existingIds.length > 0) {
+            await targetActor.deleteEmbeddedDocuments("Item", existingIds);
+        }
+
+        const effectSource = template.toObject();
+        delete effectSource._id;
+        effectSource.name = "Effect: Guiding Shot";
+        effectSource.system.description.value = localizeModule(
+            "guidingShot.effect.description",
+            { bonus },
+            language
+        );
+        effectSource.system.badge = {
+            type: "counter",
+            value: Number(bonus),
+            min: 1,
+            max: 2,
+        };
+        effectSource.system.duration = {
+            value: -1,
+            unit: "unlimited",
+            expiry: null,
+            sustained: false,
+        };
+        effectSource.system.rules = effectSource.system.rules.map(
+            (rule) =>
+                rule.key === "EphemeralEffect"
+                    ? {
+                          ...rule,
+                          predicate: [
+                              {
+                                  not:
+                                      `origin:signature:${sourceSignature}`,
+                              },
+                          ],
+                      }
+                    : rule
+        );
+        effectSource.flags ??= {};
+        effectSource.flags[MODULE_ID] = {
+            guidingShot: {
+                feature: GUIDING_SHOT_FEATURE_ID,
+                sourceActorUuid,
+                sourceTokenUuid,
+                sourceCombatantId,
+                sourceUserId: requestingUserId,
+                targetActorUuid,
+                targetTokenUuid,
+                combatId,
+                createdRound: Number(round),
+                createdTurn: Number(turn),
+                bonus: Number(bonus),
+                language,
+                consumed: false,
+                activationId,
+                weaponItemUuid,
+                strikeSlug,
+                mapVariant: Number(mapVariant),
+                startedAt: Number(startedAt),
+                rollMessageId: rollMessageId ?? null,
+            },
+        };
+        effectSource._stats = {
+            ...effectSource._stats,
+            compendiumSource: GUIDING_SHOT_EFFECT_UUID,
+        };
+
+        const [created] = await targetActor.createEmbeddedDocuments(
+            "Item",
+            [effectSource]
+        );
+        if (!created) {
+            return {
+                ok: false,
+                message: localizeModule(
+                    "guidingShot.application.failed",
+                    {},
+                    language
+                ),
+            };
+        }
+
+        registerGuidingShotActivation(created);
+        await postGuidingShotChat({
+            sourceActor,
+            sourceToken,
+            activationId,
+            bonus: Number(bonus),
+            language,
+        });
+
+        const result = {
+            ok: true,
+            activationId,
+            effectUuid: created.uuid,
+            processedAt: Date.now(),
+        };
+        if (requestId) {
+            processedGuidingShotSocketRequests.set(requestId, result);
+        }
+        processedGuidingShotApplications.set(activationId, result);
+        cleanupGuidingShotCaches();
+        return result;
+    } finally {
+        processingGuidingShotApplications.delete(applicationKey);
+    }
+}
+
+async function postGuidingShotChat({
+    sourceActor,
+    sourceToken,
+    activationId,
+    bonus,
+    language,
+}) {
+    await ChatMessage.create({
+        speaker: ChatMessage.getSpeaker({
+            actor: sourceActor,
+            token: sourceToken,
+        }),
+        content: localizeModule(
+            "guidingShot.chat.applied",
+            { bonus },
+            language
+        ),
+        flags: {
+            [MODULE_ID]: {
+                language,
+                guidingShot: { activationId },
+            },
+        },
+    });
+}
+
+function getGuidingShotEffects(actor) {
+    return Array.from(actor?.items ?? []).filter(
+        (item) =>
+            item.type === "effect" &&
+            getGuidingShotData(item)?.feature === GUIDING_SHOT_FEATURE_ID
+    );
+}
+
+function getGuidingShotData(effect) {
+    return (
+        effect?.getFlag?.(MODULE_ID, "guidingShot") ??
+        effect?.flags?.[MODULE_ID]?.guidingShot ??
+        null
+    );
+}
+
+function registerGuidingShotActivation(effect) {
+    if (!game.user.isGM || game.users.activeGM !== game.user) return;
+    const data = getGuidingShotData(effect);
+    if (!data?.activationId || !effect.parent?.uuid) return;
+
+    guidingShotActivations.set(data.activationId, {
+        activationId: data.activationId,
+        effectId: effect.id,
+        targetActorUuid: effect.parent.uuid,
+        sourceActorUuid: data.sourceActorUuid,
+        sourceCombatantId: data.sourceCombatantId,
+        combatId: data.combatId,
+        createdRound: Number(data.createdRound),
+        createdTurn: Number(data.createdTurn),
+    });
+}
+
+function unregisterGuidingShotActivation(effect) {
+    const activationId = getGuidingShotData(effect)?.activationId;
+    if (activationId) guidingShotActivations.delete(activationId);
+}
+
+function handleGuidingShotItemCreated(item) {
+    if (!item?.isEmbedded || item.parent?.documentName !== "Actor") return;
+    registerGuidingShotActivation(item);
+}
+
+function handleGuidingShotItemDeleted(item) {
+    unregisterGuidingShotActivation(item);
+}
+
+async function rebuildGuidingShotActivationRegistry() {
+    if (!game.user?.isGM || game.users.activeGM !== game.user) return;
+
+    guidingShotActivations.clear();
+    const actors = new Map();
+    for (const token of canvas?.scene?.tokens ?? []) {
+        if (token.actor) actors.set(token.actor.uuid, token.actor);
+    }
+    for (const combat of game.combats ?? []) {
+        for (const combatant of combat.combatants ?? []) {
+            if (combatant.actor) {
+                actors.set(combatant.actor.uuid, combatant.actor);
+            }
+        }
+    }
+
+    for (const actor of actors.values()) {
+        for (const effect of getGuidingShotEffects(actor)) {
+            const data = getGuidingShotData(effect);
+            const combat = game.combats.get(data.combatId);
+            const sourceCombatant = combat?.combatants.get(
+                data.sourceCombatantId
+            );
+            const sourceTurnRestarted =
+                combat?.combatant?.id === data.sourceCombatantId &&
+                (
+                    Number(combat.round) !== Number(data.createdRound) ||
+                    Number(combat.turn) !== Number(data.createdTurn)
+                );
+            if (
+                !combat ||
+                combat.active === false ||
+                !sourceCombatant ||
+                sourceTurnRestarted
+            ) {
+                await effect.delete();
+                continue;
+            }
+            registerGuidingShotActivation(effect);
+        }
+    }
+}
+
+function cleanupGuidingShotCaches(now = Date.now()) {
+    for (const [activationId, result] of processedGuidingShotApplications) {
+        const timestamp = Number(result?.processedAt ?? 0);
+        if (timestamp && now - timestamp > GUIDING_SHOT_MESSAGE_TTL_MS) {
+            processedGuidingShotApplications.delete(activationId);
+        }
+    }
+    for (const [messageId, timestamp] of processedGuidingShotAttackMessages) {
+        if (now - timestamp > GUIDING_SHOT_MESSAGE_TTL_MS) {
+            processedGuidingShotAttackMessages.delete(messageId);
+        }
+    }
+    for (const [requestId, result] of processedGuidingShotSocketRequests) {
+        const timestamp = Number(result?.processedAt ?? 0);
+        if (timestamp && now - timestamp > GUIDING_SHOT_MESSAGE_TTL_MS) {
+            processedGuidingShotSocketRequests.delete(requestId);
+        }
+    }
+}
+
+function handleGuidingShotAttackMessage(message, _options, userId) {
+    const context = message?.flags?.pf2e?.context;
+    if (context?.type !== "attack-roll") return;
+    if (userId !== game.user.id) return;
+    if (message.author?.id && message.author.id !== game.user.id) return;
+    if (
+        processingGuidingShotAttackMessages.has(message.id) ||
+        processedGuidingShotAttackMessages.has(message.id)
+    ) {
+        return;
+    }
+
+    processingGuidingShotAttackMessages.add(message.id);
+    window.setTimeout(async () => {
+        try {
+            await processGuidingShotAttackMessage(message);
+            processedGuidingShotAttackMessages.set(message.id, Date.now());
+            cleanupGuidingShotCaches();
+        } catch (error) {
+            console.error(
+                `${MODULE_TITLE} | Guiding Shot consumption failed.`,
+                error
+            );
+            ui.notifications.warn(
+                localizeModule(
+                    "guidingShot.consumption.failed",
+                    {},
+                    getMessageModuleLanguage(message)
+                )
+            );
+        } finally {
+            processingGuidingShotAttackMessages.delete(message.id);
+        }
+    }, 0);
+}
+
+async function processGuidingShotAttackMessage(message) {
+    const context = message.flags?.pf2e?.context;
+    const attackerActorUuid = context?.origin?.actor ?? null;
+    const targetActorUuid = context?.target?.actor ?? null;
+    const targetTokenUuid = context?.target?.token ?? null;
+    if (!attackerActorUuid || !targetActorUuid || !targetTokenUuid) return;
+
+    const targetActor = await fromUuid(targetActorUuid);
+    if (targetActor?.documentName !== "Actor") return;
+
+    const activationIds = getGuidingShotEffects(targetActor)
+        .filter((effect) => {
+            const data = getGuidingShotData(effect);
+            return (
+                !data.consumed &&
+                data.targetActorUuid === targetActorUuid &&
+                data.targetTokenUuid === targetTokenUuid &&
+                data.sourceActorUuid !== attackerActorUuid
+            );
+        })
+        .map((effect) => getGuidingShotData(effect).activationId)
+        .filter(Boolean);
+    if (activationIds.length === 0) return;
+
+    const language = getMessageModuleLanguage(message);
+    if (!targetActor.isOwner && !game.users.activeGM) {
+        ui.notifications.warn(
+            localizeModule("guidingShot.consumption.gmRequired", {}, language)
+        );
+        return;
+    }
+
+    const payload = {
+        requestId: foundry.utils.randomID(),
+        requestedAt: Date.now(),
+        messageId: message.id,
+        attackerActorUuid,
+        targetActorUuid,
+        targetTokenUuid,
+        activationIds,
+        language,
+    };
+    const result = targetActor.isOwner
+        ? await consumeGuidingShotEffects({
+            ...payload,
+            requestingUserId: game.user.id,
+        })
+        : await sendOlegsQolSocketRequest(
+              "consumeGuidingShot",
+              payload
+          );
+    if (!result?.ok) {
+        throw new Error(
+            localizeModule(
+                "guidingShot.consumption.failed",
+                {},
+                language
+            )
+        );
+    }
+}
+
+async function consumeGuidingShotEffects({
+    requestingUserId,
+    requestId,
+    requestedAt,
+    messageId,
+    attackerActorUuid,
+    targetActorUuid,
+    targetTokenUuid,
+    activationIds,
+    language,
+}) {
+    language = normalizeModuleLanguage(language);
+    if (
+        !messageId ||
+        !attackerActorUuid ||
+        !targetActorUuid ||
+        !targetTokenUuid
+    ) {
+        return { ok: false, invalid: true };
+    }
+    if (
+        requestId &&
+        processedGuidingShotSocketRequests.has(requestId)
+    ) {
+        return processedGuidingShotSocketRequests.get(requestId);
+    }
+    if (
+        Date.now() - Number(requestedAt) > GUIDING_SHOT_SOCKET_TTL_MS
+    ) {
+        return { ok: false, stale: true };
+    }
+
+    const message = game.messages.get(messageId);
+    const context = message?.flags?.pf2e?.context;
+    const requestingUser = game.users.get(requestingUserId);
+    const attackerActor = await fromUuid(attackerActorUuid);
+    if (
+        !message ||
+        !requestingUser ||
+        attackerActor?.documentName !== "Actor" ||
+        !attackerActor.testUserPermission(
+            requestingUser,
+            CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER
+        ) ||
+        !message.isRoll ||
+        message.author?.id !== requestingUserId ||
+        context?.type !== "attack-roll" ||
+        context.origin?.actor !== attackerActorUuid ||
+        context.target?.actor !== targetActorUuid ||
+        context.target?.token !== targetTokenUuid
+    ) {
+        return { ok: false, invalid: true };
+    }
+
+    const targetActor = await fromUuid(targetActorUuid);
+    if (targetActor?.documentName !== "Actor" || !targetActor.isOwner) {
+        return { ok: false, permission: false };
+    }
+
+    const requestedIds = new Set(activationIds ?? []);
+    const effects = getGuidingShotEffects(targetActor).filter((effect) => {
+        const data = getGuidingShotData(effect);
+        return (
+            requestedIds.has(data.activationId) &&
+            data.targetActorUuid === targetActorUuid &&
+            data.targetTokenUuid === targetTokenUuid &&
+            data.sourceActorUuid !== attackerActorUuid &&
+            !data.consumed
+        );
+    });
+    const consumed = [];
+
+    for (const effect of effects) {
+        const data = getGuidingShotData(effect);
+        if (processingGuidingShotActivations.has(data.activationId)) continue;
+        processingGuidingShotActivations.add(data.activationId);
+        try {
+            await effect.update({
+                [`flags.${MODULE_ID}.guidingShot.consumed`]: true,
+            });
+            await effect.delete();
+            consumed.push(data.activationId);
+        } finally {
+            processingGuidingShotActivations.delete(data.activationId);
+        }
+    }
+
+    const result = {
+        ok: true,
+        consumed,
+        processedAt: Date.now(),
+    };
+    if (requestId) {
+        processedGuidingShotSocketRequests.set(requestId, result);
+        cleanupGuidingShotCaches();
+    }
+    return result;
+}
+
+async function handleGuidingShotCombatUpdate(combat, changed) {
+    if (!game.user.isGM || game.users.activeGM !== game.user) return;
+
+    if (changed.active === false) {
+        await removeRegisteredGuidingShotEffects(
+            (entry) => entry.combatId === combat.id
+        );
+        return;
+    }
+    if (!("round" in changed || "turn" in changed)) return;
+
+    const current = combat.combatant;
+    if (!current) return;
+    await removeRegisteredGuidingShotEffects((entry) => {
+        if (
+            entry.combatId !== combat.id ||
+            entry.sourceCombatantId !== current.id
+        ) {
+            return false;
+        }
+        return !(
+            entry.createdRound === Number(combat.round) &&
+            entry.createdTurn === Number(combat.turn)
+        );
+    });
+}
+
+async function handleGuidingShotCombatantDeleted(combatant) {
+    if (!game.user.isGM || game.users.activeGM !== game.user) return;
+    await removeRegisteredGuidingShotEffects(
+        (entry) =>
+            entry.combatId === combatant.parent?.id &&
+            entry.sourceCombatantId === combatant.id
+    );
+}
+
+async function handleGuidingShotCombatDeleted(combat) {
+    if (!game.user.isGM || game.users.activeGM !== game.user) return;
+    await removeRegisteredGuidingShotEffects(
+        (entry) => entry.combatId === combat.id
+    );
+}
+
+async function removeRegisteredGuidingShotEffects(predicate) {
+    const entries = Array.from(guidingShotActivations.values()).filter(
+        predicate
+    );
+    for (const entry of entries) {
+        if (processingGuidingShotActivations.has(entry.activationId)) continue;
+        processingGuidingShotActivations.add(entry.activationId);
+        try {
+            const actor = await fromUuid(entry.targetActorUuid);
+            const effect = actor?.items?.get(entry.effectId) ?? null;
+            if (
+                effect &&
+                getGuidingShotData(effect)?.activationId ===
+                    entry.activationId
+            ) {
+                await effect.delete();
+            }
+            guidingShotActivations.delete(entry.activationId);
+        } finally {
+            processingGuidingShotActivations.delete(entry.activationId);
+        }
+    }
+}
 
 
 
@@ -3168,6 +4448,16 @@ async function handleOlegsQolSocketMessage(message) {
                 ...message.payload,
                 requestingUserId: message.senderId,
             });
+        } else if (message.action === "applyGuidingShot") {
+            result = await applyGuidingShotEffect({
+                ...message.payload,
+                requestingUserId: message.senderId,
+            });
+        } else if (message.action === "consumeGuidingShot") {
+            result = await consumeGuidingShotEffects({
+                ...message.payload,
+                requestingUserId: message.senderId,
+            });
         } else {
             throw new Error(`Неизвестное действие сокета: ${message.action}`);
         }
@@ -3219,6 +4509,7 @@ async function ensureMacroCompendium() {
     const sources = [
         getWhispersMacroSource(),
         getOracularMacroSource(),
+        getGuidingShotMacroSource(),
     ];
 
     const index = await pack.getIndex();
@@ -3297,6 +4588,22 @@ function getOracularMacroSource() {
     };
 }
 
+function getGuidingShotMacroSource() {
+    return {
+        _id: GUIDING_SHOT_MACRO_ID,
+        name: GUIDING_SHOT_MACRO_NAME,
+        type: "script",
+        img: GUIDING_SHOT_ICON,
+        command:
+            `game.modules.get("${MODULE_ID}")?.api?.useGuidingShot({ event });`,
+        scope: "global",
+        ownership: {
+            default: CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER,
+        },
+        flags: {},
+    };
+}
+
 /**
  * Удаляет только автоматически созданный мировой макрос прошлой сборки.
  * Импортированные игроками копии с новым названием не затрагиваются.
@@ -3335,7 +4642,11 @@ function stampOlegsQolChatLanguage(message, _data, _options, userId) {
     if (userId !== game.user.id) return;
 
     const contextType = message?.flags?.pf2e?.context?.type ?? null;
-    if (!["spell-cast", "saving-throw"].includes(contextType)) return;
+    if (
+        !["attack-roll", "spell-cast", "saving-throw"].includes(contextType)
+    ) {
+        return;
+    }
 
     message.updateSource({
         [`flags.${MODULE_ID}.language`]: getModuleLanguage(),
@@ -4559,27 +5870,38 @@ async function ensureEffectCompendium() {
         return;
     }
 
+    const sources = [
+        getBloodsprayTemplateSource(),
+        getGuidingShotEffectSource(),
+        getGuidingShotBonusEffectSource(),
+    ];
     const index = await pack.getIndex();
-    const existing =
-        index.get(BLOODSPRAY_TEMPLATE_ID) ??
-        index.find((entry) => entry.name === "Bloodspray Curse");
+    const missingSources = sources.filter(
+        (source) =>
+            !(
+                index.get(source._id) ??
+                index.find((entry) => entry.name === source.name)
+            )
+    );
 
-    if (existing) return;
+    if (missingSources.length === 0) return;
 
     const wasLocked = pack.locked;
 
     try {
         if (wasLocked) await pack.configure({ locked: false });
 
-        await pack.documentClass.create(getBloodsprayTemplateSource(), {
-            pack: EFFECT_PACK_ID,
-            keepId: true,
-        });
+        for (const source of missingSources) {
+            await pack.documentClass.create(source, {
+                pack: EFFECT_PACK_ID,
+                keepId: true,
+            });
+        }
 
         await pack.getIndex();
 
         console.info(
-            `${MODULE_TITLE} | Эффект Bloodspray Curse восстановлен в сборнике.`
+            `${MODULE_TITLE} | Недостающие эффекты восстановлены в сборнике.`
         );
     } catch (error) {
         console.error(
@@ -4667,6 +5989,117 @@ function getBloodsprayTemplateSource() {
             [MODULE_ID]: {
                 bloodsprayTemplate: {
                     feature: FEATURE_ID,
+                },
+            },
+        },
+    };
+}
+
+function getGuidingShotEffectSource() {
+    return {
+        _id: GUIDING_SHOT_EFFECT_ID,
+        name: "Effect: Guiding Shot",
+        type: "effect",
+        img: GUIDING_SHOT_ICON,
+        system: {
+            description: { value: "", gm: "" },
+            rules: [
+                {
+                    key: "EphemeralEffect",
+                    uuid: GUIDING_SHOT_BONUS_EFFECT_UUID,
+                    selectors: ["attack-roll"],
+                    affects: "origin",
+                    adjustName: false,
+                    predicate: [
+                        `${MODULE_ID}:guiding-shot:configured`,
+                    ],
+                    alterations: [
+                        {
+                            mode: "override",
+                            property: "badge-value",
+                            value: "@item.badge.value",
+                        },
+                    ],
+                },
+            ],
+            slug: "effect-guiding-shot",
+            level: { value: 4 },
+            traits: {
+                value: [],
+                otherTags: [],
+            },
+            duration: {
+                value: -1,
+                unit: "unlimited",
+                expiry: null,
+                sustained: false,
+            },
+            tokenIcon: { show: true },
+            unidentified: false,
+            fromSpell: false,
+            badge: {
+                type: "counter",
+                value: 1,
+                min: 1,
+                max: 2,
+            },
+            context: null,
+        },
+        flags: {
+            [MODULE_ID]: {
+                guidingShotTemplate: {
+                    feature: GUIDING_SHOT_FEATURE_ID,
+                },
+            },
+        },
+    };
+}
+
+function getGuidingShotBonusEffectSource() {
+    return {
+        _id: GUIDING_SHOT_BONUS_EFFECT_ID,
+        name: "Effect: Guiding Shot Attack Bonus",
+        type: "effect",
+        img: GUIDING_SHOT_ICON,
+        system: {
+            description: { value: "", gm: "" },
+            rules: [
+                {
+                    key: "FlatModifier",
+                    selector: ["attack-roll"],
+                    slug: "guiding-shot",
+                    label: "Guiding Shot",
+                    type: "circumstance",
+                    value: "@item.badge.value",
+                },
+            ],
+            slug: "effect-guiding-shot-attack-bonus",
+            level: { value: 4 },
+            traits: {
+                value: [],
+                otherTags: [],
+            },
+            duration: {
+                value: -1,
+                unit: "unlimited",
+                expiry: null,
+                sustained: false,
+            },
+            tokenIcon: { show: false },
+            unidentified: false,
+            fromSpell: false,
+            badge: {
+                type: "counter",
+                value: 1,
+                min: 1,
+                max: 2,
+            },
+            context: null,
+        },
+        flags: {
+            [MODULE_ID]: {
+                guidingShotBonusTemplate: {
+                    feature: GUIDING_SHOT_FEATURE_ID,
                 },
             },
         },

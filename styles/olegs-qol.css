@@ -63,3 +63,23 @@
 .olegs-qol.oracular-warning-chat p {
     margin: 0.25rem 0;
 }
+
+.olegs-qol.guiding-shot-dialog p {
+    margin: 0 0 0.75rem;
+}
+
+.olegs-qol.guiding-shot-dialog .form-group {
+    margin: 0.5rem 0 0;
+}
+
+.olegs-qol.guiding-shot-dialog select {
+    width: 100%;
+}
+
+.olegs-qol.guiding-shot-chat h3 {
+    margin: 0 0 0.45rem;
+}
+
+.olegs-qol.guiding-shot-chat p {
+    margin: 0.25rem 0;
+}
