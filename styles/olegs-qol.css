@@ -83,3 +83,53 @@
 .olegs-qol.guiding-shot-chat p {
     margin: 0.25rem 0;
 }
+
+
+.olegs-qol-shared-stratagem-setting {
+    display: block;
+}
+
+.olegs-qol-shared-stratagem-setting-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+}
+
+.olegs-qol-shared-stratagem-setting-header > label {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.olegs-qol-shared-stratagem-setting-header > input[type="checkbox"] {
+    flex: 0 0 auto;
+    margin: 0;
+}
+
+.olegs-qol-shared-stratagem-setting > .hint {
+    width: 100%;
+    margin-top: 0.25rem;
+}
+
+.olegs-qol.shared-stratagem-dialog .shared-stratagem-ally-row {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin: 0.5rem 0 0;
+}
+
+.olegs-qol.shared-stratagem-dialog .shared-stratagem-ally-row > label {
+    flex: 0 0 auto;
+    margin: 0;
+    white-space: nowrap;
+}
+
+.olegs-qol.shared-stratagem-dialog .shared-stratagem-ally-row > select {
+    flex: 1 1 auto;
+    min-width: 0;
+}

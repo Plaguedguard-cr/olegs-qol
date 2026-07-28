@@ -5,11 +5,11 @@ This repository contains a custom Foundry VTT module for:
 - Foundry VTT 14
 - Pathfinder 2e system 8.3.0
 - Module ID: olegs-qol
-- Current module version: 0.0.36
+- Current module version: 0.0.37
 
 ## Critical constraints
 
-- Do not change the module version from 0.0.36 unless the user explicitly requests it.
+- Do not change the module version from 0.0.37 unless the user explicitly requests it.
 - Do not remove or rename existing functionality while adding a feature.
 - Preserve backward compatibility with the current world and compendiums.
 - Do not automatically create world macros.
@@ -81,7 +81,7 @@ After every JavaScript change:
    node --check scripts/olegs-qol.mjs
 
 2. Confirm module.json still contains:
-   "version": "0.0.36"
+   "version": "0.0.37"
 
 3. Review the complete Git diff.
 

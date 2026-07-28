@@ -9,6 +9,10 @@
         "en": "English"
       }
     },
+    "automaticSharedStratagem": {
+      "name": "Automatic Shared Stratagem",
+      "hint": "Automatically prompts you to select an ally after hitting with an attack using Devise a Stratagem."
+    },
     "devMode": {
       "menuLabel": "Dev Mode Settings",
       "menuHint": "Automation and testing mode settings.",
@@ -217,6 +221,34 @@
     },
     "chat": {
       "applied": "<div class=\"olegs-qol guiding-shot-chat\"><h3>Guiding Shot</h3><p>The Strike succeeded. The target is marked with a +{bonus} circumstance bonus until the start of the source's next turn.</p></div>"
+    }
+  },
+  "sharedStratagem": {
+    "dialog": {
+      "title": "Shared Stratagem",
+      "ally": "Ally",
+      "confirm": "Confirm"
+    },
+    "effect": {
+      "name": "Effect: Shared Stratagem",
+      "description": "<p>The target is off-guard to the selected ally's next attack roll against it. The effect then ends regardless of the result, or at the start of the Shared Stratagem author's next turn.</p>"
+    },
+    "error": {
+      "documentsMissing": "The source, ally, or target for Shared Stratagem could not be determined.",
+      "noPermission": "You do not have permission to use the Shared Stratagem source actor.",
+      "featMissing": "The attacking character does not have the Shared Stratagem feat.",
+      "notTurn": "Shared Stratagem can be automated only during the attacker's turn in an active encounter.",
+      "gmRequired": "An active GM is required to manage the Shared Stratagem effect.",
+      "noAlly": "No other character in the same PF2e Party is available for Shared Stratagem.",
+      "invalidRoll": "The qualifying Devise a Stratagem attack roll could not be verified.",
+      "partyMismatch": "The selected character is not another member of the attacker's PF2e Party.",
+      "noTargetPermission": "The Shared Stratagem effect could not be modified on the target.",
+      "signatureMissing": "PF2e did not provide the selected ally's actor signature.",
+      "effectMissing": "The Shared Stratagem effect template is missing from Oleg's QoL Effects.",
+      "stale": "The Shared Stratagem request expired before it could be processed.",
+      "busy": "Another Shared Stratagem application from this source to this target is still being processed.",
+      "failed": "Shared Stratagem could not be completed.",
+      "consumptionFailed": "The Shared Stratagem effect could not be removed after the attack roll."
     }
   },
   "socket": {

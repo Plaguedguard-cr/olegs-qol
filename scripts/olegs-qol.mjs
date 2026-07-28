@@ -2,7 +2,7 @@ const MODULE_ID = "olegs-qol";
 const MODULE_TITLE = "Oleg's QoL";
 const MODULE_LANGUAGES = Object.freeze(["ru", "en"]);
 const DEFAULT_MODULE_LANGUAGE = "ru";
-const MODULE_VERSION = "0.0.36";
+const MODULE_VERSION = "0.0.37";
 const DEV_MODE_MENU_KEY = "settingsMenu";
 const DEV_MODE_MENU_ID = `${MODULE_ID}.${DEV_MODE_MENU_KEY}`;
 const FEATURE_ID = "bloodspray-curse";
@@ -42,6 +42,19 @@ const GUIDING_SHOT_BONUS_EFFECT_UUID =
     `Compendium.${MODULE_ID}.effects.Item.${GUIDING_SHOT_BONUS_EFFECT_ID}`;
 const GUIDING_SHOT_MESSAGE_TTL_MS = 5 * 60_000;
 const GUIDING_SHOT_SOCKET_TTL_MS = 60_000;
+const SHARED_STRATAGEM_FEATURE_ID = "shared-stratagem";
+const SHARED_STRATAGEM_FEAT_SLUG = "shared-stratagem";
+const SHARED_STRATAGEM_EFFECT_ID = "SharedStratEff01";
+const SHARED_STRATAGEM_ICON =
+    `modules/${MODULE_ID}/assets/shared-stratagem.svg`;
+const SHARED_STRATAGEM_EFFECT_UUID =
+    `Compendium.${MODULE_ID}.effects.Item.${SHARED_STRATAGEM_EFFECT_ID}`;
+const DEVISE_A_STRATAGEM_TARGET_OPTION =
+    "target:mark:devise-a-stratagem";
+const DEVISE_A_STRATAGEM_SUBSTITUTION_SLUG =
+    "devise-a-stratagem";
+const SHARED_STRATAGEM_MESSAGE_TTL_MS = 5 * 60_000;
+const SHARED_STRATAGEM_SOCKET_TTL_MS = 60_000;
 const TELEKINETIC_MANEUVER_NAMES = ["Telekinetic Maneuver"];
 const TELEKINETIC_MANEUVER_SLUGS = ["telekinetic-maneuver"];
 const TELEKINETIC_ACTIONS = Object.freeze({
@@ -107,6 +120,14 @@ const processingGuidingShotAttackMessages = new Set();
 const processedGuidingShotAttackMessages = new Map();
 const processingGuidingShotActivations = new Set();
 const processedGuidingShotSocketRequests = new Map();
+const processingSharedStratagemAttackMessages = new Set();
+const processedSharedStratagemAttackMessages = new Map();
+const activeSharedStratagemDialogs = new Set();
+const processingSharedStratagemApplications = new Set();
+const processedSharedStratagemApplications = new Map();
+const sharedStratagemActivations = new Map();
+const processingSharedStratagemActivations = new Set();
+const processedSharedStratagemSocketRequests = new Map();
 let originalApplyDamage = null;
 
 async function loadModuleTranslations() {
@@ -294,6 +315,38 @@ function filterDevModeMenuVisibility(app, html) {
         );
     }
 
+    const sharedStratagemInput = root?.querySelector(
+        `[name="${MODULE_ID}.automaticSharedStratagem"]`
+    );
+    const sharedStratagemRow =
+        sharedStratagemInput?.closest(".form-group");
+    if (sharedStratagemRow) {
+        sharedStratagemRow.classList.add(
+            "olegs-qol-shared-stratagem-setting"
+        );
+
+        const existingHeader = sharedStratagemRow.querySelector(
+            ":scope > .olegs-qol-shared-stratagem-setting-header"
+        );
+        const label = sharedStratagemRow.querySelector(
+            ":scope > label"
+        );
+        const formFields =
+            sharedStratagemInput.closest(".form-fields");
+        if (!existingHeader && label) {
+            const header =
+                sharedStratagemRow.ownerDocument.createElement("div");
+            header.classList.add(
+                "olegs-qol-shared-stratagem-setting-header"
+            );
+            sharedStratagemRow.insertBefore(header, label);
+            header.append(label, sharedStratagemInput);
+            if (formFields?.childElementCount === 0) {
+                formFields.remove();
+            }
+        }
+    }
+
     if (!game.settings.menus.has(DEV_MODE_MENU_ID)) return;
 
     const menuButton = root?.querySelector(
@@ -416,6 +469,15 @@ Hooks.once("init", () => {
 
     moduleLanguage = getModuleLanguage();
 
+    game.settings.register(MODULE_ID, "automaticSharedStratagem", {
+        name: localizeModule("settings.automaticSharedStratagem.name"),
+        hint: localizeModule("settings.automaticSharedStratagem.hint"),
+        scope: "client",
+        config: true,
+        type: Boolean,
+        default: true,
+    });
+
     game.settings.register(MODULE_ID, "debug", {
         name: localizeModule("settings.devMode.debug.name"),
         hint: localizeModule("settings.devMode.debug.settingHint"),
@@ -470,14 +532,21 @@ Hooks.once("init", () => {
     Hooks.on("createItem", handleBloodsprayTemplateCreated);
     Hooks.on("createChatMessage", handleTelekineticManeuverMessage);
     Hooks.on("createChatMessage", handleGuidingShotAttackMessage);
+    Hooks.on("createChatMessage", handleSharedStratagemAttackMessage);
     Hooks.on("createChatMessage", handleBloodspraySavingThrowMessage);
     Hooks.on("createItem", handleGuidingShotItemCreated);
+    Hooks.on("createItem", handleSharedStratagemItemCreated);
     Hooks.on("deleteItem", handleTemporaryConditionTrackerDeleted);
     Hooks.on("deleteItem", handleGuidingShotItemDeleted);
+    Hooks.on("deleteItem", handleSharedStratagemItemDeleted);
     Hooks.on("updateCombat", handleGuidingShotCombatUpdate);
+    Hooks.on("updateCombat", handleSharedStratagemCombatUpdate);
     Hooks.on("deleteCombatant", handleGuidingShotCombatantDeleted);
+    Hooks.on("deleteCombatant", handleSharedStratagemCombatantDeleted);
     Hooks.on("deleteCombat", handleGuidingShotCombatDeleted);
+    Hooks.on("deleteCombat", handleSharedStratagemCombatDeleted);
     Hooks.on("canvasReady", rebuildGuidingShotActivationRegistry);
+    Hooks.on("canvasReady", rebuildSharedStratagemActivationRegistry);
 });
 
 Hooks.once("ready", async () => {
@@ -514,6 +583,7 @@ Hooks.once("ready", async () => {
         await removeLegacyMacro();
         await removeLegacyWhispersWorldMacro();
         await rebuildGuidingShotActivationRegistry();
+        await rebuildSharedStratagemActivationRegistry();
     }
 
     if (game.system.version !== "8.3.0") {
@@ -1775,6 +1845,1109 @@ async function removeRegisteredGuidingShotEffects(predicate) {
             guidingShotActivations.delete(entry.activationId);
         } finally {
             processingGuidingShotActivations.delete(entry.activationId);
+        }
+    }
+}
+
+function handleSharedStratagemAttackMessage(message, _options, userId) {
+    const context = message?.flags?.pf2e?.context;
+    if (context?.type !== "attack-roll") return;
+    if (userId !== game.user.id) return;
+    if (message.author?.id && message.author.id !== game.user.id) return;
+    if (
+        processingSharedStratagemAttackMessages.has(message.id) ||
+        processedSharedStratagemAttackMessages.has(message.id)
+    ) {
+        return;
+    }
+
+    processingSharedStratagemAttackMessages.add(message.id);
+    window.setTimeout(async () => {
+        try {
+            await processSharedStratagemConsumption(message);
+            if (
+                game.settings.get(
+                    MODULE_ID,
+                    "automaticSharedStratagem"
+                )
+            ) {
+                await processSharedStratagemTrigger(message);
+            }
+            processedSharedStratagemAttackMessages.set(
+                message.id,
+                Date.now()
+            );
+            cleanupSharedStratagemCaches();
+        } catch (error) {
+            console.error(
+                `${MODULE_TITLE} | Shared Stratagem processing failed.`,
+                error
+            );
+            ui.notifications.warn(
+                error?.message ||
+                localizeModule(
+                    "sharedStratagem.error.failed",
+                    {},
+                    getMessageModuleLanguage(message)
+                )
+            );
+        } finally {
+            processingSharedStratagemAttackMessages.delete(message.id);
+        }
+    }, 0);
+}
+
+async function processSharedStratagemTrigger(message) {
+    const context = message?.flags?.pf2e?.context;
+    if (!didUseDeviseAStratagem(context)) return;
+
+    const outcome = normalizeDegreeOfSuccess(context?.outcome);
+    if (!["success", "criticalSuccess"].includes(outcome)) return;
+
+    const language = getMessageModuleLanguage(message);
+    const sourceActorUuid = context?.origin?.actor ?? null;
+    const sourceTokenUuid = context?.origin?.token ?? null;
+    const targetActorUuid = context?.target?.actor ?? null;
+    const targetTokenUuid = context?.target?.token ?? null;
+    if (
+        !message.isRoll ||
+        !sourceActorUuid ||
+        !sourceTokenUuid ||
+        !targetActorUuid ||
+        !targetTokenUuid
+    ) {
+        throw new Error(
+            localizeModule(
+                "sharedStratagem.error.documentsMissing",
+                {},
+                language
+            )
+        );
+    }
+
+    const sourceToken = await resolveTokenUuid(sourceTokenUuid);
+    const targetToken = await resolveTokenUuid(targetTokenUuid);
+    const sourceActor = sourceToken?.actor ?? null;
+    const targetActor = targetToken?.actor ?? null;
+    if (
+        !sourceActor ||
+        !targetActor ||
+        sourceActor.uuid !== sourceActorUuid ||
+        targetActor.uuid !== targetActorUuid
+    ) {
+        throw new Error(
+            localizeModule(
+                "sharedStratagem.error.documentsMissing",
+                {},
+                language
+            )
+        );
+    }
+    if (
+        !sourceActor.isOfType?.("character") ||
+        !sourceActor.testUserPermission(
+            game.user,
+            CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER
+        )
+    ) {
+        throw new Error(
+            localizeModule(
+                "sharedStratagem.error.noPermission",
+                {},
+                language
+            )
+        );
+    }
+    if (
+        !findActorItemBySlug(
+            sourceActor,
+            SHARED_STRATAGEM_FEAT_SLUG,
+            ["feat"]
+        )
+    ) {
+        return;
+    }
+
+    const combat = game.combat ?? null;
+    const sourceCombatant = combat?.combatants.find(
+        (combatant) =>
+            combatant.tokenId === sourceToken.id &&
+            combatant.sceneId === sourceToken.parent?.id
+    );
+    if (
+        !combat ||
+        !(combat.started ?? Number(combat.round) > 0) ||
+        !sourceCombatant ||
+        combat.combatant?.id !== sourceCombatant.id
+    ) {
+        throw new Error(
+            localizeModule(
+                "sharedStratagem.error.notTurn",
+                {},
+                language
+            )
+        );
+    }
+    if (!game.users.activeGM) {
+        throw new Error(
+            localizeModule(
+                "sharedStratagem.error.gmRequired",
+                {},
+                language
+            )
+        );
+    }
+
+    const allies = getSharedStratagemPartyAllies(sourceActor);
+    if (allies.length === 0) {
+        throw new Error(
+            localizeModule(
+                "sharedStratagem.error.noAlly",
+                {},
+                language
+            )
+        );
+    }
+    if (activeSharedStratagemDialogs.has(message.id)) return;
+
+    activeSharedStratagemDialogs.add(message.id);
+    let selectedAllyActorUuid = null;
+    try {
+        selectedAllyActorUuid = await chooseSharedStratagemAlly(
+            allies,
+            language
+        );
+    } finally {
+        activeSharedStratagemDialogs.delete(message.id);
+    }
+    if (!selectedAllyActorUuid) return;
+
+    await requestSharedStratagemApplication({
+        requestId: foundry.utils.randomID(),
+        requestedAt: Date.now(),
+        activationId: foundry.utils.randomID(),
+        messageId: message.id,
+        language,
+        sourceActorUuid,
+        sourceTokenUuid,
+        sourceCombatantId: sourceCombatant.id,
+        selectedAllyActorUuid,
+        targetActorUuid,
+        targetTokenUuid,
+        combatId: combat.id,
+        round: Number(combat.round),
+        turn: Number(combat.turn),
+    });
+}
+
+function didUseDeviseAStratagem(context) {
+    const options = Array.isArray(context?.options)
+        ? context.options
+        : [];
+    const substitutions = Array.isArray(context?.substitutions)
+        ? context.substitutions
+        : [];
+
+    return (
+        options.includes(DEVISE_A_STRATAGEM_TARGET_OPTION) &&
+        substitutions.some(
+            (substitution) =>
+                substitution?.selected === true &&
+                String(substitution.slug ?? "") ===
+                    DEVISE_A_STRATAGEM_SUBSTITUTION_SLUG
+        )
+    );
+}
+
+function getSharedStratagemPartyAllies(sourceActor) {
+    const parties = Array.from(sourceActor?.parties ?? []).filter(
+        (party) => party?.isOfType?.("party")
+    );
+    const allies = new Map();
+
+    for (const party of parties) {
+        for (const member of party.members ?? []) {
+            if (
+                member?.uuid !== sourceActor.uuid &&
+                member?.isOfType?.("character")
+            ) {
+                allies.set(member.uuid, member);
+            }
+        }
+    }
+
+    return Array.from(allies.values()).sort((left, right) =>
+        left.name.localeCompare(right.name, game.i18n.lang)
+    );
+}
+
+function isSharedStratagemPartyAlly(sourceActor, selectedActor) {
+    if (
+        !sourceActor ||
+        !selectedActor?.isOfType?.("character") ||
+        sourceActor.uuid === selectedActor.uuid
+    ) {
+        return false;
+    }
+
+    return Array.from(sourceActor.parties ?? []).some(
+        (party) =>
+            party?.isOfType?.("party") &&
+            Array.from(party.members ?? []).some(
+                (member) => member.uuid === selectedActor.uuid
+            )
+    );
+}
+
+function chooseSharedStratagemAlly(allies, language) {
+    const DialogClass =
+        foundry.appv1?.api?.Dialog ?? globalThis.Dialog;
+    if (!DialogClass) {
+        throw new Error(
+            localizeModule("common.dialogUnavailable", {}, language)
+        );
+    }
+
+    const options = allies
+        .map(
+            (actor, index) =>
+                `<option value="${escapeHtml(actor.uuid)}"${
+                    index === 0 ? " selected" : ""
+                }>${escapeHtml(actor.name)}</option>`
+        )
+        .join("");
+    const content =
+        `<div class="olegs-qol shared-stratagem-dialog">` +
+        `<div class="form-group shared-stratagem-ally-row"><label>${
+            escapeHtml(
+                localizeModule(
+                    "sharedStratagem.dialog.ally",
+                    {},
+                    language
+                )
+            )
+        }</label><select name="shared-stratagem-ally">${options}</select>` +
+        `</div></div>`;
+
+    return new Promise((resolve) => {
+        let settled = false;
+        const finish = (value) => {
+            if (settled) return;
+            settled = true;
+            resolve(value);
+        };
+
+        new DialogClass({
+            title: localizeModule(
+                "sharedStratagem.dialog.title",
+                {},
+                language
+            ),
+            content,
+            buttons: {
+                confirm: {
+                    icon: '<i class="fa-solid fa-check"></i>',
+                    label: localizeModule(
+                        "sharedStratagem.dialog.confirm",
+                        {},
+                        language
+                    ),
+                    callback: (html) => {
+                        const root = html?.[0] ?? html;
+                        const value = root
+                            ?.querySelector?.(
+                                '[name="shared-stratagem-ally"]'
+                            )
+                            ?.value;
+                        finish(
+                            allies.some(
+                                (actor) => actor.uuid === value
+                            )
+                                ? value
+                                : null
+                        );
+                    },
+                },
+                cancel: {
+                    icon: '<i class="fa-solid fa-xmark"></i>',
+                    label: localizeModule(
+                        "common.cancel",
+                        {},
+                        language
+                    ),
+                    callback: () => finish(null),
+                },
+            },
+            default: "confirm",
+            close: () => finish(null),
+        }).render(true);
+    });
+}
+
+async function requestSharedStratagemApplication(payload) {
+    const targetActor = await fromUuid(payload.targetActorUuid);
+    if (targetActor?.documentName !== "Actor") {
+        throw new Error(
+            localizeModule(
+                "sharedStratagem.error.documentsMissing",
+                {},
+                payload.language
+            )
+        );
+    }
+    if (!game.users.activeGM) {
+        throw new Error(
+            localizeModule(
+                "sharedStratagem.error.gmRequired",
+                {},
+                payload.language
+            )
+        );
+    }
+
+    const requestPayload = {
+        ...payload,
+        language: normalizeModuleLanguage(payload.language),
+    };
+    const result = targetActor.isOwner
+        ? await applySharedStratagemEffect({
+              ...requestPayload,
+              requestingUserId: game.user.id,
+          })
+        : await sendOlegsQolSocketRequest(
+              "applySharedStratagem",
+              requestPayload
+          );
+    if (!result?.ok) {
+        throw new Error(
+            result?.message ??
+            localizeModule(
+                "sharedStratagem.error.failed",
+                {},
+                payload.language
+            )
+        );
+    }
+}
+
+async function applySharedStratagemEffect({
+    requestingUserId,
+    requestId,
+    requestedAt,
+    activationId,
+    messageId,
+    language,
+    sourceActorUuid,
+    sourceTokenUuid,
+    sourceCombatantId,
+    selectedAllyActorUuid,
+    targetActorUuid,
+    targetTokenUuid,
+    combatId,
+    round,
+    turn,
+}) {
+    language = normalizeModuleLanguage(language);
+    if (
+        !activationId ||
+        !messageId ||
+        !sourceActorUuid ||
+        !sourceTokenUuid ||
+        !sourceCombatantId ||
+        !selectedAllyActorUuid ||
+        !targetActorUuid ||
+        !targetTokenUuid ||
+        !combatId
+    ) {
+        return sharedStratagemFailure(
+            "documentsMissing",
+            language
+        );
+    }
+    if (
+        processedSharedStratagemApplications.has(activationId)
+    ) {
+        return processedSharedStratagemApplications.get(activationId);
+    }
+    if (
+        requestId &&
+        processedSharedStratagemSocketRequests.has(requestId)
+    ) {
+        return processedSharedStratagemSocketRequests.get(requestId);
+    }
+    if (
+        !requestedAt ||
+        Date.now() - Number(requestedAt) >
+            SHARED_STRATAGEM_SOCKET_TTL_MS
+    ) {
+        return sharedStratagemFailure("stale", language);
+    }
+
+    const applicationKey = `${targetActorUuid}:${sourceActorUuid}`;
+    if (processingSharedStratagemApplications.has(applicationKey)) {
+        return sharedStratagemFailure("busy", language);
+    }
+    processingSharedStratagemApplications.add(applicationKey);
+
+    try {
+        const requestingUser = game.users.get(requestingUserId);
+        const sourceToken = await resolveTokenUuid(sourceTokenUuid);
+        const targetToken = await resolveTokenUuid(targetTokenUuid);
+        const sourceActor = sourceToken?.actor ?? null;
+        const targetActor = targetToken?.actor ?? null;
+        const selectedAlly = await fromUuid(selectedAllyActorUuid);
+        const combat = game.combats.get(combatId);
+        const sourceCombatant =
+            combat?.combatants.get(sourceCombatantId);
+        const rollMessage = game.messages.get(messageId);
+        const context = rollMessage?.flags?.pf2e?.context;
+        const outcome = normalizeDegreeOfSuccess(context?.outcome);
+
+        if (
+            !requestingUser ||
+            !sourceActor ||
+            !targetActor ||
+            selectedAlly?.documentName !== "Actor" ||
+            sourceActor.uuid !== sourceActorUuid ||
+            targetActor.uuid !== targetActorUuid
+        ) {
+            return sharedStratagemFailure(
+                "documentsMissing",
+                language
+            );
+        }
+        if (
+            !sourceActor.testUserPermission(
+                requestingUser,
+                CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER
+            )
+        ) {
+            return sharedStratagemFailure(
+                "noPermission",
+                language
+            );
+        }
+        if (
+            !findActorItemBySlug(
+                sourceActor,
+                SHARED_STRATAGEM_FEAT_SLUG,
+                ["feat"]
+            )
+        ) {
+            return sharedStratagemFailure("featMissing", language);
+        }
+        if (
+            !rollMessage?.isRoll ||
+            rollMessage.author?.id !== requestingUserId ||
+            context?.type !== "attack-roll" ||
+            context.origin?.actor !== sourceActorUuid ||
+            context.origin?.token !== sourceTokenUuid ||
+            context.target?.actor !== targetActorUuid ||
+            context.target?.token !== targetTokenUuid ||
+            !didUseDeviseAStratagem(context) ||
+            !["success", "criticalSuccess"].includes(outcome)
+        ) {
+            return sharedStratagemFailure("invalidRoll", language);
+        }
+        if (
+            !combat ||
+            !(combat.started ?? Number(combat.round) > 0) ||
+            !sourceCombatant ||
+            sourceCombatant.actor?.uuid !== sourceActor.uuid ||
+            sourceCombatant.tokenId !== sourceToken.id ||
+            sourceCombatant.sceneId !== sourceToken.parent?.id ||
+            combat.combatant?.id !== sourceCombatant.id ||
+            Number(combat.round) !== Number(round) ||
+            Number(combat.turn) !== Number(turn)
+        ) {
+            return sharedStratagemFailure("notTurn", language);
+        }
+        if (
+            !isSharedStratagemPartyAlly(
+                sourceActor,
+                selectedAlly
+            )
+        ) {
+            return sharedStratagemFailure(
+                "partyMismatch",
+                language
+            );
+        }
+        if (!targetActor.isOwner) {
+            return sharedStratagemFailure(
+                "noTargetPermission",
+                language
+            );
+        }
+
+        const allySignature = String(
+            selectedAlly.signature ?? ""
+        ).trim();
+        if (!allySignature) {
+            return sharedStratagemFailure(
+                "signatureMissing",
+                language
+            );
+        }
+
+        const pack = game.packs.get(EFFECT_PACK_ID);
+        const template = await pack?.getDocument(
+            SHARED_STRATAGEM_EFFECT_ID
+        );
+        if (!template) {
+            return sharedStratagemFailure(
+                "effectMissing",
+                language
+            );
+        }
+
+        const existingIds = getSharedStratagemEffects(targetActor)
+            .filter(
+                (effect) =>
+                    getSharedStratagemData(effect)?.sourceActorUuid ===
+                    sourceActorUuid
+            )
+            .map((effect) => effect.id);
+        if (existingIds.length > 0) {
+            await targetActor.deleteEmbeddedDocuments(
+                "Item",
+                existingIds
+            );
+        }
+
+        const effectSource = template.toObject();
+        delete effectSource._id;
+        effectSource.name = localizeModule(
+            "sharedStratagem.effect.name",
+            {},
+            language
+        );
+        effectSource.system.description.value = localizeModule(
+            "sharedStratagem.effect.description",
+            {},
+            language
+        );
+        effectSource.system.duration = {
+            value: -1,
+            unit: "unlimited",
+            expiry: null,
+            sustained: false,
+        };
+        effectSource.system.rules = effectSource.system.rules.map(
+            (rule) =>
+                ["FlatModifier", "RollOption"].includes(rule.key)
+                    ? {
+                          ...rule,
+                          predicate: [
+                              `origin:signature:${allySignature}`,
+                          ],
+                      }
+                    : rule
+        );
+        effectSource.flags ??= {};
+        effectSource.flags[MODULE_ID] = {
+            sharedStratagem: {
+                feature: SHARED_STRATAGEM_FEATURE_ID,
+                sourceActorUuid,
+                sourceTokenUuid,
+                sourceCombatantId,
+                selectedAllyActorUuid,
+                targetActorUuid,
+                targetTokenUuid,
+                combatId,
+                createdRound: Number(round),
+                createdTurn: Number(turn),
+                activationId,
+                language,
+                consumed: false,
+                rollMessageId: messageId,
+            },
+        };
+        effectSource._stats = {
+            ...effectSource._stats,
+            compendiumSource: SHARED_STRATAGEM_EFFECT_UUID,
+        };
+
+        const [created] = await targetActor.createEmbeddedDocuments(
+            "Item",
+            [effectSource]
+        );
+        if (!created) {
+            return sharedStratagemFailure("failed", language);
+        }
+
+        registerSharedStratagemActivation(created);
+        const result = {
+            ok: true,
+            activationId,
+            effectUuid: created.uuid,
+            processedAt: Date.now(),
+        };
+        if (requestId) {
+            processedSharedStratagemSocketRequests.set(
+                requestId,
+                result
+            );
+        }
+        processedSharedStratagemApplications.set(
+            activationId,
+            result
+        );
+        cleanupSharedStratagemCaches();
+        log("Shared Stratagem effect applied.", {
+            activationId,
+            sourceActorUuid,
+            selectedAllyActorUuid,
+            targetActorUuid,
+        });
+        return result;
+    } finally {
+        processingSharedStratagemApplications.delete(applicationKey);
+    }
+}
+
+function sharedStratagemFailure(key, language) {
+    return {
+        ok: false,
+        message: localizeModule(
+            `sharedStratagem.error.${key}`,
+            {},
+            language
+        ),
+    };
+}
+
+async function processSharedStratagemConsumption(message) {
+    const context = message?.flags?.pf2e?.context;
+    const attackerActorUuid = context?.origin?.actor ?? null;
+    const targetActorUuid = context?.target?.actor ?? null;
+    const targetTokenUuid = context?.target?.token ?? null;
+    if (
+        !message.isRoll ||
+        !attackerActorUuid ||
+        !targetActorUuid ||
+        !targetTokenUuid
+    ) {
+        return;
+    }
+
+    const targetActor = await fromUuid(targetActorUuid);
+    if (targetActor?.documentName !== "Actor") return;
+
+    const activationIds = getSharedStratagemEffects(targetActor)
+        .filter((effect) => {
+            const data = getSharedStratagemData(effect);
+            return (
+                !data.consumed &&
+                data.selectedAllyActorUuid === attackerActorUuid &&
+                data.sourceActorUuid !== attackerActorUuid &&
+                data.targetActorUuid === targetActorUuid &&
+                data.targetTokenUuid === targetTokenUuid
+            );
+        })
+        .map(
+            (effect) =>
+                getSharedStratagemData(effect)?.activationId
+        )
+        .filter(Boolean);
+    if (activationIds.length === 0) return;
+
+    const language = getMessageModuleLanguage(message);
+    if (!targetActor.isOwner && !game.users.activeGM) {
+        throw new Error(
+            localizeModule(
+                "sharedStratagem.error.gmRequired",
+                {},
+                language
+            )
+        );
+    }
+
+    const payload = {
+        requestId: foundry.utils.randomID(),
+        requestedAt: Date.now(),
+        messageId: message.id,
+        attackerActorUuid,
+        targetActorUuid,
+        targetTokenUuid,
+        activationIds,
+        language,
+    };
+    const result = targetActor.isOwner
+        ? await consumeSharedStratagemEffects({
+              ...payload,
+              requestingUserId: game.user.id,
+          })
+        : await sendOlegsQolSocketRequest(
+              "consumeSharedStratagem",
+              payload
+          );
+    if (!result?.ok) {
+        throw new Error(
+            result?.message ??
+            localizeModule(
+                "sharedStratagem.error.consumptionFailed",
+                {},
+                language
+            )
+        );
+    }
+}
+
+async function consumeSharedStratagemEffects({
+    requestingUserId,
+    requestId,
+    requestedAt,
+    messageId,
+    attackerActorUuid,
+    targetActorUuid,
+    targetTokenUuid,
+    activationIds,
+    language,
+}) {
+    language = normalizeModuleLanguage(language);
+    if (
+        !messageId ||
+        !attackerActorUuid ||
+        !targetActorUuid ||
+        !targetTokenUuid
+    ) {
+        return sharedStratagemFailure(
+            "documentsMissing",
+            language
+        );
+    }
+    if (
+        requestId &&
+        processedSharedStratagemSocketRequests.has(requestId)
+    ) {
+        return processedSharedStratagemSocketRequests.get(requestId);
+    }
+    if (
+        !requestedAt ||
+        Date.now() - Number(requestedAt) >
+            SHARED_STRATAGEM_SOCKET_TTL_MS
+    ) {
+        return sharedStratagemFailure("stale", language);
+    }
+
+    const message = game.messages.get(messageId);
+    const context = message?.flags?.pf2e?.context;
+    const requestingUser = game.users.get(requestingUserId);
+    const attackerActor = await fromUuid(attackerActorUuid);
+    if (
+        !message?.isRoll ||
+        !requestingUser ||
+        attackerActor?.documentName !== "Actor" ||
+        !attackerActor.testUserPermission(
+            requestingUser,
+            CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER
+        ) ||
+        message.author?.id !== requestingUserId ||
+        context?.type !== "attack-roll" ||
+        context.origin?.actor !== attackerActorUuid ||
+        context.target?.actor !== targetActorUuid ||
+        context.target?.token !== targetTokenUuid
+    ) {
+        return sharedStratagemFailure("invalidRoll", language);
+    }
+
+    const targetActor = await fromUuid(targetActorUuid);
+    if (targetActor?.documentName !== "Actor" || !targetActor.isOwner) {
+        return sharedStratagemFailure(
+            "noTargetPermission",
+            language
+        );
+    }
+
+    const requestedIds = new Set(activationIds ?? []);
+    const effects = getSharedStratagemEffects(targetActor).filter(
+        (effect) => {
+            const data = getSharedStratagemData(effect);
+            return (
+                requestedIds.has(data.activationId) &&
+                data.selectedAllyActorUuid === attackerActorUuid &&
+                data.sourceActorUuid !== attackerActorUuid &&
+                data.targetActorUuid === targetActorUuid &&
+                data.targetTokenUuid === targetTokenUuid &&
+                !data.consumed
+            );
+        }
+    );
+    const consumed = [];
+
+    for (const effect of effects) {
+        const data = getSharedStratagemData(effect);
+        if (
+            processingSharedStratagemActivations.has(
+                data.activationId
+            )
+        ) {
+            continue;
+        }
+        processingSharedStratagemActivations.add(data.activationId);
+        try {
+            await effect.update({
+                [`flags.${MODULE_ID}.sharedStratagem.consumed`]: true,
+                "system.rules": [],
+            });
+            await effect.delete();
+            consumed.push(data.activationId);
+        } finally {
+            processingSharedStratagemActivations.delete(
+                data.activationId
+            );
+        }
+    }
+
+    const result = {
+        ok: true,
+        consumed,
+        processedAt: Date.now(),
+    };
+    if (requestId) {
+        processedSharedStratagemSocketRequests.set(
+            requestId,
+            result
+        );
+    }
+    cleanupSharedStratagemCaches();
+    log("Shared Stratagem effects consumed.", {
+        messageId,
+        consumed,
+    });
+    return result;
+}
+
+function getSharedStratagemEffects(actor) {
+    return Array.from(actor?.items ?? []).filter(
+        (item) =>
+            item.type === "effect" &&
+            getSharedStratagemData(item)?.feature ===
+                SHARED_STRATAGEM_FEATURE_ID
+    );
+}
+
+function getSharedStratagemData(effect) {
+    return (
+        effect?.getFlag?.(MODULE_ID, "sharedStratagem") ??
+        effect?.flags?.[MODULE_ID]?.sharedStratagem ??
+        null
+    );
+}
+
+function registerSharedStratagemActivation(effect) {
+    if (!game.user.isGM || game.users.activeGM !== game.user) return;
+    const data = getSharedStratagemData(effect);
+    if (!data?.activationId || !effect.parent?.uuid) return;
+
+    sharedStratagemActivations.set(data.activationId, {
+        activationId: data.activationId,
+        effectId: effect.id,
+        targetActorUuid: effect.parent.uuid,
+        sourceActorUuid: data.sourceActorUuid,
+        sourceCombatantId: data.sourceCombatantId,
+        combatId: data.combatId,
+        createdRound: Number(data.createdRound),
+        createdTurn: Number(data.createdTurn),
+    });
+}
+
+function unregisterSharedStratagemActivation(effect) {
+    const activationId =
+        getSharedStratagemData(effect)?.activationId;
+    if (activationId) {
+        sharedStratagemActivations.delete(activationId);
+    }
+}
+
+function handleSharedStratagemItemCreated(item) {
+    if (!item?.isEmbedded || item.parent?.documentName !== "Actor") {
+        return;
+    }
+    registerSharedStratagemActivation(item);
+}
+
+function handleSharedStratagemItemDeleted(item) {
+    unregisterSharedStratagemActivation(item);
+}
+
+async function rebuildSharedStratagemActivationRegistry() {
+    if (!game.user?.isGM || game.users.activeGM !== game.user) return;
+
+    sharedStratagemActivations.clear();
+    const actors = new Map();
+    for (const actor of game.actors ?? []) {
+        actors.set(actor.uuid, actor);
+    }
+    for (const scene of game.scenes ?? []) {
+        for (const token of scene.tokens ?? []) {
+            if (token.actor) actors.set(token.actor.uuid, token.actor);
+        }
+    }
+    for (const combat of game.combats ?? []) {
+        for (const combatant of combat.combatants ?? []) {
+            if (combatant.actor) {
+                actors.set(combatant.actor.uuid, combatant.actor);
+            }
+        }
+    }
+
+    for (const actor of actors.values()) {
+        for (const effect of getSharedStratagemEffects(actor)) {
+            const data = getSharedStratagemData(effect);
+            const combat = game.combats.get(data.combatId);
+            const sourceCombatant = combat?.combatants.get(
+                data.sourceCombatantId
+            );
+            const sourceTurnRestarted =
+                combat?.combatant?.id ===
+                    data.sourceCombatantId &&
+                (
+                    Number(combat.round) !==
+                        Number(data.createdRound) ||
+                    Number(combat.turn) !==
+                        Number(data.createdTurn)
+                );
+            if (
+                !combat ||
+                combat.active === false ||
+                !(combat.started ?? Number(combat.round) > 0) ||
+                !sourceCombatant ||
+                sourceTurnRestarted
+            ) {
+                await effect.delete();
+                continue;
+            }
+            registerSharedStratagemActivation(effect);
+        }
+    }
+}
+
+async function handleSharedStratagemCombatUpdate(combat, changed) {
+    if (!game.user.isGM || game.users.activeGM !== game.user) return;
+    if (sharedStratagemActivations.size === 0) {
+        await rebuildSharedStratagemActivationRegistry();
+    }
+
+    if (
+        changed.active === false ||
+        (
+            ("round" in changed || "turn" in changed) &&
+            !(combat.started ?? Number(combat.round) > 0)
+        )
+    ) {
+        await removeRegisteredSharedStratagemEffects(
+            (entry) => entry.combatId === combat.id
+        );
+        return;
+    }
+    if (!("round" in changed || "turn" in changed)) return;
+
+    const current = combat.combatant;
+    if (!current) return;
+    await removeRegisteredSharedStratagemEffects((entry) => {
+        if (
+            entry.combatId !== combat.id ||
+            entry.sourceCombatantId !== current.id
+        ) {
+            return false;
+        }
+        return !(
+            entry.createdRound === Number(combat.round) &&
+            entry.createdTurn === Number(combat.turn)
+        );
+    });
+}
+
+async function handleSharedStratagemCombatantDeleted(combatant) {
+    if (!game.user.isGM || game.users.activeGM !== game.user) return;
+    if (sharedStratagemActivations.size === 0) {
+        await rebuildSharedStratagemActivationRegistry();
+    }
+    await removeRegisteredSharedStratagemEffects(
+        (entry) =>
+            entry.combatId === combatant.parent?.id &&
+            entry.sourceCombatantId === combatant.id
+    );
+}
+
+async function handleSharedStratagemCombatDeleted(combat) {
+    if (!game.user.isGM || game.users.activeGM !== game.user) return;
+    if (sharedStratagemActivations.size === 0) {
+        await rebuildSharedStratagemActivationRegistry();
+    }
+    await removeRegisteredSharedStratagemEffects(
+        (entry) => entry.combatId === combat.id
+    );
+}
+
+async function removeRegisteredSharedStratagemEffects(predicate) {
+    const entries = Array.from(
+        sharedStratagemActivations.values()
+    ).filter(predicate);
+    for (const entry of entries) {
+        if (
+            processingSharedStratagemActivations.has(
+                entry.activationId
+            )
+        ) {
+            continue;
+        }
+        processingSharedStratagemActivations.add(entry.activationId);
+        try {
+            const actor = await fromUuid(entry.targetActorUuid);
+            const effect =
+                actor?.items?.get(entry.effectId) ?? null;
+            if (
+                effect &&
+                getSharedStratagemData(effect)?.activationId ===
+                    entry.activationId
+            ) {
+                await effect.delete();
+            }
+            sharedStratagemActivations.delete(entry.activationId);
+        } finally {
+            processingSharedStratagemActivations.delete(
+                entry.activationId
+            );
+        }
+    }
+}
+
+function cleanupSharedStratagemCaches(now = Date.now()) {
+    for (
+        const [messageId, timestamp]
+        of processedSharedStratagemAttackMessages
+    ) {
+        if (now - timestamp > SHARED_STRATAGEM_MESSAGE_TTL_MS) {
+            processedSharedStratagemAttackMessages.delete(messageId);
+        }
+    }
+    for (
+        const [activationId, result]
+        of processedSharedStratagemApplications
+    ) {
+        const timestamp = Number(result?.processedAt ?? 0);
+        if (
+            timestamp &&
+            now - timestamp > SHARED_STRATAGEM_MESSAGE_TTL_MS
+        ) {
+            processedSharedStratagemApplications.delete(
+                activationId
+            );
+        }
+    }
+    for (
+        const [requestId, result]
+        of processedSharedStratagemSocketRequests
+    ) {
+        const timestamp = Number(result?.processedAt ?? 0);
+        if (
+            timestamp &&
+            now - timestamp > SHARED_STRATAGEM_MESSAGE_TTL_MS
+        ) {
+            processedSharedStratagemSocketRequests.delete(requestId);
         }
     }
 }
@@ -4458,6 +5631,16 @@ async function handleOlegsQolSocketMessage(message) {
                 ...message.payload,
                 requestingUserId: message.senderId,
             });
+        } else if (message.action === "applySharedStratagem") {
+            result = await applySharedStratagemEffect({
+                ...message.payload,
+                requestingUserId: message.senderId,
+            });
+        } else if (message.action === "consumeSharedStratagem") {
+            result = await consumeSharedStratagemEffects({
+                ...message.payload,
+                requestingUserId: message.senderId,
+            });
         } else {
             throw new Error(`Неизвестное действие сокета: ${message.action}`);
         }
@@ -5874,6 +7057,7 @@ async function ensureEffectCompendium() {
         getBloodsprayTemplateSource(),
         getGuidingShotEffectSource(),
         getGuidingShotBonusEffectSource(),
+        getSharedStratagemEffectSource(),
     ];
     const index = await pack.getIndex();
     const missingSources = sources.filter(
@@ -6100,6 +7284,62 @@ function getGuidingShotBonusEffectSource() {
             [MODULE_ID]: {
                 guidingShotBonusTemplate: {
                     feature: GUIDING_SHOT_FEATURE_ID,
+                },
+            },
+        },
+    };
+}
+
+function getSharedStratagemEffectSource() {
+    return {
+        _id: SHARED_STRATAGEM_EFFECT_ID,
+        name: "Effect: Shared Stratagem",
+        type: "effect",
+        img: SHARED_STRATAGEM_ICON,
+        system: {
+            description: { value: "", gm: "" },
+            rules: [
+                {
+                    key: "FlatModifier",
+                    selector: ["ac"],
+                    slug: "off-guard",
+                    type: "circumstance",
+                    value: -2,
+                    predicate: [
+                        `${MODULE_ID}:shared-stratagem:configured`,
+                    ],
+                },
+                {
+                    key: "RollOption",
+                    domain: "all",
+                    option: "self:condition:off-guard",
+                    predicate: [
+                        `${MODULE_ID}:shared-stratagem:configured`,
+                    ],
+                },
+            ],
+            slug: "effect-shared-stratagem",
+            level: { value: 1 },
+            traits: {
+                value: [],
+                otherTags: [],
+            },
+            duration: {
+                value: -1,
+                unit: "unlimited",
+                expiry: null,
+                sustained: false,
+            },
+            tokenIcon: { show: true },
+            unidentified: false,
+            fromSpell: false,
+            badge: null,
+            context: null,
+        },
+        flags: {
+            [MODULE_ID]: {
+                sharedStratagemTemplate: {
+                    feature: SHARED_STRATAGEM_FEATURE_ID,
                 },
             },
         },

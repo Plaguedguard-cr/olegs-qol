@@ -9,6 +9,10 @@
         "en": "English"
       }
     },
+    "automaticSharedStratagem": {
+      "name": "Автоматический Shared Stratagem",
+      "hint": "Автоматически предлагает выбрать союзника после попадания атакой с использованием Devise a Stratagem."
+    },
     "devMode": {
       "menuLabel": "Dev mode настройки",
       "menuHint": "Настройки автоматизаций и режимов тестирования.",
@@ -217,6 +221,34 @@
     },
     "chat": {
       "applied": "<div class=\"olegs-qol guiding-shot-chat\"><h3>Guiding Shot</h3><p>Strike успешен. Цель отмечена и даёт обстоятельственный бонус +{bonus} до начала следующего хода источника.</p></div>"
+    }
+  },
+  "sharedStratagem": {
+    "dialog": {
+      "title": "Shared Stratagem",
+      "ally": "Союзник",
+      "confirm": "Принять"
+    },
+    "effect": {
+      "name": "Effect: Shared Stratagem",
+      "description": "<p>Цель считается застигнутой врасплох для следующего attack roll выбранного союзника против неё. После этого эффект заканчивается независимо от результата либо в начале следующего хода автора Shared Stratagem.</p>"
+    },
+    "error": {
+      "documentsMissing": "Не удалось определить источник, союзника или цель Shared Stratagem.",
+      "noPermission": "У вас нет прав на актёра — источник Shared Stratagem.",
+      "featMissing": "У атакующего персонажа нет фиты Shared Stratagem.",
+      "notTurn": "Shared Stratagem можно автоматизировать только в ход атакующего в активном бою.",
+      "gmRequired": "Для управления эффектом Shared Stratagem нужен активный ведущий.",
+      "noAlly": "Для Shared Stratagem нет другого доступного персонажа в той же PF2e Party.",
+      "invalidRoll": "Не удалось подтвердить подходящий attack roll с использованием Devise a Stratagem.",
+      "partyMismatch": "Выбранный персонаж не является другим членом PF2e Party атакующего.",
+      "noTargetPermission": "Не удалось изменить эффект Shared Stratagem на цели.",
+      "signatureMissing": "PF2e не предоставила сигнатуру актёра выбранного союзника.",
+      "effectMissing": "В Oleg's QoL Effects отсутствует шаблон эффекта Shared Stratagem.",
+      "stale": "Запрос Shared Stratagem истёк до завершения обработки.",
+      "busy": "Другое применение Shared Stratagem от этого источника к этой цели ещё обрабатывается.",
+      "failed": "Не удалось завершить Shared Stratagem.",
+      "consumptionFailed": "Не удалось удалить эффект Shared Stratagem после attack roll."
     }
   },
   "socket": {
