@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <radialGradient id="bg" cx="46%" cy="40%" r="74%">
+      <stop offset="0" stop-color="#3e6175"/>
+      <stop offset=".58" stop-color="#23384d"/>
+      <stop offset="1" stop-color="#111827"/>
+    </radialGradient>
+    <radialGradient id="glass" cx="38%" cy="32%" r="72%">
+      <stop offset="0" stop-color="#47788d"/>
+      <stop offset=".5" stop-color="#24465c"/>
+      <stop offset="1" stop-color="#152638"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="52" y1="51" x2="163" y2="163" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#e9ffff"/>
+      <stop offset=".55" stop-color="#9cebf0"/>
+      <stop offset="1" stop-color="#67c9d3"/>
+    </linearGradient>
+    <linearGradient id="ban" x1="42" y1="214" x2="214" y2="42" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#7f0d23"/>
+      <stop offset=".52" stop-color="#b3122d"/>
+      <stop offset="1" stop-color="#ff6b6b"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="34" fill="url(#bg)"/>
+  <circle cx="103" cy="102" r="65" fill="#101a28" opacity=".72"/>
+  <circle cx="103" cy="102" r="57" fill="url(#glass)" stroke="url(#rim)" stroke-width="12"/>
+  <path d="M143 143 207 207" fill="none" stroke="#101827" stroke-linecap="round" stroke-width="34"/>
+  <path d="M143 143 207 207" fill="none" stroke="#67c9d3" stroke-linecap="round" stroke-width="20"/>
+  <path d="M143 143 207 207" fill="none" stroke="#d8f7f5" stroke-linecap="round" stroke-width="7" opacity=".72"/>
+  <path d="M72 78c12-17 34-24 53-15" fill="none" stroke="#d8f7f5" stroke-linecap="round" stroke-width="9" opacity=".78"/>
+  <path d="M70 111h22l10-24 15 42 10-18h13" fill="none" stroke="#82d6ce" stroke-linecap="round" stroke-linejoin="round" stroke-width="8"/>
+  <circle cx="70" cy="111" r="5" fill="#fff1ad"/>
+  <circle cx="140" cy="111" r="5" fill="#fff1ad"/>
+  <path d="M43 213 213 43" fill="none" stroke="#10131d" stroke-linecap="round" stroke-width="28"/>
+  <path d="M43 213 213 43" fill="none" stroke="url(#ban)" stroke-linecap="round" stroke-width="17"/>
+  <path d="M50 206 206 50" fill="none" stroke="#ffb2bb" stroke-linecap="round" stroke-width="5" opacity=".72"/>
+</svg>

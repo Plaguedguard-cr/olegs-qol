@@ -40,10 +40,50 @@
   "common": {
     "dialogUnavailable": "The Foundry dialog class could not be found.",
     "cancel": "Cancel",
+    "ok": "OK",
     "yes": "Yes",
     "no": "No",
     "packMissing": "The {pack} compendium could not be found. Reinstall the module.",
     "packRestoreFailed": "The {pack} compendium is incomplete and could not be restored automatically."
+  },
+  "skillNotebook": {
+    "title": "Skill Notebook",
+    "windowTitle": "Skill Notebook — {actor}",
+    "skill": "Skill",
+    "cellLabel": "{skill}, level {level}",
+    "addLore": "+ Add Lore",
+    "loreName": "Lore name",
+    "deleteLore": "Delete Lore",
+    "deleteLoreTitle": "Delete Lore",
+    "deleteLoreConfirm": "Delete this filled Lore row?",
+    "notes": "Notes",
+    "controlOne": "Control exactly one token.",
+    "characterOnly": "Skill Notebook is available only for a character actor.",
+    "noPermission": "You do not have permission to modify this character.",
+    "saveFailed": "Skill Notebook could not be saved to the character."
+  },
+  "skillNotebookAutomated": {
+    "title": "Skill Notebook Automated",
+    "windowTitle": "Skill Notebook Automated — {actor}",
+    "confirm": "Confirm",
+    "inherit": "Inherit: {rank}",
+    "resetSkills": "Reset Skills",
+    "resetTitle": "Reset Skill Notebook Automated",
+    "resetText": "All manually assigned standard skill and Lore ranks will be reset, and their progression history will be cleared. Ranks automatically granted by a class, feats, or other PF2e rules will be preserved. Lore names and notes will also be preserved. Continue?",
+    "resetConfirm": "Reset",
+    "resetFailed": "Skill Notebook Automated could not be reset.",
+    "initializeTitle": "Initialize Skill Notebook Automated",
+    "initializeText": "All of the character's skills and Lore skills will be set to Untrained. This change will also be applied to the character sheet. Continue?",
+    "deleteLoreTitle": "Delete Lore",
+    "deleteLoreText": "Delete this Lore from the notebook and the character sheet?",
+    "saveFailed": "Skill Notebook Automated could not be saved to the character.",
+    "backupFailed": "The rank backup could not be saved before initialization.",
+    "actorUpdateFailed": "The character's skill rank could not be changed.",
+    "loreCreateFailed": "The Lore skill could not be created on the character sheet.",
+    "loreRenameFailed": "The Lore skill could not be renamed on the character sheet.",
+    "loreUpdateFailed": "The Lore rank could not be changed on the character sheet.",
+    "loreDeleteFailed": "The Lore skill could not be deleted from the character sheet.",
+    "unsupportedStructure": "The supported PF2e 8.3.0 skill data structure could not be determined."
   },
   "degree": {
     "success": "Success",
@@ -249,6 +289,44 @@
       "busy": "Another Shared Stratagem application from this source to this target is still being processed.",
       "failed": "Shared Stratagem could not be completed.",
       "consumptionFailed": "The Shared Stratagem effect could not be removed after the attack roll."
+    }
+  },
+  "strategicAssessment": {
+    "dialog": {
+      "title": "Strategic Assessment — {target}",
+      "random": "Random",
+      "manual": "Choose Manually",
+      "cancel": "Cancel"
+    },
+    "category": {
+      "highestWeakness": "Highest Weakness",
+      "highestResistance": "Highest Resistance",
+      "lowestSavingThrow": "Lowest Saving Throw",
+      "oneImmunity": "One Immunity"
+    },
+    "save": {
+      "fortitude": "Fortitude",
+      "reflex": "Reflex",
+      "will": "Will"
+    },
+    "noApplicableData": "No applicable data",
+    "effect": {
+      "name": "Effect: Strategic Assessment Immunity"
+    },
+    "chat": "<div class=\"olegs-qol strategic-assessment-chat\"><h3>Strategic Assessment</h3><p><strong>{category}:</strong> {result}</p></div>",
+    "error": {
+      "gmRequired": "An active GM is required to process Strategic Assessment.",
+      "targetMissing": "The specific target token for Strategic Assessment could not be determined.",
+      "noPermission": "The requesting user does not own the attacking character.",
+      "featMissing": "The attacking character does not have the Strategic Assessment feat.",
+      "invalidRoll": "The qualifying Devise a Stratagem Strike could not be verified.",
+      "encounterRequired": "Strategic Assessment can be used only during an active encounter.",
+      "targetPermission": "The active GM cannot modify the Strategic Assessment target.",
+      "stale": "The Strategic Assessment request expired before the active GM processed it.",
+      "dialogFailed": "The Strategic Assessment GM window could not be shown.",
+      "immunityCreateFailed": "The Strategic Assessment immunity effect could not be created.",
+      "chatCreateFailed": "The Strategic Assessment chat result could not be created.",
+      "failed": "Strategic Assessment could not be completed."
     }
   },
   "socket": {

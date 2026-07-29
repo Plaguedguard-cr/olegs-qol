@@ -133,3 +133,390 @@
     flex: 1 1 auto;
     min-width: 0;
 }
+
+.olegs-qol.skill-notebook-window .window-content {
+    padding: 0.75rem;
+}
+
+.olegs-qol-skill-notebook {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    height: 100%;
+    min-height: 0;
+}
+
+.olegs-qol-skill-notebook .skill-notebook-scroll {
+    flex: 1 1 auto;
+    min-height: 260px;
+    overflow: auto;
+    border: 1px solid var(--color-border-light-2);
+    border-radius: 5px;
+    background: var(--color-bg, rgba(0, 0, 0, 0.04));
+}
+
+.olegs-qol-skill-notebook table {
+    width: max-content;
+    min-width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    margin: 0;
+}
+
+.olegs-qol-skill-notebook th,
+.olegs-qol-skill-notebook td {
+    height: 38px;
+    padding: 4px;
+    border-right: 1px solid var(--color-border-light-2);
+    border-bottom: 1px solid var(--color-border-light-2);
+    background: var(--color-bg-option, var(--color-bg));
+    text-align: center;
+}
+
+.olegs-qol-skill-notebook thead th {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    min-width: 94px;
+    background: var(--color-bg-header, var(--color-cool-4, #444));
+    color: var(--color-text-light-highlight, #fff);
+}
+
+.olegs-qol-skill-notebook .skill-notebook-name {
+    position: sticky;
+    left: 0;
+    z-index: 2;
+    width: 210px;
+    min-width: 210px;
+    max-width: 210px;
+    padding-inline: 8px;
+    background: var(--color-bg-option, var(--color-bg));
+    text-align: left;
+}
+
+.olegs-qol-skill-notebook thead .skill-notebook-name {
+    z-index: 4;
+    background: var(--color-bg-header, var(--color-cool-4, #444));
+}
+
+.olegs-qol-skill-notebook select {
+    box-sizing: border-box;
+    width: 86px;
+    min-width: 86px;
+    height: 28px;
+    border: 1px solid #aeb8c2;
+    background-color: #e6eaee;
+    color: #171a1f;
+    font-weight: 600;
+    text-shadow: none;
+    box-shadow: 0 0 0 1px rgba(20, 24, 29, 0.8);
+}
+
+.olegs-qol-skill-notebook select[data-rank="empty"] {
+    background-color: #e6eaee;
+    color: #171a1f;
+}
+
+.olegs-qol-skill-notebook select[data-rank="untrained"] {
+    background-color: #66717b;
+    color: #fff;
+}
+
+.olegs-qol-skill-notebook select[data-rank="trained"] {
+    background-color: #2b78ad;
+    color: #fff;
+}
+
+.olegs-qol-skill-notebook select[data-rank="expert"] {
+    background-color: #8a5aad;
+    color: #fff;
+}
+
+.olegs-qol-skill-notebook select[data-rank="master"] {
+    background-color: #f2c94c;
+    color: #211a00;
+}
+
+.olegs-qol-skill-notebook select[data-rank="legendary"] {
+    background-color: #c94c58;
+    color: #fff;
+}
+
+.skill-notebook-automated-window
+    .olegs-qol-skill-notebook
+    .skill-notebook-rank-control {
+    position: relative;
+    box-sizing: border-box;
+    width: 86px;
+    min-width: 86px;
+    height: 28px;
+    border: 1px solid #aeb8c2;
+    background-color: #66717b;
+    color: #fff;
+}
+
+.skill-notebook-automated-window
+    .olegs-qol-skill-notebook
+    .skill-notebook-rank-display {
+    position: absolute;
+    z-index: 1;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    padding: 0 20px 0 4px;
+    color: inherit;
+    font-weight: 600;
+    line-height: 1;
+    text-align: center;
+    text-overflow: clip;
+    white-space: nowrap;
+    pointer-events: none;
+}
+
+.skill-notebook-automated-window
+    .olegs-qol-skill-notebook
+    .skill-notebook-rank-control[data-rank="trained"] {
+    background-color: #2b78ad;
+}
+
+.skill-notebook-automated-window
+    .olegs-qol-skill-notebook
+    .skill-notebook-rank-control[data-rank="expert"] {
+    background-color: #8a5aad;
+}
+
+.skill-notebook-automated-window
+    .olegs-qol-skill-notebook
+    .skill-notebook-rank-control[data-rank="master"] {
+    background-color: #f2c94c;
+    color: #211a00;
+}
+
+.skill-notebook-automated-window
+    .olegs-qol-skill-notebook
+    .skill-notebook-rank-control[data-rank="legendary"] {
+    background-color: #c94c58;
+}
+
+.skill-notebook-automated-window
+    .olegs-qol-skill-notebook
+    .skill-notebook-rank-control[data-explicit="true"] {
+    border: 2px solid #ffbf47;
+}
+
+.skill-notebook-automated-window
+    .olegs-qol-skill-notebook
+    .skill-notebook-rank-control::after {
+    position: absolute;
+    z-index: 3;
+    top: 50%;
+    right: 7px;
+    width: 0;
+    height: 0;
+    border-top: 6px solid currentColor;
+    border-right: 4px solid transparent;
+    border-left: 4px solid transparent;
+    content: "";
+    pointer-events: none;
+    transform: translateY(-35%);
+}
+
+.skill-notebook-automated-window
+    .olegs-qol-skill-notebook
+    .skill-notebook-rank-control
+    select {
+    position: absolute;
+    z-index: 2;
+    inset: 0;
+    width: 100%;
+    min-width: 0;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    border: 0 !important;
+    outline: 0 !important;
+    background: transparent !important;
+    color: transparent;
+    box-shadow: none !important;
+    cursor: pointer;
+    appearance: none;
+}
+
+.olegs-qol-skill-notebook select option {
+    background-color: #e6eaee;
+    color: #171a1f;
+    text-shadow: none;
+}
+
+.olegs-qol-skill-notebook select option[value=""] {
+    background-color: #e6eaee;
+    color: #171a1f;
+}
+
+.olegs-qol-skill-notebook select option[value="untrained"] {
+    background-color: #66717b;
+    color: #fff;
+}
+
+.olegs-qol-skill-notebook select option[value="trained"] {
+    background-color: #2b78ad;
+    color: #fff;
+}
+
+.olegs-qol-skill-notebook select option[value="expert"] {
+    background-color: #8a5aad;
+    color: #fff;
+}
+
+.olegs-qol-skill-notebook select option[value="master"] {
+    background-color: #f2c94c;
+    color: #211a00;
+}
+
+.olegs-qol-skill-notebook select option[value="legendary"] {
+    background-color: #c94c58;
+    color: #fff;
+}
+
+.olegs-qol-skill-notebook select:focus,
+.olegs-qol-skill-notebook select:focus-visible {
+    border-color: #171a1f;
+    outline: 3px solid #ffbf47;
+    outline-offset: 1px;
+    box-shadow:
+        0 0 0 1px #171a1f,
+        0 0 0 4px rgba(255, 191, 71, 0.35);
+}
+
+.skill-notebook-automated-window
+    .olegs-qol-skill-notebook
+    .skill-notebook-rank-control:focus-within {
+    border-color: #171a1f;
+    outline: 3px solid #ffbf47;
+    outline-offset: 1px;
+    box-shadow: none;
+}
+
+.olegs-qol-skill-notebook .skill-notebook-add-row td {
+    padding: 6px 8px;
+}
+
+.olegs-qol-skill-notebook .skill-notebook-add-lore {
+    width: 100%;
+    margin: 0;
+}
+
+.olegs-qol-skill-notebook .skill-notebook-lore-name {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+}
+
+.olegs-qol-skill-notebook .skill-notebook-lore-name input {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.olegs-qol-skill-notebook .skill-notebook-delete-lore {
+    flex: 0 0 28px;
+    width: 28px;
+    height: 28px;
+    margin: 0;
+    padding: 0;
+}
+
+.olegs-qol-skill-notebook .skill-notebook-notes {
+    display: flex;
+    flex: 0 0 auto;
+    flex-direction: column;
+    gap: 0.35rem;
+}
+
+.olegs-qol-skill-notebook .skill-notebook-notes label {
+    font-weight: 600;
+}
+
+.olegs-qol-skill-notebook .skill-notebook-notes textarea {
+    width: 100%;
+    min-height: 110px;
+    resize: vertical;
+}
+
+.skill-notebook-automated-window
+    .olegs-qol-skill-notebook
+    .skill-notebook-reset-actions {
+    display: flex;
+    flex: 0 0 auto;
+    justify-content: flex-end;
+    margin-top: 0.5rem;
+    padding: 0.75rem 0 0.5rem;
+    border-top: 1px solid var(--color-border-light-2);
+}
+
+.skill-notebook-automated-window
+    .olegs-qol-skill-notebook
+    .skill-notebook-reset-skills {
+    flex: 0 0 auto;
+    width: auto;
+    min-width: 150px;
+    margin: 0;
+    border: 1px solid #5f1018;
+    background: #a32632;
+    color: #fff;
+    font-weight: 700;
+    text-shadow: 0 1px 1px #3b090e;
+}
+
+.skill-notebook-automated-window
+    .olegs-qol-skill-notebook
+    .skill-notebook-reset-skills:hover,
+.skill-notebook-automated-window
+    .olegs-qol-skill-notebook
+    .skill-notebook-reset-skills:focus-visible {
+    border-color: #ffbf47;
+    background: #7e1721;
+    color: #fff;
+    box-shadow: 0 0 0 2px rgba(255, 191, 71, 0.45);
+}
+
+.olegs-qol.strategic-assessment-dialog {
+    display: grid;
+    gap: 0.5rem;
+}
+
+.olegs-qol.strategic-assessment-dialog
+    .strategic-assessment-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    gap: 0.5rem;
+    padding: 0.45rem 0.5rem;
+    border: 1px solid var(--color-border-light-2);
+    border-radius: 4px;
+}
+
+.olegs-qol.strategic-assessment-dialog
+    .strategic-assessment-row
+    input {
+    margin-top: 0.15rem;
+}
+
+.olegs-qol.strategic-assessment-dialog
+    .strategic-assessment-row
+    span {
+    display: grid;
+    gap: 0.2rem;
+}
+
+.olegs-qol.strategic-assessment-dialog
+    .strategic-assessment-row
+    small {
+    line-height: 1.3;
+}
+
+.olegs-qol.strategic-assessment-dialog
+    .strategic-assessment-row-disabled {
+    opacity: 0.55;
+}

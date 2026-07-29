@@ -1,0 +1,170 @@
+<form class="olegs-qol-skill-notebook" autocomplete="off">
+    <div class="skill-notebook-scroll">
+        <table>
+            <thead>
+                <tr>
+                    <th class="skill-notebook-name" scope="col">
+                        {{i18n.skillNotebook.skill}}
+                    </th>
+                    {{#each levels}}
+                    <th scope="col">{{this}}</th>
+                    {{/each}}
+                </tr>
+            </thead>
+            <tbody>
+                {{#each skills}}
+                <tr>
+                    <th class="skill-notebook-name" scope="row">
+                        {{name}}
+                    </th>
+                    {{#each cells}}
+                    <td>
+                        {{#if displayRank}}
+                        <div
+                            class="skill-notebook-rank-control"
+                            data-rank="{{rank}}"
+                            data-explicit="{{explicit}}"
+                        >
+                            <span
+                                class="skill-notebook-rank-display"
+                                aria-hidden="true"
+                            >{{displayRank}}</span>
+                            <select
+                                data-skill="{{../key}}"
+                                data-level="{{level}}"
+                                data-rank="{{rank}}"
+                                data-explicit="{{explicit}}"
+                                aria-label="{{label}}"
+                            >
+                                {{#each options}}
+                                <option value="{{value}}" {{#if selected}}selected{{/if}}>
+                                    {{label}}
+                                </option>
+                                {{/each}}
+                            </select>
+                        </div>
+                        {{else}}
+                        <select
+                            data-skill="{{../key}}"
+                            data-level="{{level}}"
+                            data-rank="{{rank}}"
+                            data-explicit="{{explicit}}"
+                            aria-label="{{label}}"
+                        >
+                            {{#each options}}
+                            <option value="{{value}}" {{#if selected}}selected{{/if}}>
+                                {{label}}
+                            </option>
+                            {{/each}}
+                        </select>
+                        {{/if}}
+                    </td>
+                    {{/each}}
+                </tr>
+                {{/each}}
+                <tr class="skill-notebook-add-row">
+                    <td class="skill-notebook-name">
+                        <button
+                            class="skill-notebook-add-lore"
+                            type="button"
+                            data-action="add-lore"
+                        >
+                            <i class="fa-solid fa-plus"></i>
+                            {{i18n.skillNotebook.addLore}}
+                        </button>
+                    </td>
+                    <td colspan="{{levelCount}}"></td>
+                </tr>
+                {{#each lores}}
+                <tr>
+                    <th class="skill-notebook-name" scope="row">
+                        <div class="skill-notebook-lore-name">
+                            <input
+                                type="text"
+                                value="{{name}}"
+                                placeholder="{{../i18n.skillNotebook.loreName}}"
+                                aria-label="{{../i18n.skillNotebook.loreName}}"
+                                data-lore-name="{{id}}"
+                            />
+                            <button
+                                class="skill-notebook-delete-lore"
+                                type="button"
+                                data-action="delete-lore"
+                                data-lore-id="{{id}}"
+                                title="{{../i18n.skillNotebook.deleteLore}}"
+                                aria-label="{{../i18n.skillNotebook.deleteLore}}"
+                            >
+                                <i class="fa-solid fa-trash"></i>
+                            </button>
+                        </div>
+                    </th>
+                    {{#each cells}}
+                    <td>
+                        {{#if displayRank}}
+                        <div
+                            class="skill-notebook-rank-control"
+                            data-rank="{{rank}}"
+                            data-explicit="{{explicit}}"
+                        >
+                            <span
+                                class="skill-notebook-rank-display"
+                                aria-hidden="true"
+                            >{{displayRank}}</span>
+                            <select
+                                data-lore-id="{{../id}}"
+                                data-level="{{level}}"
+                                data-rank="{{rank}}"
+                                data-explicit="{{explicit}}"
+                                aria-label="{{label}}"
+                            >
+                                {{#each options}}
+                                <option value="{{value}}" {{#if selected}}selected{{/if}}>
+                                    {{label}}
+                                </option>
+                                {{/each}}
+                            </select>
+                        </div>
+                        {{else}}
+                        <select
+                            data-lore-id="{{../id}}"
+                            data-level="{{level}}"
+                            data-rank="{{rank}}"
+                            data-explicit="{{explicit}}"
+                            aria-label="{{label}}"
+                        >
+                            {{#each options}}
+                            <option value="{{value}}" {{#if selected}}selected{{/if}}>
+                                {{label}}
+                            </option>
+                            {{/each}}
+                        </select>
+                        {{/if}}
+                    </td>
+                    {{/each}}
+                </tr>
+                {{/each}}
+            </tbody>
+        </table>
+    </div>
+    <div class="skill-notebook-notes">
+        <label for="{{notesId}}">
+            {{i18n.skillNotebook.notes}}
+        </label>
+        <textarea
+            id="{{notesId}}"
+            data-notes
+        >{{notes}}</textarea>
+    </div>
+    {{#if isSkillNotebookAutomated}}
+    <footer class="skill-notebook-reset-actions">
+        <button
+            class="skill-notebook-reset-skills"
+            type="button"
+            data-action="reset-skills"
+        >
+            <i class="fa-solid fa-triangle-exclamation"></i>
+            {{i18n.skillNotebookAutomated.resetSkills}}
+        </button>
+    </footer>
+    {{/if}}
+</form>

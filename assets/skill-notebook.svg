@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title">
+  <title id="title">Skill Notebook</title>
+  <defs>
+    <linearGradient id="cover" x1="12" y1="8" x2="54" y2="58" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#315f87"/>
+      <stop offset="1" stop-color="#17344f"/>
+    </linearGradient>
+  </defs>
+  <rect x="10" y="6" width="46" height="52" rx="5" fill="url(#cover)" stroke="#e7c66b" stroke-width="3"/>
+  <path d="M18 7v50" stroke="#e7c66b" stroke-width="3"/>
+  <path d="M24 16h25M24 26h25M24 36h25M24 46h25M32 12v40M41 12v40" fill="none" stroke="#f4ead0" stroke-width="2"/>
+  <circle cx="13" cy="16" r="2.5" fill="#f4ead0"/>
+  <circle cx="13" cy="32" r="2.5" fill="#f4ead0"/>
+  <circle cx="13" cy="48" r="2.5" fill="#f4ead0"/>
+  <path d="m43 47 4 4 8-10" fill="none" stroke="#f0c84b" stroke-linecap="round" stroke-linejoin="round" stroke-width="4"/>
+</svg>

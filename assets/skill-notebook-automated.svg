@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title">
+  <title id="title">Skill Notebook Automated</title>
+  <defs>
+    <linearGradient id="cover" x1="9" y1="6" x2="54" y2="57" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#386f8f"/>
+      <stop offset="1" stop-color="#183b55"/>
+    </linearGradient>
+  </defs>
+  <rect x="7" y="6" width="43" height="52" rx="5" fill="url(#cover)" stroke="#e7c66b" stroke-width="3"/>
+  <path d="M15 7v50" stroke="#e7c66b" stroke-width="3"/>
+  <path d="M21 16h22M21 26h22M21 36h22M29 12v30M37 12v30" fill="none" stroke="#f4ead0" stroke-width="2"/>
+  <circle cx="10" cy="17" r="2.2" fill="#f4ead0"/>
+  <circle cx="10" cy="32" r="2.2" fill="#f4ead0"/>
+  <circle cx="10" cy="47" r="2.2" fill="#f4ead0"/>
+  <circle cx="46" cy="45" r="12" fill="#f2c94c" stroke="#172f43" stroke-width="3"/>
+  <path d="M39 44a7 7 0 0 1 11-4l2 2M53 46a7 7 0 0 1-11 4l-2-2" fill="none" stroke="#172f43" stroke-linecap="round" stroke-width="2.8"/>
+  <path d="m52 38 .4 4.5-4.5-.4M40 52l-.4-4.5 4.5.4" fill="#172f43" stroke="#172f43" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

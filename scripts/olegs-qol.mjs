@@ -2,7 +2,7 @@ const MODULE_ID = "olegs-qol";
 const MODULE_TITLE = "Oleg's QoL";
 const MODULE_LANGUAGES = Object.freeze(["ru", "en"]);
 const DEFAULT_MODULE_LANGUAGE = "ru";
-const MODULE_VERSION = "0.0.37";
+const MODULE_VERSION = "0.0.39";
 const DEV_MODE_MENU_KEY = "settingsMenu";
 const DEV_MODE_MENU_ID = `${MODULE_ID}.${DEV_MODE_MENU_KEY}`;
 const FEATURE_ID = "bloodspray-curse";
@@ -21,6 +21,62 @@ const LEGACY_WHISPERS_MACRO_NAME = "Oleg's QoL — Whispers of Weakness";
 const MACRO_PACK_NAME = "macros";
 const MACRO_PACK_ID = `${MODULE_ID}.${MACRO_PACK_NAME}`;
 const WHISPERS_MACRO_ID = "WhsprWeakMacro01";
+const SKILL_NOTEBOOK_MACRO_NAME = "Skill Notebook";
+const SKILL_NOTEBOOK_MACRO_ID = "SkillNoteMacro01";
+const SKILL_NOTEBOOK_ICON =
+    `modules/${MODULE_ID}/assets/skill-notebook.svg`;
+const SKILL_NOTEBOOK_FLAG = "skillNotebook";
+const SKILL_NOTEBOOK_AUTOMATED_MACRO_NAME =
+    "Skill Notebook Automated";
+const SKILL_NOTEBOOK_AUTOMATED_MACRO_ID = "SkillAutoMacro01";
+const SKILL_NOTEBOOK_AUTOMATED_ICON =
+    `modules/${MODULE_ID}/assets/skill-notebook-automated.svg`;
+const SKILL_NOTEBOOK_AUTOMATED_FLAG =
+    "skillNotebookAutomated";
+const SKILL_NOTEBOOK_DATA_VERSION = 1;
+const SKILL_NOTEBOOK_AUTOMATED_DATA_VERSION = 2;
+const SKILL_NOTEBOOK_SAVE_DELAY_MS = 300;
+const SKILL_NOTEBOOK_LORE_NAME_DELAY_MS = 450;
+const SKILL_NOTEBOOK_SKILLS = Object.freeze([
+    "acrobatics",
+    "arcana",
+    "athletics",
+    "crafting",
+    "deception",
+    "diplomacy",
+    "intimidation",
+    "medicine",
+    "nature",
+    "occultism",
+    "performance",
+    "religion",
+    "society",
+    "stealth",
+    "survival",
+    "thievery",
+]);
+const SKILL_NOTEBOOK_RANKS = Object.freeze([
+    "",
+    "untrained",
+    "trained",
+    "expert",
+    "master",
+    "legendary",
+]);
+const SKILL_NOTEBOOK_RANK_VALUES = Object.freeze({
+    untrained: 0,
+    trained: 1,
+    expert: 2,
+    master: 3,
+    legendary: 4,
+});
+const SKILL_NOTEBOOK_VALUE_RANKS = Object.freeze(
+    Object.fromEntries(
+        Object.entries(SKILL_NOTEBOOK_RANK_VALUES).map(
+            ([rank, value]) => [value, rank]
+        )
+    )
+);
 const ORACULAR_FEATURE_ID = "oracular-warning";
 const ORACULAR_MACRO_NAME = "Oracular Warning";
 const ORACULAR_MACRO_ID = "OraclWarnMacro01";
@@ -55,6 +111,14 @@ const DEVISE_A_STRATAGEM_SUBSTITUTION_SLUG =
     "devise-a-stratagem";
 const SHARED_STRATAGEM_MESSAGE_TTL_MS = 5 * 60_000;
 const SHARED_STRATAGEM_SOCKET_TTL_MS = 60_000;
+const STRATEGIC_ASSESSMENT_FEATURE_ID = "strategic-assessment";
+const STRATEGIC_ASSESSMENT_FEAT_SLUG = "strategic-assessment";
+const STRATEGIC_ASSESSMENT_IMMUNITY_SLUG =
+    "strategic-assessment-immunity";
+const STRATEGIC_ASSESSMENT_ICON =
+    `modules/${MODULE_ID}/assets/strategic-assessment-immunity.svg`;
+const STRATEGIC_ASSESSMENT_MESSAGE_TTL_MS = 5 * 60_000;
+const STRATEGIC_ASSESSMENT_SOCKET_TTL_MS = 60_000;
 const TELEKINETIC_MANEUVER_NAMES = ["Telekinetic Maneuver"];
 const TELEKINETIC_MANEUVER_SLUGS = ["telekinetic-maneuver"];
 const TELEKINETIC_ACTIONS = Object.freeze({
@@ -128,6 +192,15 @@ const processedSharedStratagemApplications = new Map();
 const sharedStratagemActivations = new Map();
 const processingSharedStratagemActivations = new Set();
 const processedSharedStratagemSocketRequests = new Map();
+const processingStrategicAssessmentAttackMessages = new Set();
+const processedStrategicAssessmentAttackMessages = new Map();
+const pendingStrategicAssessmentApplications = new Set();
+const processedStrategicAssessmentStrikeMessages = new Map();
+const processedStrategicAssessmentSocketRequests = new Map();
+const skillNotebookApplications = new Map();
+const skillNotebookAutomatedApplications = new Map();
+const pendingSkillNotebookAutomatedOpenings = new Map();
+const skillNotebookAutomatedExternalSynchronizations = new Map();
 let originalApplyDamage = null;
 
 async function loadModuleTranslations() {
@@ -372,6 +445,2582 @@ const FormApplicationBase =
     foundry.appv1?.api?.FormApplication ??
     globalThis.FormApplication;
 
+function canUserModifySkillNotebookActor(actor, user = game.user) {
+    if (!actor || !user) return false;
+    if (typeof actor.testUserPermission === "function") {
+        return actor.testUserPermission(
+            user,
+            CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER
+        );
+    }
+    return Boolean(actor.isOwner);
+}
+
+function getSkillNotebookActorLevel(actor) {
+    const level = Number(
+        actor?.system?.details?.level?.value ??
+        actor?.system?.details?.level ??
+        actor?.level ??
+        0
+    );
+    return Number.isFinite(level)
+        ? Math.max(0, Math.min(20, Math.floor(level)))
+        : 0;
+}
+
+function normalizeSkillNotebookRanks(ranks) {
+    if (!ranks || typeof ranks !== "object" || Array.isArray(ranks)) {
+        return {};
+    }
+
+    const normalized = {};
+    for (const [level, rank] of Object.entries(ranks)) {
+        const numericLevel = Number(level);
+        if (
+            Number.isInteger(numericLevel) &&
+            numericLevel >= 1 &&
+            numericLevel <= 20 &&
+            SKILL_NOTEBOOK_RANKS.includes(rank) &&
+            rank !== ""
+        ) {
+            normalized[String(numericLevel)] = rank;
+        }
+    }
+    return normalized;
+}
+
+function createSkillNotebookLoreId(usedIds = new Set()) {
+    let id = "";
+    do {
+        id = foundry.utils.randomID();
+    } while (usedIds.has(id));
+    return id;
+}
+
+function normalizeSkillNotebookData(source) {
+    const raw = source && typeof source === "object" ? source : {};
+    const skills = {};
+
+    if (
+        raw.skills &&
+        typeof raw.skills === "object" &&
+        !Array.isArray(raw.skills)
+    ) {
+        for (const [skill, ranks] of Object.entries(raw.skills)) {
+            const normalizedRanks = normalizeSkillNotebookRanks(ranks);
+            if (Object.keys(normalizedRanks).length > 0) {
+                skills[skill] = normalizedRanks;
+            }
+        }
+    }
+
+    const usedIds = new Set();
+    const lores = Array.isArray(raw.lores)
+        ? raw.lores
+              .filter((lore) => lore && typeof lore === "object")
+              .map((lore) => {
+                  let id = String(lore.id ?? "").trim();
+                  if (!id || usedIds.has(id)) {
+                      id = createSkillNotebookLoreId(usedIds);
+                  }
+                  usedIds.add(id);
+                  return {
+                      id,
+                      name: String(lore.name ?? ""),
+                      ranks: normalizeSkillNotebookRanks(lore.ranks),
+                  };
+              })
+        : [];
+
+    return {
+        version: SKILL_NOTEBOOK_DATA_VERSION,
+        skills,
+        lores,
+        notes: String(raw.notes ?? ""),
+    };
+}
+
+function getSkillNotebookRankOptions(selectedRank) {
+    return SKILL_NOTEBOOK_RANKS.map((rank) => ({
+        value: rank,
+        label: rank
+            ? `${rank.charAt(0).toUpperCase()}${rank.slice(1)}`
+            : "",
+        selected: rank === selectedRank,
+    }));
+}
+
+function getSkillNotebookCells(ranks, levels, rowName, language) {
+    return levels.map((level) => {
+        const rank = ranks?.[String(level)] ?? "";
+        return {
+            level,
+            rank: rank || "empty",
+            options: getSkillNotebookRankOptions(rank),
+            label: localizeModule(
+                "skillNotebook.cellLabel",
+                { skill: rowName, level },
+                language
+            ),
+        };
+    });
+}
+
+function getSkillNotebookAutomatedCells(
+    ranks,
+    levels,
+    rowName,
+    language
+) {
+    return levels.map((level) => {
+        const explicitRank = ranks?.[String(level)] ?? null;
+        const inheritedRank = getSkillNotebookEffectiveRank(
+            ranks,
+            level - 1
+        );
+        const effectiveRank = getSkillNotebookEffectiveRank(
+            ranks,
+            level
+        );
+        const inheritedLabel =
+            `${inheritedRank.charAt(0).toUpperCase()}` +
+            inheritedRank.slice(1);
+        const effectiveLabel =
+            `${effectiveRank.charAt(0).toUpperCase()}` +
+            effectiveRank.slice(1);
+        return {
+            level,
+            rank: effectiveRank,
+            displayRank: effectiveLabel,
+            explicit: explicitRank ? "true" : "false",
+            options: [
+                {
+                    value: "",
+                    label: localizeModule(
+                        "skillNotebookAutomated.inherit",
+                        { rank: inheritedLabel },
+                        language
+                    ),
+                    selected: explicitRank === null,
+                },
+                ...SKILL_NOTEBOOK_RANKS
+                    .filter((rank) => rank !== "")
+                    .map((rank) => ({
+                        value: rank,
+                        label:
+                            `${rank.charAt(0).toUpperCase()}` +
+                            rank.slice(1),
+                        selected: explicitRank === rank,
+                    })),
+            ],
+            label: localizeModule(
+                "skillNotebook.cellLabel",
+                { skill: rowName, level },
+                language
+            ),
+        };
+    });
+}
+
+function showSkillNotebookLaunchIssue(key) {
+    const DialogClass = foundry.appv1?.api?.Dialog ?? globalThis.Dialog;
+    const message = localizeModule(key);
+    if (!DialogClass) {
+        console.warn(`${MODULE_TITLE} | ${message}`);
+        return;
+    }
+
+    new DialogClass({
+        title: localizeModule("skillNotebook.title"),
+        content: `<p>${escapeHtml(message)}</p>`,
+        buttons: {
+            ok: {
+                icon: '<i class="fa-solid fa-check"></i>',
+                label: localizeModule("common.ok"),
+            },
+        },
+        default: "ok",
+    }).render(true);
+}
+
+async function confirmSkillNotebookLoreDeletion(lore) {
+    const isFilled =
+        String(lore?.name ?? "").trim() !== "" ||
+        Object.keys(lore?.ranks ?? {}).length > 0;
+    if (!isFilled) return true;
+
+    const DialogClass = foundry.appv1?.api?.Dialog ?? globalThis.Dialog;
+    if (typeof DialogClass?.confirm !== "function") return false;
+
+    return DialogClass.confirm({
+        title: localizeModule("skillNotebook.deleteLoreTitle"),
+        content: `<p>${escapeHtml(
+            localizeModule("skillNotebook.deleteLoreConfirm")
+        )}</p>`,
+        yes: () => true,
+        no: () => false,
+        defaultYes: false,
+    });
+}
+
+class SkillNotebookApplication extends FormApplicationBase {
+    constructor(actor, options = {}) {
+        super(actor, {
+            ...options,
+            id: `olegs-qol-skill-notebook-${actor.id}`,
+        });
+        this.actor = actor;
+        this.notebook = normalizeSkillNotebookData(
+            actor.getFlag(MODULE_ID, SKILL_NOTEBOOK_FLAG)
+        );
+        this.displayedLevel = null;
+        this.saveTimer = null;
+        this.savePromise = Promise.resolve();
+        this.dirty = false;
+    }
+
+    static get defaultOptions() {
+        return foundry.utils.mergeObject(super.defaultOptions, {
+            id: "olegs-qol-skill-notebook",
+            classes: ["olegs-qol", "skill-notebook-window"],
+            template: `modules/${MODULE_ID}/templates/skill-notebook.hbs`,
+            width: 900,
+            height: 680,
+            resizable: true,
+            closeOnSubmit: false,
+            submitOnChange: false,
+            submitOnClose: false,
+        });
+    }
+
+    get title() {
+        return localizeModule("skillNotebook.windowTitle", {
+            actor: this.actor.name,
+        });
+    }
+
+    getData(options = {}) {
+        const data = super.getData(options);
+        const language = getModuleLanguage();
+        const level = getSkillNotebookActorLevel(this.actor);
+        const levels = Array.from({ length: level }, (_, index) => index + 1);
+        this.displayedLevel = level;
+
+        const skills = SKILL_NOTEBOOK_SKILLS.map((skill) => {
+            const name = `${skill.charAt(0).toUpperCase()}${skill.slice(1)}`;
+            return {
+                key: skill,
+                name,
+                cells: getSkillNotebookCells(
+                    this.notebook.skills[skill],
+                    levels,
+                    name,
+                    language
+                ),
+            };
+        });
+
+        const lores = this.notebook.lores.map((lore) => ({
+            id: lore.id,
+            name: lore.name,
+            cells: getSkillNotebookCells(
+                lore.ranks,
+                levels,
+                lore.name || "Lore",
+                language
+            ),
+        }));
+
+        return {
+            ...data,
+            levels,
+            levelCount: Math.max(level, 1),
+            skills,
+            lores,
+            notes: this.notebook.notes,
+            notesId: `olegs-qol-skill-notebook-notes-${this.actor.id}`,
+            i18n: moduleTranslations[language] ??
+                moduleTranslations[DEFAULT_MODULE_LANGUAGE],
+        };
+    }
+
+    activateListeners(html) {
+        super.activateListeners(html);
+        const root = html?.[0] ?? html;
+        if (!root) return;
+
+        root.addEventListener("submit", (event) => event.preventDefault());
+
+        root.querySelectorAll("select[data-skill]").forEach((select) => {
+            select.addEventListener("change", (event) => {
+                const skill = event.currentTarget.dataset.skill;
+                const level = event.currentTarget.dataset.level;
+                this.setRank(
+                    this.notebook.skills,
+                    skill,
+                    level,
+                    event.currentTarget.value
+                );
+                event.currentTarget.dataset.rank =
+                    event.currentTarget.value || "empty";
+            });
+        });
+
+        root.querySelectorAll("select[data-lore-id]").forEach((select) => {
+            select.addEventListener("change", (event) => {
+                const lore = this.notebook.lores.find(
+                    (entry) => entry.id ===
+                        event.currentTarget.dataset.loreId
+                );
+                if (!lore) return;
+                this.setRank(
+                    { [lore.id]: lore.ranks },
+                    lore.id,
+                    event.currentTarget.dataset.level,
+                    event.currentTarget.value
+                );
+                event.currentTarget.dataset.rank =
+                    event.currentTarget.value || "empty";
+            });
+        });
+
+        root.querySelectorAll("input[data-lore-name]").forEach((input) => {
+            input.addEventListener("input", (event) => {
+                const lore = this.notebook.lores.find(
+                    (entry) => entry.id ===
+                        event.currentTarget.dataset.loreName
+                );
+                if (!lore) return;
+                lore.name = event.currentTarget.value;
+                this.scheduleSave();
+            });
+        });
+
+        root.querySelector("textarea[data-notes]")?.addEventListener(
+            "input",
+            (event) => {
+                this.notebook.notes = event.currentTarget.value;
+                this.scheduleSave();
+            }
+        );
+
+        root.querySelector("[data-action='add-lore']")?.addEventListener(
+            "click",
+            (event) => {
+                event.preventDefault();
+                const usedIds = new Set(
+                    this.notebook.lores.map((lore) => lore.id)
+                );
+                this.notebook.lores.push({
+                    id: createSkillNotebookLoreId(usedIds),
+                    name: "",
+                    ranks: {},
+                });
+                this.scheduleSave();
+                this.render(false);
+            }
+        );
+
+        root.querySelectorAll("[data-action='delete-lore']").forEach(
+            (button) => {
+                button.addEventListener("click", async (event) => {
+                    event.preventDefault();
+                    const lore = this.notebook.lores.find(
+                        (entry) => entry.id ===
+                            event.currentTarget.dataset.loreId
+                    );
+                    if (
+                        !lore ||
+                        !(await confirmSkillNotebookLoreDeletion(lore))
+                    ) {
+                        return;
+                    }
+                    this.notebook.lores = this.notebook.lores.filter(
+                        (entry) => entry.id !== lore.id
+                    );
+                    this.scheduleSave();
+                    this.render(false);
+                });
+            }
+        );
+    }
+
+    setRank(collection, key, level, rank) {
+        if (!collection[key]) collection[key] = {};
+        if (SKILL_NOTEBOOK_RANKS.includes(rank) && rank !== "") {
+            collection[key][String(level)] = rank;
+        } else {
+            delete collection[key][String(level)];
+            if (Object.keys(collection[key]).length === 0) {
+                delete collection[key];
+            }
+        }
+        this.scheduleSave();
+    }
+
+    scheduleSave() {
+        this.dirty = true;
+        if (this.saveTimer) clearTimeout(this.saveTimer);
+        this.saveTimer = setTimeout(() => {
+            this.saveTimer = null;
+            void this.flushSave();
+        }, SKILL_NOTEBOOK_SAVE_DELAY_MS);
+    }
+
+    async flushSave() {
+        if (this.saveTimer) {
+            clearTimeout(this.saveTimer);
+            this.saveTimer = null;
+        }
+        if (!this.dirty) {
+            await this.savePromise;
+            return;
+        }
+
+        this.dirty = false;
+        const snapshot = foundry.utils.deepClone(this.notebook);
+        this.savePromise = this.savePromise
+            .catch(() => undefined)
+            .then(async () => {
+                if (!canUserModifySkillNotebookActor(this.actor)) {
+                    throw new Error("Actor update permission was lost.");
+                }
+                await this.actor.setFlag(
+                    MODULE_ID,
+                    SKILL_NOTEBOOK_FLAG,
+                    snapshot
+                );
+            })
+            .catch((error) => {
+                this.dirty = true;
+                console.error(
+                    `${MODULE_TITLE} | Failed to save Skill Notebook.`,
+                    error
+                );
+                ui.notifications.error(
+                    localizeModule("skillNotebook.saveFailed")
+                );
+            });
+
+        await this.savePromise;
+    }
+
+    async _updateObject() {
+        await this.flushSave();
+    }
+
+    async close(options = {}) {
+        await this.flushSave();
+        if (skillNotebookApplications.get(this.actor.uuid) === this) {
+            skillNotebookApplications.delete(this.actor.uuid);
+        }
+        return super.close(options);
+    }
+}
+
+function handleSkillNotebookActorUpdate(actor) {
+    const application = skillNotebookApplications.get(actor?.uuid);
+    if (
+        application &&
+        application.displayedLevel !== getSkillNotebookActorLevel(actor)
+    ) {
+        application.render(false);
+    }
+}
+
+function openSkillNotebook() {
+    const controlled = Array.from(canvas?.tokens?.controlled ?? []);
+    if (controlled.length !== 1) {
+        showSkillNotebookLaunchIssue("skillNotebook.controlOne");
+        return null;
+    }
+
+    const token = controlled[0];
+    const actor =
+        game.actors.get(token?.document?.actorId ?? "") ??
+        token?.actor ??
+        null;
+    if (actor?.type !== "character") {
+        showSkillNotebookLaunchIssue("skillNotebook.characterOnly");
+        return null;
+    }
+
+    if (!canUserModifySkillNotebookActor(actor)) {
+        ui.notifications.error(
+            localizeModule("skillNotebook.noPermission")
+        );
+        return null;
+    }
+
+    const existing = skillNotebookApplications.get(actor.uuid);
+    if (existing) {
+        existing.render(false);
+        existing.bringToTop?.();
+        return existing;
+    }
+
+    const application = new SkillNotebookApplication(actor);
+    skillNotebookApplications.set(actor.uuid, application);
+    application.render(true);
+    return application;
+}
+
+function getSkillNotebookRankFromValue(value) {
+    const numericValue = Number(value);
+    return SKILL_NOTEBOOK_VALUE_RANKS[numericValue] ?? null;
+}
+
+function getSkillNotebookEffectiveRank(ranks, level) {
+    const targetLevel = Math.max(
+        0,
+        Math.min(20, Math.floor(Number(level) || 0))
+    );
+    let effectiveRank = "untrained";
+    for (let entryLevel = 1; entryLevel <= targetLevel; entryLevel += 1) {
+        const rank = ranks?.[String(entryLevel)];
+        if (
+            SKILL_NOTEBOOK_RANKS.includes(rank) &&
+            rank !== ""
+        ) {
+            effectiveRank = rank;
+        }
+    }
+    return effectiveRank;
+}
+
+function migrateSkillNotebookRanksToChangePoints(ranks) {
+    const normalized = normalizeSkillNotebookRanks(ranks);
+    const points = {};
+    let effectiveRank = "untrained";
+
+    const levels = Object.keys(normalized)
+        .map(Number)
+        .sort((a, b) => a - b);
+    for (const level of levels) {
+        const rank = normalized[String(level)];
+        if (rank === effectiveRank) continue;
+        points[String(level)] = rank;
+        effectiveRank = rank;
+    }
+    return points;
+}
+
+function setSkillNotebookExternalRankPoint(ranks, level, rank) {
+    if (!Number.isInteger(level) || level < 1 || level > 20) return;
+    const previousRank = getSkillNotebookEffectiveRank(
+        ranks,
+        level - 1
+    );
+    if (rank === previousRank) {
+        delete ranks[String(level)];
+    } else {
+        ranks[String(level)] = rank;
+    }
+}
+
+function normalizeSkillNotebookAutomatedResetHistory(ranks) {
+    const entries = Object.entries(normalizeSkillNotebookRanks(ranks))
+        .map(([level, rank]) => ({
+            level: Number(level),
+            rank,
+        }))
+        .sort((a, b) => a.level - b.level);
+    const placeholderIndexes = new Set();
+
+    for (let index = 0; index < entries.length; index += 1) {
+        if (entries[index].rank !== "untrained") continue;
+
+        let endIndex = index;
+        while (
+            endIndex + 1 < entries.length &&
+            entries[endIndex + 1].rank === "untrained" &&
+            entries[endIndex + 1].level ===
+                entries[endIndex].level + 1
+        ) {
+            endIndex += 1;
+        }
+
+        const previousEntry = entries[index - 1];
+        const nextEntry = entries[endIndex + 1];
+        if (
+            endIndex > index &&
+            previousEntry?.rank !== undefined &&
+            previousEntry.rank !== "untrained" &&
+            nextEntry?.rank !== undefined &&
+            nextEntry.rank !== "untrained"
+        ) {
+            for (
+                let placeholderIndex = index;
+                placeholderIndex <= endIndex;
+                placeholderIndex += 1
+            ) {
+                placeholderIndexes.add(placeholderIndex);
+            }
+        }
+        index = endIndex;
+    }
+
+    const normalized = {};
+    let effectiveRank = "untrained";
+    let discardedPoints = 0;
+    for (const [index, entry] of entries.entries()) {
+        if (
+            placeholderIndexes.has(index) ||
+            entry.rank === effectiveRank
+        ) {
+            discardedPoints += 1;
+            continue;
+        }
+        normalized[String(entry.level)] = entry.rank;
+        effectiveRank = entry.rank;
+    }
+
+    return { ranks: normalized, discardedPoints };
+}
+
+function createSkillNotebookAutomatedResetFallbackHistory(
+    effectiveRank,
+    currentLevel
+) {
+    if (
+        effectiveRank === "untrained" ||
+        !Number.isInteger(currentLevel) ||
+        currentLevel < 1
+    ) {
+        return {};
+    }
+
+    const fallbackPoints = {
+        trained: [[1, "trained"]],
+        expert: [
+            [1, "trained"],
+            [2, "expert"],
+        ],
+        master: [
+            [1, "trained"],
+            [2, "expert"],
+            [7, "master"],
+        ],
+        legendary: [
+            [1, "trained"],
+            [2, "expert"],
+            [7, "master"],
+            [15, "legendary"],
+        ],
+    };
+    const ranks = Object.fromEntries(
+        (fallbackPoints[effectiveRank] ?? [])
+            .filter(([level]) => level <= currentLevel)
+            .map(([level, rank]) => [String(level), rank])
+    );
+
+    if (
+        getSkillNotebookEffectiveRank(ranks, currentLevel) !==
+        effectiveRank
+    ) {
+        setSkillNotebookExternalRankPoint(
+            ranks,
+            currentLevel,
+            effectiveRank
+        );
+    }
+    return normalizeSkillNotebookAutomatedResetHistory(ranks).ranks;
+}
+
+function getSkillNotebookAutomatedResetBackupRanks(
+    backup,
+    { skill = null, lore = null } = {}
+) {
+    if (!backup || typeof backup !== "object") return null;
+    if (skill) {
+        return backup.skillChangePoints?.[skill] ?? null;
+    }
+    if (!lore || !Array.isArray(backup.loreChangePoints)) {
+        return null;
+    }
+
+    const backupLore = backup.loreChangePoints.find(
+        (entry) =>
+            (lore.itemId && entry?.itemId === lore.itemId) ||
+            (lore.itemUuid && entry?.itemUuid === lore.itemUuid) ||
+            entry?.id === lore.id
+    );
+    return backupLore?.ranks ?? null;
+}
+
+function restoreSkillNotebookAutomatedResetHistory({
+    effectiveRank,
+    currentLevel,
+    backups,
+    skill = null,
+    lore = null,
+}) {
+    if (effectiveRank === "untrained") return {};
+
+    const candidates = backups
+        .map((backup, sourceIndex) => {
+            const backupRanks =
+                getSkillNotebookAutomatedResetBackupRanks(backup, {
+                    skill,
+                    lore,
+                });
+            if (!backupRanks) return null;
+
+            const normalized =
+                normalizeSkillNotebookAutomatedResetHistory(
+                    backupRanks
+                );
+            if (
+                Object.keys(normalized.ranks).length === 0 ||
+                getSkillNotebookEffectiveRank(
+                    normalized.ranks,
+                    currentLevel
+                ) !== effectiveRank
+            ) {
+                return null;
+            }
+            return {
+                ...normalized,
+                sourceIndex,
+            };
+        })
+        .filter(Boolean)
+        .sort(
+            (left, right) =>
+                left.discardedPoints - right.discardedPoints ||
+                left.sourceIndex - right.sourceIndex
+        );
+
+    return (
+        candidates[0]?.ranks ??
+        createSkillNotebookAutomatedResetFallbackHistory(
+            effectiveRank,
+            currentLevel
+        )
+    );
+}
+
+function normalizeSkillNotebookAutomatedData(source) {
+    const raw = source && typeof source === "object" ? source : {};
+    const normalized = {
+        ...foundry.utils.deepClone(raw),
+        ...normalizeSkillNotebookData(raw),
+    };
+    const requiresMigration =
+        Number(raw.version) !==
+        SKILL_NOTEBOOK_AUTOMATED_DATA_VERSION;
+
+    normalized.version = SKILL_NOTEBOOK_AUTOMATED_DATA_VERSION;
+    normalized.skills = Object.fromEntries(
+        Object.entries(normalized.skills).map(([skill, ranks]) => [
+            skill,
+            requiresMigration
+                ? migrateSkillNotebookRanksToChangePoints(ranks)
+                : normalizeSkillNotebookRanks(ranks),
+        ])
+    );
+
+    normalized.initialized = raw.initialized === true;
+    normalized.lores = normalized.lores.map((lore) => {
+        const rawLore = Array.isArray(raw.lores)
+            ? raw.lores.find(
+                  (entry) =>
+                      entry &&
+                      typeof entry === "object" &&
+                      String(entry.id ?? "").trim() === lore.id
+              )
+            : null;
+        return {
+            ...(rawLore && typeof rawLore === "object"
+                ? foundry.utils.deepClone(rawLore)
+                : {}),
+            ...lore,
+            ranks: requiresMigration
+                ? migrateSkillNotebookRanksToChangePoints(lore.ranks)
+                : normalizeSkillNotebookRanks(lore.ranks),
+            itemId: String(rawLore?.itemId ?? "").trim() || null,
+            itemUuid: String(rawLore?.itemUuid ?? "").trim() || null,
+        };
+    });
+    normalized.backup =
+        raw.backup && typeof raw.backup === "object"
+            ? foundry.utils.deepClone(raw.backup)
+            : null;
+
+    return normalized;
+}
+
+function isSkillNotebookAutomatedMigrationNeeded(source) {
+    return (
+        Number(source?.version) !==
+        SKILL_NOTEBOOK_AUTOMATED_DATA_VERSION
+    );
+}
+
+function getSkillNotebookAutomatedUpdateOptions(kind) {
+    return {
+        [MODULE_ID]: {
+            [`skillNotebookAutomated${kind}`]: true,
+        },
+    };
+}
+
+function isSkillNotebookAutomatedUpdate(options, kind) {
+    return Boolean(
+        options?.[MODULE_ID]?.[`skillNotebookAutomated${kind}`]
+    );
+}
+
+function skillNotebookAutomatedChangeTouches(changes, paths) {
+    if (!changes || typeof changes !== "object") return false;
+    const changedKeys = Object.keys(changes);
+    return paths.some((path) => {
+        if (foundry.utils.hasProperty(changes, path)) return true;
+        return changedKeys.some(
+            (key) =>
+                key === path ||
+                key.startsWith(`${path}.`)
+        );
+    });
+}
+
+function getSkillNotebookAutomatedLoreItems(actor) {
+    return actor?.items?.filter((item) => item.type === "lore") ?? [];
+}
+
+function readSkillNotebookAutomatedActorState(actor) {
+    const skills = {};
+    for (const skill of SKILL_NOTEBOOK_SKILLS) {
+        const rank = getSkillNotebookRankFromValue(
+            actor?.system?.skills?.[skill]?.rank
+        );
+        if (!rank) {
+            throw new Error(
+                `Unsupported PF2e skill rank at system.skills.${skill}.rank`
+            );
+        }
+        skills[skill] = rank;
+    }
+
+    const lores = getSkillNotebookAutomatedLoreItems(actor).map((item) => {
+        const rank = getSkillNotebookRankFromValue(
+            item.system?.proficient?.value
+        );
+        if (!rank) {
+            throw new Error(
+                `Unsupported PF2e Lore rank on Item ${item.id}`
+            );
+        }
+        return {
+            itemId: item.id,
+            itemUuid: item.uuid,
+            name: item.name,
+            rank,
+            numericRank: SKILL_NOTEBOOK_RANK_VALUES[rank],
+        };
+    });
+
+    return { skills, lores };
+}
+
+function readSkillNotebookAutomatedResetRankState(actor) {
+    const skills = {};
+    for (const skill of SKILL_NOTEBOOK_SKILLS) {
+        const baseRank = Number(
+            actor?._source?.system?.skills?.[skill]?.rank ?? 0
+        );
+        const effectiveRank = Number(
+            actor?.system?.skills?.[skill]?.rank
+        );
+        skills[skill] = {
+            type: "standard skill",
+            name:
+                actor?.skills?.[skill]?.label ??
+                actor?.system?.skills?.[skill]?.label ??
+                skill,
+            slug: skill,
+            updatePath: `system.skills.${skill}.rank`,
+            baseRank,
+            effectiveRank,
+            effectiveRankName:
+                getSkillNotebookRankFromValue(effectiveRank),
+        };
+    }
+
+    const lores = getSkillNotebookAutomatedLoreItems(actor).map(
+        (item) => {
+            const baseRank = Number(
+                item?._source?.system?.proficient?.value ?? 0
+            );
+            const effectiveRank = Number(
+                item.system?.proficient?.value
+            );
+            return {
+                type: "Lore",
+                name: item.name,
+                slug: item.slug,
+                itemId: item.id,
+                itemUuid: item.uuid,
+                updatePath: "system.proficient.value",
+                baseRank,
+                effectiveRank,
+                effectiveRankName:
+                    getSkillNotebookRankFromValue(effectiveRank),
+            };
+        }
+    );
+
+    return { skills, lores };
+}
+
+function logSkillNotebookAutomatedResetRankFailure(
+    rankState,
+    message =
+        "Skill Notebook Automated reset did not persist the requested base rank."
+) {
+    console.error(
+        `${MODULE_TITLE} | ${message}`,
+        {
+            type: rankState.type,
+            name: rankState.name,
+            slug: rankState.slug,
+            itemId: rankState.itemId,
+            itemUuid: rankState.itemUuid,
+            updatePath: rankState.updatePath,
+            expectedBaseRank:
+                SKILL_NOTEBOOK_RANK_VALUES.untrained,
+            actualBaseRank: rankState.baseRank,
+            actualEffectiveRank: rankState.effectiveRank,
+            actualEffectiveRankName:
+                rankState.effectiveRankName,
+        }
+    );
+}
+
+function mergeSkillNotebookAutomatedActorState(
+    notebook,
+    actorState,
+    level,
+    { skills = true, lores = true } = {}
+) {
+    const before = JSON.stringify(notebook);
+
+    if (skills && level >= 1) {
+        for (const skill of SKILL_NOTEBOOK_SKILLS) {
+            notebook.skills[skill] ??= {};
+            setSkillNotebookExternalRankPoint(
+                notebook.skills[skill],
+                level,
+                actorState.skills[skill]
+            );
+        }
+    }
+
+    if (lores) {
+        const actorLoreIds = new Set(
+            actorState.lores.map((lore) => lore.itemId)
+        );
+        notebook.lores = notebook.lores.filter(
+            (lore) => !lore.itemId || actorLoreIds.has(lore.itemId)
+        );
+
+        const usedIds = new Set(
+            notebook.lores.map((lore) => lore.id)
+        );
+        for (const actorLore of actorState.lores) {
+            let lore = notebook.lores.find(
+                (entry) => entry.itemId === actorLore.itemId
+            );
+            if (!lore) {
+                lore = {
+                    id: createSkillNotebookLoreId(usedIds),
+                    itemId: actorLore.itemId,
+                    itemUuid: actorLore.itemUuid,
+                    name: actorLore.name,
+                    ranks: {},
+                };
+                usedIds.add(lore.id);
+                notebook.lores.push(lore);
+            }
+
+            lore.itemId = actorLore.itemId;
+            lore.itemUuid = actorLore.itemUuid;
+            lore.name = actorLore.name;
+            if (level >= 1) {
+                setSkillNotebookExternalRankPoint(
+                    lore.ranks,
+                    level,
+                    actorLore.rank
+                );
+            }
+        }
+    }
+
+    return before !== JSON.stringify(notebook);
+}
+
+async function saveSkillNotebookAutomatedFlag(actor, notebook) {
+    await actor.update(
+        {
+            [`flags.${MODULE_ID}.${SKILL_NOTEBOOK_AUTOMATED_FLAG}`]:
+                foundry.utils.deepClone(notebook),
+        },
+        getSkillNotebookAutomatedUpdateOptions("FlagSave")
+    );
+}
+
+function showSkillNotebookAutomatedLaunchIssue(key) {
+    const DialogClass = foundry.appv1?.api?.Dialog ?? globalThis.Dialog;
+    const message = localizeModule(key);
+    if (!DialogClass) {
+        console.warn(`${MODULE_TITLE} | ${message}`);
+        return;
+    }
+
+    new DialogClass({
+        title: localizeModule("skillNotebookAutomated.title"),
+        content: `<p>${escapeHtml(message)}</p>`,
+        buttons: {
+            ok: {
+                icon: '<i class="fa-solid fa-check"></i>',
+                label: localizeModule("common.ok"),
+            },
+        },
+        default: "ok",
+    }).render(true);
+}
+
+function promptSkillNotebookAutomatedConfirmation({
+    titleKey,
+    contentKey,
+    confirmKey = "skillNotebookAutomated.confirm",
+}) {
+    const DialogClass = foundry.appv1?.api?.Dialog ?? globalThis.Dialog;
+    if (!DialogClass) return Promise.resolve(false);
+
+    return new Promise((resolve) => {
+        let settled = false;
+        const finish = (value) => {
+            if (settled) return;
+            settled = true;
+            resolve(value);
+        };
+
+        new DialogClass({
+            title: localizeModule(titleKey),
+            content: `<p>${escapeHtml(localizeModule(contentKey))}</p>`,
+            buttons: {
+                confirm: {
+                    icon: '<i class="fa-solid fa-check"></i>',
+                    label: localizeModule(confirmKey),
+                    callback: () => finish(true),
+                },
+                cancel: {
+                    icon: '<i class="fa-solid fa-xmark"></i>',
+                    label: localizeModule("common.cancel"),
+                    callback: () => finish(false),
+                },
+            },
+            default: "cancel",
+            close: () => finish(false),
+        }).render(true);
+    });
+}
+
+function createSkillNotebookAutomatedBackup(actorState) {
+    return {
+        createdAt: Date.now(),
+        skills: Object.fromEntries(
+            SKILL_NOTEBOOK_SKILLS.map((skill) => [
+                skill,
+                SKILL_NOTEBOOK_RANK_VALUES[actorState.skills[skill]],
+            ])
+        ),
+        lores: actorState.lores.map((lore) => ({
+            itemId: lore.itemId,
+            itemUuid: lore.itemUuid,
+            name: lore.name,
+            rank: lore.numericRank,
+        })),
+    };
+}
+
+function createSkillNotebookAutomatedResetBackup(
+    actor,
+    notebook,
+    actorState
+) {
+    return {
+        resetAt: new Date().toISOString(),
+        level: getSkillNotebookActorLevel(actor),
+        actorSkills: foundry.utils.deepClone(actorState.skills),
+        loreItems: actorState.lores.map((lore) => ({
+            itemId: lore.itemId,
+            itemUuid: lore.itemUuid,
+            name: lore.name,
+            rank: lore.rank,
+        })),
+        skillChangePoints: foundry.utils.deepClone(
+            notebook.skills
+        ),
+        loreChangePoints: foundry.utils.deepClone(
+            notebook.lores
+        ),
+        notes: notebook.notes,
+    };
+}
+
+async function initializeSkillNotebookAutomated(actor, notebook) {
+    let actorState;
+    try {
+        actorState = readSkillNotebookAutomatedActorState(actor);
+    } catch (error) {
+        console.error(
+            `${MODULE_TITLE} | Unsupported PF2e Skill Notebook structure.`,
+            error
+        );
+        ui.notifications.error(
+            localizeModule("skillNotebookAutomated.unsupportedStructure")
+        );
+        return null;
+    }
+
+    const level = getSkillNotebookActorLevel(actor);
+    if (level <= 1) {
+        mergeSkillNotebookAutomatedActorState(
+            notebook,
+            actorState,
+            Math.max(level, 1)
+        );
+        notebook.initialized = true;
+        try {
+            await saveSkillNotebookAutomatedFlag(actor, notebook);
+            return notebook;
+        } catch (error) {
+            console.error(
+                `${MODULE_TITLE} | Failed to initialize Skill Notebook Automated.`,
+                error
+            );
+            ui.notifications.error(
+                localizeModule("skillNotebookAutomated.saveFailed")
+            );
+            return null;
+        }
+    }
+
+    const confirmed = await promptSkillNotebookAutomatedConfirmation({
+        titleKey: "skillNotebookAutomated.initializeTitle",
+        contentKey: "skillNotebookAutomated.initializeText",
+    });
+    if (!confirmed) return null;
+
+    try {
+        notebook.backup ??=
+            createSkillNotebookAutomatedBackup(actorState);
+        await saveSkillNotebookAutomatedFlag(actor, notebook);
+    } catch (error) {
+        console.error(
+            `${MODULE_TITLE} | Failed to back up Skill Notebook ranks.`,
+            error
+        );
+        ui.notifications.error(
+            localizeModule("skillNotebookAutomated.backupFailed")
+        );
+        return null;
+    }
+
+    const skillUpdates = Object.fromEntries(
+        SKILL_NOTEBOOK_SKILLS.map((skill) => [
+            `system.skills.${skill}.rank`,
+            SKILL_NOTEBOOK_RANK_VALUES.untrained,
+        ])
+    );
+
+    try {
+        await actor.update(
+            skillUpdates,
+            getSkillNotebookAutomatedUpdateOptions("ActorSync")
+        );
+    } catch (error) {
+        console.error(
+            `${MODULE_TITLE} | Failed to reset PF2e skill ranks.`,
+            error
+        );
+        ui.notifications.error(
+            localizeModule("skillNotebookAutomated.actorUpdateFailed")
+        );
+        return null;
+    }
+
+    const loreUpdates = actorState.lores.map((lore) => ({
+        _id: lore.itemId,
+        "system.proficient.value":
+            SKILL_NOTEBOOK_RANK_VALUES.untrained,
+    }));
+    if (loreUpdates.length > 0) {
+        try {
+            await actor.updateEmbeddedDocuments(
+                "Item",
+                loreUpdates,
+                getSkillNotebookAutomatedUpdateOptions("LoreSync")
+            );
+        } catch (error) {
+            console.error(
+                `${MODULE_TITLE} | Failed to reset PF2e Lore ranks.`,
+                error
+            );
+            ui.notifications.error(
+                localizeModule("skillNotebookAutomated.loreUpdateFailed")
+            );
+            return null;
+        }
+    }
+
+    for (const skill of SKILL_NOTEBOOK_SKILLS) {
+        notebook.skills[skill] = {};
+    }
+
+    const usedIds = new Set();
+    notebook.lores = actorState.lores.map((lore) => {
+        const id = createSkillNotebookLoreId(usedIds);
+        usedIds.add(id);
+        return {
+            id,
+            itemId: lore.itemId,
+            itemUuid: lore.itemUuid,
+            name: lore.name,
+            ranks: {},
+        };
+    });
+    notebook.initialized = true;
+
+    try {
+        await saveSkillNotebookAutomatedFlag(actor, notebook);
+        return notebook;
+    } catch (error) {
+        console.error(
+            `${MODULE_TITLE} | Failed to save initialized Skill Notebook Automated.`,
+            error
+        );
+        ui.notifications.error(
+            localizeModule("skillNotebookAutomated.saveFailed")
+        );
+        return null;
+    }
+}
+
+class SkillNotebookAutomatedApplication extends FormApplicationBase {
+    constructor(actor, notebook, options = {}) {
+        super(actor, {
+            ...options,
+            id: `olegs-qol-skill-notebook-automated-${actor.id}`,
+        });
+        this.actor = actor;
+        this.notebook = normalizeSkillNotebookAutomatedData(notebook);
+        this.displayedLevel = null;
+        this.saveTimer = null;
+        this.savePromise = Promise.resolve();
+        this.operationPromise = Promise.resolve();
+        this.loreNameTimers = new Map();
+        this.revision = 0;
+        this.savedRevision = 0;
+        this.dirty = false;
+        this.renderPending = false;
+        this._isAutomatedNotebookClosing = false;
+        this._isAutomatedNotebookResetting = false;
+        this._resetSkillsListenerRoot = null;
+        this._boundResetSkillsClick =
+            this.handleResetSkillsClick.bind(this);
+        this.structureWarningShown = false;
+    }
+
+    static get defaultOptions() {
+        return foundry.utils.mergeObject(super.defaultOptions, {
+            id: "olegs-qol-skill-notebook-automated",
+            classes: [
+                "olegs-qol",
+                "skill-notebook-window",
+                "skill-notebook-automated-window",
+            ],
+            template: `modules/${MODULE_ID}/templates/skill-notebook.hbs`,
+            width: 900,
+            height: 680,
+            resizable: true,
+            closeOnSubmit: false,
+            submitOnChange: false,
+            submitOnClose: false,
+        });
+    }
+
+    get title() {
+        return localizeModule("skillNotebookAutomated.windowTitle", {
+            actor: this.actor.name,
+        });
+    }
+
+    getData(options = {}) {
+        const data = super.getData(options);
+        const language = getModuleLanguage();
+        const level = getSkillNotebookActorLevel(this.actor);
+        const levels = Array.from({ length: level }, (_, index) => index + 1);
+        this.displayedLevel = level;
+
+        const skills = SKILL_NOTEBOOK_SKILLS.map((skill) => {
+            const name = `${skill.charAt(0).toUpperCase()}${skill.slice(1)}`;
+            return {
+                key: skill,
+                name,
+                cells: getSkillNotebookAutomatedCells(
+                    this.notebook.skills[skill],
+                    levels,
+                    name,
+                    language
+                ),
+            };
+        });
+        const lores = this.notebook.lores.map((lore) => ({
+            id: lore.id,
+            name: lore.name,
+            cells: getSkillNotebookAutomatedCells(
+                lore.ranks,
+                levels,
+                lore.name || "Lore",
+                language
+            ),
+        }));
+
+        return {
+            ...data,
+            levels,
+            levelCount: Math.max(level, 1),
+            skills,
+            lores,
+            notes: this.notebook.notes,
+            isSkillNotebookAutomated: true,
+            notesId:
+                `olegs-qol-skill-notebook-automated-notes-${this.actor.id}`,
+            i18n: moduleTranslations[language] ??
+                moduleTranslations[DEFAULT_MODULE_LANGUAGE],
+        };
+    }
+
+    activateListeners(html) {
+        super.activateListeners(html);
+        const root = html?.[0] ?? html;
+        if (!root) return;
+
+        root.addEventListener("submit", (event) => event.preventDefault());
+
+        root.querySelectorAll("select[data-skill]").forEach((select) => {
+            select.addEventListener("change", (event) => {
+                void this.handleSkillRankChange(
+                    event.currentTarget.dataset.skill,
+                    Number(event.currentTarget.dataset.level),
+                    event.currentTarget.value
+                );
+            });
+        });
+
+        root.querySelectorAll("select[data-lore-id]").forEach((select) => {
+            select.addEventListener("change", (event) => {
+                void this.handleLoreRankChange(
+                    event.currentTarget.dataset.loreId,
+                    Number(event.currentTarget.dataset.level),
+                    event.currentTarget.value
+                );
+            });
+        });
+
+        root.querySelectorAll("input[data-lore-name]").forEach((input) => {
+            input.addEventListener("input", (event) => {
+                const lore = this.notebook.lores.find(
+                    (entry) => entry.id ===
+                        event.currentTarget.dataset.loreName
+                );
+                if (!lore) return;
+                lore.name = event.currentTarget.value;
+                this.markDirty();
+                this.scheduleLoreNameSync(lore.id);
+            });
+        });
+
+        root.querySelector("textarea[data-notes]")?.addEventListener(
+            "input",
+            (event) => {
+                this.notebook.notes = event.currentTarget.value;
+                this.markDirty();
+            }
+        );
+
+        root.querySelector("[data-action='add-lore']")?.addEventListener(
+            "click",
+            (event) => {
+                event.preventDefault();
+                const usedIds = new Set(
+                    this.notebook.lores.map((lore) => lore.id)
+                );
+                this.notebook.lores.push({
+                    id: createSkillNotebookLoreId(usedIds),
+                    itemId: null,
+                    itemUuid: null,
+                    name: "",
+                    ranks: {},
+                });
+                this.markDirty();
+                this.requestRender();
+            }
+        );
+
+        root.querySelectorAll("[data-action='delete-lore']").forEach(
+            (button) => {
+                button.addEventListener("click", (event) => {
+                    event.preventDefault();
+                    void this.handleLoreDeletion(
+                        event.currentTarget.dataset.loreId
+                    );
+                });
+            }
+        );
+
+        this._resetSkillsListenerRoot?.removeEventListener(
+            "click",
+            this._boundResetSkillsClick
+        );
+        root.removeEventListener(
+            "click",
+            this._boundResetSkillsClick
+        );
+        root.addEventListener(
+            "click",
+            this._boundResetSkillsClick
+        );
+        this._resetSkillsListenerRoot = root;
+    }
+
+    queueOperation(operation) {
+        this.operationPromise = this.operationPromise
+            .catch(() => undefined)
+            .then(operation);
+        return this.operationPromise;
+    }
+
+    setNotebookRank(ranks, level, rank) {
+        if (SKILL_NOTEBOOK_RANKS.includes(rank) && rank !== "") {
+            ranks[String(level)] = rank;
+        } else {
+            delete ranks[String(level)];
+        }
+    }
+
+    markDirty() {
+        this.revision += 1;
+        this.dirty = true;
+        if (this.saveTimer) clearTimeout(this.saveTimer);
+        this.saveTimer = setTimeout(() => {
+            this.saveTimer = null;
+            void this.flushFlag();
+        }, SKILL_NOTEBOOK_SAVE_DELAY_MS);
+    }
+
+    async flushFlag() {
+        if (this.saveTimer) {
+            clearTimeout(this.saveTimer);
+            this.saveTimer = null;
+        }
+        if (!this.dirty) {
+            await this.savePromise;
+            return;
+        }
+
+        this.dirty = false;
+        this.savePromise = this.savePromise
+            .catch(() => undefined)
+            .then(async () => {
+                if (!canUserModifySkillNotebookActor(this.actor)) {
+                    throw new Error("Actor update permission was lost.");
+                }
+                const savingRevision = this.revision;
+                const snapshot = foundry.utils.deepClone(this.notebook);
+                await saveSkillNotebookAutomatedFlag(
+                    this.actor,
+                    snapshot
+                );
+                this.savedRevision = savingRevision;
+                this.dirty = this.revision !== savingRevision;
+            })
+            .catch((error) => {
+                this.dirty = true;
+                console.error(
+                    `${MODULE_TITLE} | Failed to save Skill Notebook Automated.`,
+                    error
+                );
+                ui.notifications.error(
+                    localizeModule("skillNotebookAutomated.saveFailed")
+                );
+            });
+
+        await this.savePromise;
+    }
+
+    requestRender() {
+        if (
+            this._isAutomatedNotebookClosing ||
+            !this.rendered ||
+            this.renderPending
+        ) {
+            return;
+        }
+        this.renderPending = true;
+        queueMicrotask(() => {
+            this.renderPending = false;
+            if (
+                !this._isAutomatedNotebookClosing &&
+                this.rendered
+            ) {
+                this.render(false);
+            }
+        });
+    }
+
+    showStructureError(error) {
+        console.error(
+            `${MODULE_TITLE} | Unsupported PF2e Skill Notebook structure.`,
+            error
+        );
+        if (this.structureWarningShown) return;
+        this.structureWarningShown = true;
+        ui.notifications.error(
+            localizeModule("skillNotebookAutomated.unsupportedStructure")
+        );
+    }
+
+    async synchronizeFromActor({
+        save = true,
+        render = true,
+        preservePendingLoreNames = true,
+    } = {}) {
+        return this.queueOperation(async () => {
+            if (this._isAutomatedNotebookClosing) return false;
+
+            let actorState;
+            try {
+                actorState =
+                    readSkillNotebookAutomatedActorState(this.actor);
+            } catch (error) {
+                this.showStructureError(error);
+                return false;
+            }
+
+            const level = getSkillNotebookActorLevel(this.actor);
+            const levelChanged = this.displayedLevel !== level;
+            const pendingLoreNames = preservePendingLoreNames
+                ? new Map(
+                      Array.from(this.loreNameTimers.keys())
+                          .map((loreId) => {
+                              const lore = this.notebook.lores.find(
+                                  (entry) => entry.id === loreId
+                              );
+                              return lore
+                                  ? [loreId, lore.name]
+                                  : null;
+                          })
+                          .filter(Boolean)
+                  )
+                : new Map();
+            const changed = mergeSkillNotebookAutomatedActorState(
+                this.notebook,
+                actorState,
+                level
+            );
+            for (const [loreId, name] of pendingLoreNames) {
+                const lore = this.notebook.lores.find(
+                    (entry) => entry.id === loreId
+                );
+                if (lore) lore.name = name;
+            }
+            if (changed && save) {
+                this.markDirty();
+                await this.flushFlag();
+            }
+            if (render && (changed || levelChanged)) {
+                this.requestRender();
+            }
+            return changed || levelChanged;
+        });
+    }
+
+    async handleSkillRankChange(skill, level, rank) {
+        if (!SKILL_NOTEBOOK_SKILLS.includes(skill)) return;
+        const currentLevel = getSkillNotebookActorLevel(this.actor);
+        if (
+            !Number.isInteger(level) ||
+            level < 1 ||
+            level > currentLevel ||
+            !SKILL_NOTEBOOK_RANKS.includes(rank)
+        ) {
+            await this.synchronizeFromActor();
+            return;
+        }
+
+        await this.queueOperation(async () => {
+            this.notebook.skills[skill] ??= {};
+            const ranks = this.notebook.skills[skill];
+            const previousRanks = foundry.utils.deepClone(ranks);
+            try {
+                this.setNotebookRank(ranks, level, rank);
+                const desiredRank = getSkillNotebookEffectiveRank(
+                    ranks,
+                    currentLevel
+                );
+                let actualRank = getSkillNotebookRankFromValue(
+                    this.actor.system?.skills?.[skill]?.rank
+                );
+                if (!actualRank) {
+                    throw new Error(
+                        `PF2e did not expose the current ${skill} rank.`
+                    );
+                }
+
+                if (actualRank !== desiredRank) {
+                    await this.actor.update(
+                        {
+                            [`system.skills.${skill}.rank`]:
+                                SKILL_NOTEBOOK_RANK_VALUES[desiredRank],
+                        },
+                        getSkillNotebookAutomatedUpdateOptions("ActorSync")
+                    );
+                    actualRank = getSkillNotebookRankFromValue(
+                        this.actor.system?.skills?.[skill]?.rank
+                    );
+                    if (!actualRank) {
+                        throw new Error(
+                            `PF2e did not expose the updated ${skill} rank.`
+                        );
+                    }
+                }
+
+                if (actualRank !== desiredRank) {
+                    setSkillNotebookExternalRankPoint(
+                        ranks,
+                        currentLevel,
+                        actualRank
+                    );
+                }
+                this.markDirty();
+                await this.flushFlag();
+                this.requestRender();
+            } catch (error) {
+                this.notebook.skills[skill] = previousRanks;
+                this.requestRender();
+                console.error(
+                    `${MODULE_TITLE} | Failed to update PF2e skill rank.`,
+                    error
+                );
+                ui.notifications.error(
+                    localizeModule(
+                        "skillNotebookAutomated.actorUpdateFailed"
+                    )
+                );
+                void this.synchronizeFromActor();
+            }
+        });
+    }
+
+    async handleLoreRankChange(loreId, level, rank) {
+        const lore = this.notebook.lores.find(
+            (entry) => entry.id === loreId
+        );
+        if (!lore) return;
+
+        const currentLevel = getSkillNotebookActorLevel(this.actor);
+        if (
+            !Number.isInteger(level) ||
+            level < 1 ||
+            level > currentLevel ||
+            !SKILL_NOTEBOOK_RANKS.includes(rank)
+        ) {
+            await this.synchronizeFromActor();
+            return;
+        }
+
+        if (!lore.itemId) {
+            this.setNotebookRank(lore.ranks, level, rank);
+            this.markDirty();
+            this.requestRender();
+            return;
+        }
+
+        await this.queueOperation(async () => {
+            const item = this.actor.items.get(lore.itemId);
+            if (!item || item.type !== "lore") {
+                void this.synchronizeFromActor();
+                return;
+            }
+
+            const previousRanks = foundry.utils.deepClone(lore.ranks);
+            try {
+                this.setNotebookRank(lore.ranks, level, rank);
+                const desiredRank = getSkillNotebookEffectiveRank(
+                    lore.ranks,
+                    currentLevel
+                );
+                let actualRank = getSkillNotebookRankFromValue(
+                    item.system?.proficient?.value
+                );
+                if (!actualRank) {
+                    throw new Error(
+                        "PF2e did not expose the current Lore rank."
+                    );
+                }
+
+                if (actualRank !== desiredRank) {
+                    await item.update(
+                        {
+                            "system.proficient.value":
+                                SKILL_NOTEBOOK_RANK_VALUES[desiredRank],
+                        },
+                        getSkillNotebookAutomatedUpdateOptions("LoreSync")
+                    );
+                    actualRank = getSkillNotebookRankFromValue(
+                        item.system?.proficient?.value
+                    );
+                    if (!actualRank) {
+                        throw new Error(
+                            "PF2e did not expose the updated Lore rank."
+                        );
+                    }
+                }
+
+                if (actualRank !== desiredRank) {
+                    setSkillNotebookExternalRankPoint(
+                        lore.ranks,
+                        currentLevel,
+                        actualRank
+                    );
+                }
+                this.markDirty();
+                await this.flushFlag();
+                this.requestRender();
+            } catch (error) {
+                lore.ranks = previousRanks;
+                this.requestRender();
+                console.error(
+                    `${MODULE_TITLE} | Failed to update PF2e Lore rank.`,
+                    error
+                );
+                ui.notifications.error(
+                    localizeModule(
+                        "skillNotebookAutomated.loreUpdateFailed"
+                    )
+                );
+                void this.synchronizeFromActor();
+            }
+        });
+    }
+
+    setResetControlsDisabled(disabled) {
+        const element = this.element;
+        const root = element?.[0] ?? element;
+        root?.querySelectorAll(
+            "button, input, select, textarea"
+        ).forEach((control) => {
+            control.disabled = disabled;
+        });
+    }
+
+    handleResetSkillsClick(event) {
+        const button = event.target?.closest?.(
+            "[data-action='reset-skills']"
+        );
+        if (
+            !button ||
+            !event.currentTarget.contains(button)
+        ) {
+            return;
+        }
+
+        button.disabled = true;
+        void this.handleSkillsReset()
+            .catch((error) => {
+                console.error(
+                    `${MODULE_TITLE} | Unexpected Skill Notebook Automated reset error.`,
+                    error
+                );
+                ui.notifications.error(
+                    localizeModule(
+                        "skillNotebookAutomated.resetFailed"
+                    )
+                );
+            })
+            .finally(() => {
+                if (button.isConnected) button.disabled = false;
+            });
+    }
+
+    async handleSkillsReset() {
+        if (
+            this._isAutomatedNotebookClosing ||
+            this._isAutomatedNotebookResetting
+        ) {
+            return false;
+        }
+
+        this._isAutomatedNotebookResetting = true;
+        let controlsDisabled = false;
+        try {
+            const confirmed =
+                await promptSkillNotebookAutomatedConfirmation({
+                    titleKey:
+                        "skillNotebookAutomated.resetTitle",
+                    contentKey:
+                        "skillNotebookAutomated.resetText",
+                    confirmKey:
+                        "skillNotebookAutomated.resetConfirm",
+                });
+            if (
+                !confirmed ||
+                this._isAutomatedNotebookClosing
+            ) {
+                return false;
+            }
+
+            this.setResetControlsDisabled(true);
+            controlsDisabled = true;
+            await this.flushLoreNameSynchronizations();
+            await this.operationPromise;
+            await this.flushFlag();
+            if (this.dirty) {
+                throw new Error(
+                    "Pending Skill Notebook Automated data was not saved."
+                );
+            }
+
+            await this.queueOperation(async () => {
+                const actorState =
+                    readSkillNotebookAutomatedActorState(this.actor);
+                const previousResetBackup =
+                    this.notebook.lastResetBackup &&
+                    typeof this.notebook.lastResetBackup === "object"
+                        ? foundry.utils.deepClone(
+                              this.notebook.lastResetBackup
+                          )
+                        : null;
+                const currentResetBackup =
+                    createSkillNotebookAutomatedResetBackup(
+                        this.actor,
+                        this.notebook,
+                        actorState
+                    );
+                const notebookWithBackup =
+                    foundry.utils.deepClone(this.notebook);
+                notebookWithBackup.lastResetBackup =
+                    currentResetBackup;
+
+                await saveSkillNotebookAutomatedFlag(
+                    this.actor,
+                    notebookWithBackup
+                );
+                this.notebook = notebookWithBackup;
+                this.revision += 1;
+                this.savedRevision = this.revision;
+                this.dirty = false;
+
+                const skillUpdates = Object.fromEntries(
+                    SKILL_NOTEBOOK_SKILLS.map((skill) => [
+                        `system.skills.${skill}.rank`,
+                        SKILL_NOTEBOOK_RANK_VALUES.untrained,
+                    ])
+                );
+                await this.actor.update(
+                    skillUpdates,
+                    getSkillNotebookAutomatedUpdateOptions(
+                        "ActorSync"
+                    )
+                );
+
+                const loreUpdates = actorState.lores.map((lore) => ({
+                    _id: lore.itemId,
+                    "system.proficient.value":
+                        SKILL_NOTEBOOK_RANK_VALUES.untrained,
+                }));
+                if (loreUpdates.length > 0) {
+                    await this.actor.updateEmbeddedDocuments(
+                        "Item",
+                        loreUpdates,
+                        getSkillNotebookAutomatedUpdateOptions(
+                            "LoreSync"
+                        )
+                    );
+                }
+
+                const updatedRankState =
+                    readSkillNotebookAutomatedResetRankState(
+                        this.actor
+                    );
+                const failedRanks = [
+                    ...Object.values(updatedRankState.skills),
+                    ...updatedRankState.lores,
+                ].filter(
+                    (rankState) =>
+                        rankState.baseRank !==
+                        SKILL_NOTEBOOK_RANK_VALUES.untrained
+                );
+                if (failedRanks.length > 0) {
+                    for (const rankState of failedRanks) {
+                        logSkillNotebookAutomatedResetRankFailure(
+                            rankState
+                        );
+                    }
+                    throw new Error(
+                        `PF2e did not persist ${failedRanks.length} requested Untrained base rank(s).`
+                    );
+                }
+
+                const resetNotebook =
+                    foundry.utils.deepClone(this.notebook);
+                const currentLevel =
+                    getSkillNotebookActorLevel(this.actor);
+                const historyBackups = [
+                    currentResetBackup,
+                    previousResetBackup,
+                ].filter(Boolean);
+                resetNotebook.version =
+                    SKILL_NOTEBOOK_AUTOMATED_DATA_VERSION;
+                resetNotebook.initialized = true;
+                resetNotebook.skills = Object.fromEntries(
+                    SKILL_NOTEBOOK_SKILLS.map((skill) => {
+                        const rankState =
+                            updatedRankState.skills[skill];
+                        if (!rankState.effectiveRankName) {
+                            logSkillNotebookAutomatedResetRankFailure(
+                                rankState,
+                                "PF2e exposed an unsupported effective rank after the Skill Notebook Automated reset."
+                            );
+                            throw new Error(
+                                `PF2e exposed an unsupported effective rank for ${skill}.`
+                            );
+                        }
+                        if (
+                            rankState.effectiveRankName ===
+                            "untrained"
+                        ) {
+                            return [skill, {}];
+                        }
+
+                        const ranks =
+                            restoreSkillNotebookAutomatedResetHistory({
+                                effectiveRank:
+                                    rankState.effectiveRankName,
+                                currentLevel,
+                                backups: historyBackups,
+                                skill,
+                            });
+                        return [skill, ranks];
+                    })
+                );
+                const updatedLoreRanks = new Map(
+                    updatedRankState.lores.map((rankState) => [
+                        rankState.itemId,
+                        rankState,
+                    ])
+                );
+                resetNotebook.lores = resetNotebook.lores.map(
+                    (lore) => {
+                        const rankState = updatedLoreRanks.get(
+                            lore.itemId
+                        );
+                        if (!rankState) {
+                            return {
+                                ...lore,
+                                ranks: {},
+                            };
+                        }
+                        if (!rankState.effectiveRankName) {
+                            logSkillNotebookAutomatedResetRankFailure(
+                                rankState,
+                                "PF2e exposed an unsupported effective rank after the Skill Notebook Automated reset."
+                            );
+                            throw new Error(
+                                `PF2e exposed an unsupported effective rank for Lore Item ${rankState.itemId}.`
+                            );
+                        }
+                        if (
+                            rankState.effectiveRankName ===
+                            "untrained"
+                        ) {
+                            return {
+                                ...lore,
+                                ranks: {},
+                            };
+                        }
+
+                        const ranks =
+                            restoreSkillNotebookAutomatedResetHistory({
+                                effectiveRank:
+                                    rankState.effectiveRankName,
+                                currentLevel,
+                                backups: historyBackups,
+                                lore,
+                            });
+                        return {
+                            ...lore,
+                            ranks,
+                        };
+                    }
+                );
+
+                await saveSkillNotebookAutomatedFlag(
+                    this.actor,
+                    resetNotebook
+                );
+                this.notebook = resetNotebook;
+                this.revision += 1;
+                this.savedRevision = this.revision;
+                this.dirty = false;
+                this.requestRender();
+            });
+            return true;
+        } catch (error) {
+            console.error(
+                `${MODULE_TITLE} | Failed to reset Skill Notebook Automated.`,
+                error
+            );
+            ui.notifications.error(
+                localizeModule(
+                    "skillNotebookAutomated.resetFailed"
+                )
+            );
+            await this.synchronizeFromActor({
+                preservePendingLoreNames: false,
+            });
+            return false;
+        } finally {
+            this._isAutomatedNotebookResetting = false;
+            if (
+                controlsDisabled &&
+                !this._isAutomatedNotebookClosing
+            ) {
+                this.setResetControlsDisabled(false);
+            }
+        }
+    }
+
+    scheduleLoreNameSync(loreId) {
+        const existing = this.loreNameTimers.get(loreId);
+        if (existing) clearTimeout(existing);
+        const timer = setTimeout(() => {
+            this.loreNameTimers.delete(loreId);
+            void this.synchronizeLoreName(loreId);
+        }, SKILL_NOTEBOOK_LORE_NAME_DELAY_MS);
+        this.loreNameTimers.set(loreId, timer);
+    }
+
+    async synchronizeLoreName(loreId) {
+        return this.queueOperation(async () => {
+            const lore = this.notebook.lores.find(
+                (entry) => entry.id === loreId
+            );
+            if (!lore) return;
+
+            const desiredName = lore.name.trim();
+            if (!desiredName) return;
+
+            if (!lore.itemId) {
+                try {
+                    const [item] = await this.actor.createEmbeddedDocuments(
+                        "Item",
+                        [
+                            {
+                                name: desiredName,
+                                type: "lore",
+                                system: {
+                                    proficient: {
+                                        value:
+                                            SKILL_NOTEBOOK_RANK_VALUES
+                                                .untrained,
+                                    },
+                                },
+                            },
+                        ],
+                        getSkillNotebookAutomatedUpdateOptions("LoreSync")
+                    );
+                    if (!item || item.type !== "lore") {
+                        throw new Error(
+                            "PF2e did not return the created Lore Item."
+                        );
+                    }
+                    lore.itemId = item.id;
+                    lore.itemUuid = item.uuid;
+                    if (lore.name.trim() === desiredName) {
+                        lore.name = item.name;
+                    }
+                    const currentLevel =
+                        getSkillNotebookActorLevel(this.actor);
+                    if (currentLevel >= 1) {
+                        setSkillNotebookExternalRankPoint(
+                            lore.ranks,
+                            currentLevel,
+                            "untrained"
+                        );
+                    }
+                    this.markDirty();
+                    await this.flushFlag();
+                    this.requestRender();
+                } catch (error) {
+                    console.error(
+                        `${MODULE_TITLE} | Failed to create PF2e Lore Item.`,
+                        error
+                    );
+                    ui.notifications.error(
+                        localizeModule(
+                            "skillNotebookAutomated.loreCreateFailed"
+                        )
+                    );
+                }
+                return;
+            }
+
+            const item = this.actor.items.get(lore.itemId);
+            if (!item || item.type !== "lore") {
+                void this.synchronizeFromActor();
+                return;
+            }
+            if (item.name === desiredName) return;
+
+            try {
+                await item.update(
+                    { name: desiredName },
+                    getSkillNotebookAutomatedUpdateOptions("LoreSync")
+                );
+                if (lore.name.trim() === desiredName) {
+                    lore.name = item.name;
+                } else {
+                    this.scheduleLoreNameSync(lore.id);
+                }
+                this.markDirty();
+                await this.flushFlag();
+                this.requestRender();
+            } catch (error) {
+                lore.name = item.name;
+                this.markDirty();
+                await this.flushFlag();
+                this.requestRender();
+                console.error(
+                    `${MODULE_TITLE} | Failed to rename PF2e Lore Item.`,
+                    error
+                );
+                ui.notifications.error(
+                    localizeModule(
+                        "skillNotebookAutomated.loreRenameFailed"
+                    )
+                );
+            }
+        });
+    }
+
+    async handleLoreDeletion(loreId) {
+        const lore = this.notebook.lores.find(
+            (entry) => entry.id === loreId
+        );
+        if (!lore) return;
+
+        const isUnsavedEmpty =
+            !lore.itemId &&
+            lore.name.trim() === "" &&
+            Object.keys(lore.ranks).length === 0;
+        if (
+            !isUnsavedEmpty &&
+            !(await promptSkillNotebookAutomatedConfirmation({
+                titleKey: "skillNotebookAutomated.deleteLoreTitle",
+                contentKey: "skillNotebookAutomated.deleteLoreText",
+            }))
+        ) {
+            return;
+        }
+        if (this._isAutomatedNotebookClosing) return;
+
+        const timer = this.loreNameTimers.get(lore.id);
+        if (timer) {
+            clearTimeout(timer);
+            this.loreNameTimers.delete(lore.id);
+        }
+
+        await this.queueOperation(async () => {
+            try {
+                if (lore.itemId) {
+                    const item = this.actor.items.get(lore.itemId);
+                    if (item?.type === "lore") {
+                        await this.actor.deleteEmbeddedDocuments(
+                            "Item",
+                            [item.id],
+                            getSkillNotebookAutomatedUpdateOptions(
+                                "LoreSync"
+                            )
+                        );
+                    }
+                }
+                this.notebook.lores = this.notebook.lores.filter(
+                    (entry) => entry.id !== lore.id
+                );
+                this.markDirty();
+                await this.flushFlag();
+                this.requestRender();
+            } catch (error) {
+                console.error(
+                    `${MODULE_TITLE} | Failed to delete PF2e Lore Item.`,
+                    error
+                );
+                ui.notifications.error(
+                    localizeModule(
+                        "skillNotebookAutomated.loreDeleteFailed"
+                    )
+                );
+            }
+        });
+    }
+
+    async flushLoreNameSynchronizations() {
+        const loreIds = Array.from(this.loreNameTimers.keys());
+        for (const timer of this.loreNameTimers.values()) {
+            clearTimeout(timer);
+        }
+        this.loreNameTimers.clear();
+        for (const loreId of loreIds) {
+            await this.synchronizeLoreName(loreId);
+        }
+    }
+
+    async _updateObject() {
+        await this.flushLoreNameSynchronizations();
+        await this.operationPromise;
+        await this.flushFlag();
+    }
+
+    async close(options = {}) {
+        if (this._isAutomatedNotebookClosing) return this;
+        this._isAutomatedNotebookClosing = true;
+        this._resetSkillsListenerRoot?.removeEventListener(
+            "click",
+            this._boundResetSkillsClick
+        );
+        this._resetSkillsListenerRoot = null;
+        await this.flushLoreNameSynchronizations();
+        await this.operationPromise;
+        await this.flushFlag();
+        if (
+            skillNotebookAutomatedApplications.get(this.actor.uuid) ===
+            this
+        ) {
+            skillNotebookAutomatedApplications.delete(this.actor.uuid);
+        }
+        return super.close(options);
+    }
+}
+
+function queueSkillNotebookAutomatedExternalSynchronization(
+    actor,
+    { skills = true, lores = true } = {}
+) {
+    if (
+        actor?.type !== "character" ||
+        !canUserModifySkillNotebookActor(actor)
+    ) {
+        return Promise.resolve(false);
+    }
+
+    const actorUuid = actor.uuid;
+    const previous =
+        skillNotebookAutomatedExternalSynchronizations.get(actorUuid) ??
+        Promise.resolve();
+    const synchronization = previous
+        .catch(() => undefined)
+        .then(async () => {
+            const raw = actor.getFlag(
+                MODULE_ID,
+                SKILL_NOTEBOOK_AUTOMATED_FLAG
+            );
+            if (raw?.initialized !== true) return false;
+
+            const migrationNeeded =
+                isSkillNotebookAutomatedMigrationNeeded(raw);
+            const notebook =
+                normalizeSkillNotebookAutomatedData(raw);
+            const actorState =
+                readSkillNotebookAutomatedActorState(actor);
+            const changed = mergeSkillNotebookAutomatedActorState(
+                notebook,
+                actorState,
+                getSkillNotebookActorLevel(actor),
+                { skills, lores }
+            );
+            if (migrationNeeded || changed) {
+                await saveSkillNotebookAutomatedFlag(actor, notebook);
+            }
+            return migrationNeeded || changed;
+        })
+        .catch((error) => {
+            console.error(
+                `${MODULE_TITLE} | Failed to track an external Skill Notebook Automated change.`,
+                error
+            );
+            return false;
+        });
+
+    skillNotebookAutomatedExternalSynchronizations.set(
+        actorUuid,
+        synchronization
+    );
+    void synchronization.finally(() => {
+        if (
+            skillNotebookAutomatedExternalSynchronizations.get(
+                actorUuid
+            ) === synchronization
+        ) {
+            skillNotebookAutomatedExternalSynchronizations.delete(
+                actorUuid
+            );
+        }
+    });
+    return synchronization;
+}
+
+function handleSkillNotebookAutomatedActorUpdate(
+    actor,
+    changes,
+    options,
+    userId
+) {
+    if (
+        isSkillNotebookAutomatedUpdate(options, "FlagSave") ||
+        isSkillNotebookAutomatedUpdate(options, "ActorSync")
+    ) {
+        return;
+    }
+    const skillsChanged =
+        skillNotebookAutomatedChangeTouches(changes, [
+            "system.skills",
+        ]);
+    const levelChanged =
+        skillNotebookAutomatedChangeTouches(changes, [
+            "system.details.level",
+        ]);
+    if (!skillsChanged && !levelChanged) return;
+
+    const isOriginatingUser = userId === game.user?.id;
+    const application =
+        skillNotebookAutomatedApplications.get(actor?.uuid);
+    if (application && !application._isAutomatedNotebookClosing) {
+        void application.synchronizeFromActor({
+            save: isOriginatingUser,
+        });
+    } else if (isOriginatingUser) {
+        void queueSkillNotebookAutomatedExternalSynchronization(
+            actor,
+            {
+                skills: skillsChanged || levelChanged,
+                lores: levelChanged,
+            }
+        );
+    }
+}
+
+function getSkillNotebookAutomatedItemActor(item) {
+    if (item?.type !== "lore") return null;
+    const actor = item.parent;
+    if (actor?.documentName !== "Actor") return null;
+    return actor;
+}
+
+function getSkillNotebookAutomatedItemApplication(item) {
+    const actor = getSkillNotebookAutomatedItemActor(item);
+    return actor
+        ? skillNotebookAutomatedApplications.get(actor.uuid) ?? null
+        : null;
+}
+
+function handleSkillNotebookAutomatedLoreCreated(
+    item,
+    options,
+    userId
+) {
+    if (isSkillNotebookAutomatedUpdate(options, "LoreSync")) return;
+    const actor = getSkillNotebookAutomatedItemActor(item);
+    if (!actor) return;
+    const isOriginatingUser = userId === game.user?.id;
+    const application =
+        getSkillNotebookAutomatedItemApplication(item);
+    if (application && !application._isAutomatedNotebookClosing) {
+        void application.synchronizeFromActor({
+            save: isOriginatingUser,
+        });
+    } else if (isOriginatingUser) {
+        void queueSkillNotebookAutomatedExternalSynchronization(
+            actor,
+            { skills: false, lores: true }
+        );
+    }
+}
+
+function handleSkillNotebookAutomatedLoreUpdated(
+    item,
+    changes,
+    options,
+    userId
+) {
+    if (isSkillNotebookAutomatedUpdate(options, "LoreSync")) return;
+    const nameChanged =
+        skillNotebookAutomatedChangeTouches(changes, ["name"]);
+    const rankChanged =
+        skillNotebookAutomatedChangeTouches(changes, [
+            "system.proficient.value",
+        ]);
+    if (!nameChanged && !rankChanged) {
+        return;
+    }
+    const actor = getSkillNotebookAutomatedItemActor(item);
+    if (!actor) return;
+    const isOriginatingUser = userId === game.user?.id;
+    const application =
+        getSkillNotebookAutomatedItemApplication(item);
+    if (application && !application._isAutomatedNotebookClosing) {
+        void application.synchronizeFromActor({
+            save: isOriginatingUser,
+            preservePendingLoreNames: !nameChanged,
+        });
+    } else if (isOriginatingUser) {
+        void queueSkillNotebookAutomatedExternalSynchronization(
+            actor,
+            { skills: false, lores: true }
+        );
+    }
+}
+
+function handleSkillNotebookAutomatedLoreDeleted(
+    item,
+    options,
+    userId
+) {
+    if (isSkillNotebookAutomatedUpdate(options, "LoreSync")) return;
+    const actor = getSkillNotebookAutomatedItemActor(item);
+    if (!actor) return;
+    const isOriginatingUser = userId === game.user?.id;
+    const application =
+        getSkillNotebookAutomatedItemApplication(item);
+    if (application && !application._isAutomatedNotebookClosing) {
+        void application.synchronizeFromActor({
+            save: isOriginatingUser,
+        });
+    } else if (isOriginatingUser) {
+        void queueSkillNotebookAutomatedExternalSynchronization(
+            actor,
+            { skills: false, lores: true }
+        );
+    }
+}
+
+async function prepareSkillNotebookAutomated(actor) {
+    const raw = actor.getFlag(
+        MODULE_ID,
+        SKILL_NOTEBOOK_AUTOMATED_FLAG
+    );
+    const migrationNeeded =
+        isSkillNotebookAutomatedMigrationNeeded(raw);
+    const notebook = normalizeSkillNotebookAutomatedData(raw);
+    if (!notebook.initialized) {
+        return initializeSkillNotebookAutomated(actor, notebook);
+    }
+
+    try {
+        const actorState =
+            readSkillNotebookAutomatedActorState(actor);
+        const changed = mergeSkillNotebookAutomatedActorState(
+            notebook,
+            actorState,
+            getSkillNotebookActorLevel(actor)
+        );
+        if (migrationNeeded || changed) {
+            await saveSkillNotebookAutomatedFlag(actor, notebook);
+        }
+        return notebook;
+    } catch (error) {
+        console.error(
+            `${MODULE_TITLE} | Failed to prepare Skill Notebook Automated.`,
+            error
+        );
+        ui.notifications.error(
+            localizeModule("skillNotebookAutomated.unsupportedStructure")
+        );
+        return null;
+    }
+}
+
+function openSkillNotebookAutomated() {
+    const controlled = Array.from(canvas?.tokens?.controlled ?? []);
+    if (controlled.length !== 1) {
+        showSkillNotebookAutomatedLaunchIssue(
+            "skillNotebook.controlOne"
+        );
+        return null;
+    }
+
+    const token = controlled[0];
+    const actor =
+        game.actors.get(token?.document?.actorId ?? "") ??
+        token?.actor ??
+        null;
+    if (actor?.type !== "character") {
+        showSkillNotebookAutomatedLaunchIssue(
+            "skillNotebook.characterOnly"
+        );
+        return null;
+    }
+    if (!canUserModifySkillNotebookActor(actor)) {
+        ui.notifications.error(
+            localizeModule("skillNotebook.noPermission")
+        );
+        return null;
+    }
+
+    const existing =
+        skillNotebookAutomatedApplications.get(actor.uuid);
+    if (existing) {
+        if (existing._isAutomatedNotebookClosing) return null;
+        existing.render(false);
+        existing.bringToTop?.();
+        return existing;
+    }
+
+    const pending = pendingSkillNotebookAutomatedOpenings.get(actor.uuid);
+    if (pending) return pending;
+
+    const opening = (async () => {
+        const notebook = await prepareSkillNotebookAutomated(actor);
+        if (!notebook) return null;
+
+        const alreadyOpened =
+            skillNotebookAutomatedApplications.get(actor.uuid);
+        if (alreadyOpened) {
+            alreadyOpened.render(false);
+            alreadyOpened.bringToTop?.();
+            return alreadyOpened;
+        }
+
+        const application =
+            new SkillNotebookAutomatedApplication(actor, notebook);
+        skillNotebookAutomatedApplications.set(
+            actor.uuid,
+            application
+        );
+        application.render(true);
+        return application;
+    })().finally(() => {
+        pendingSkillNotebookAutomatedOpenings.delete(actor.uuid);
+    });
+
+    pendingSkillNotebookAutomatedOpenings.set(actor.uuid, opening);
+    return opening;
+}
+
 class OlegsQolSettings extends FormApplicationBase {
     static get defaultOptions() {
         return foundry.utils.mergeObject(super.defaultOptions, {
@@ -533,18 +3182,39 @@ Hooks.once("init", () => {
     Hooks.on("createChatMessage", handleTelekineticManeuverMessage);
     Hooks.on("createChatMessage", handleGuidingShotAttackMessage);
     Hooks.on("createChatMessage", handleSharedStratagemAttackMessage);
+    Hooks.on(
+        "createChatMessage",
+        handleStrategicAssessmentAttackMessage
+    );
     Hooks.on("createChatMessage", handleBloodspraySavingThrowMessage);
     Hooks.on("createItem", handleGuidingShotItemCreated);
     Hooks.on("createItem", handleSharedStratagemItemCreated);
+    Hooks.on(
+        "createItem",
+        handleSkillNotebookAutomatedLoreCreated
+    );
+    Hooks.on(
+        "updateItem",
+        handleSkillNotebookAutomatedLoreUpdated
+    );
     Hooks.on("deleteItem", handleTemporaryConditionTrackerDeleted);
     Hooks.on("deleteItem", handleGuidingShotItemDeleted);
     Hooks.on("deleteItem", handleSharedStratagemItemDeleted);
+    Hooks.on(
+        "deleteItem",
+        handleSkillNotebookAutomatedLoreDeleted
+    );
     Hooks.on("updateCombat", handleGuidingShotCombatUpdate);
     Hooks.on("updateCombat", handleSharedStratagemCombatUpdate);
     Hooks.on("deleteCombatant", handleGuidingShotCombatantDeleted);
     Hooks.on("deleteCombatant", handleSharedStratagemCombatantDeleted);
     Hooks.on("deleteCombat", handleGuidingShotCombatDeleted);
     Hooks.on("deleteCombat", handleSharedStratagemCombatDeleted);
+    Hooks.on("updateActor", handleSkillNotebookActorUpdate);
+    Hooks.on(
+        "updateActor",
+        handleSkillNotebookAutomatedActorUpdate
+    );
     Hooks.on("canvasReady", rebuildGuidingShotActivationRegistry);
     Hooks.on("canvasReady", rebuildSharedStratagemActivationRegistry);
 });
@@ -567,6 +3237,8 @@ Hooks.once("ready", async () => {
             useWhispersOfWeakness,
             useOracularWarning,
             useGuidingShot,
+            openSkillNotebook,
+            openSkillNotebookAutomated,
             handleTelekineticManeuverMessage,
             handleBloodspraySavingThrowMessage,
             localize: localizeModule,
@@ -2057,6 +4729,1011 @@ function didUseDeviseAStratagem(context) {
                     DEVISE_A_STRATAGEM_SUBSTITUTION_SLUG
         )
     );
+}
+
+function handleStrategicAssessmentAttackMessage(
+    message,
+    _options,
+    userId
+) {
+    const context = message?.flags?.pf2e?.context;
+    if (context?.type !== "attack-roll") return;
+    if (userId !== game.user.id) return;
+    if (message.author?.id && message.author.id !== game.user.id) return;
+    if (
+        processingStrategicAssessmentAttackMessages.has(message.id) ||
+        processedStrategicAssessmentAttackMessages.has(message.id)
+    ) {
+        return;
+    }
+
+    processingStrategicAssessmentAttackMessages.add(message.id);
+    window.setTimeout(async () => {
+        try {
+            await processStrategicAssessmentTrigger(message);
+            processedStrategicAssessmentAttackMessages.set(
+                message.id,
+                Date.now()
+            );
+            cleanupStrategicAssessmentCaches();
+        } catch (error) {
+            console.error(
+                `${MODULE_TITLE} | Strategic Assessment processing failed.`,
+                error
+            );
+            processedStrategicAssessmentAttackMessages.set(
+                message.id,
+                Date.now()
+            );
+            cleanupStrategicAssessmentCaches();
+            ui.notifications.error(
+                error?.message ||
+                    localizeModule(
+                        "strategicAssessment.error.failed",
+                        {},
+                        getMessageModuleLanguage(message)
+                    )
+            );
+        } finally {
+            processingStrategicAssessmentAttackMessages.delete(message.id);
+        }
+    }, 0);
+}
+
+async function processStrategicAssessmentTrigger(message) {
+    const context = message?.flags?.pf2e?.context;
+    if (!didUseDeviseAStratagem(context)) return;
+
+    const outcome = normalizeDegreeOfSuccess(context?.outcome);
+    if (!["success", "criticalSuccess"].includes(outcome)) return;
+
+    const language = getMessageModuleLanguage(message);
+    const sourceActorUuid = context?.origin?.actor ?? null;
+    const sourceTokenUuid = context?.origin?.token ?? null;
+    const targetActorUuid = context?.target?.actor ?? null;
+    const targetTokenUuid = context?.target?.token ?? null;
+    if (
+        !message.isRoll ||
+        !sourceActorUuid ||
+        !sourceTokenUuid ||
+        !targetActorUuid ||
+        !targetTokenUuid
+    ) {
+        throw new Error(
+            localizeModule(
+                "strategicAssessment.error.targetMissing",
+                {},
+                language
+            )
+        );
+    }
+
+    const sourceToken = await resolveTokenUuid(sourceTokenUuid);
+    const sourceActor = sourceToken?.actor ?? null;
+    if (
+        !sourceActor ||
+        sourceActor.uuid !== sourceActorUuid ||
+        !sourceActor.isOfType?.("character")
+    ) {
+        return;
+    }
+    if (
+        !sourceActor.testUserPermission(
+            game.user,
+            CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER
+        )
+    ) {
+        return;
+    }
+    if (
+        !findActorItemBySlug(
+            sourceActor,
+            STRATEGIC_ASSESSMENT_FEAT_SLUG,
+            ["feat"]
+        )
+    ) {
+        return;
+    }
+
+    const combat = game.combat ?? game.combats?.active ?? null;
+    if (!combat || !(combat.started ?? Number(combat.round) > 0)) {
+        return;
+    }
+
+    const activeGM = game.users.activeGM ?? null;
+    if (!activeGM) {
+        throw new Error(
+            localizeModule(
+                "strategicAssessment.error.gmRequired",
+                {},
+                language
+            )
+        );
+    }
+
+    const payload = {
+        requestId: foundry.utils.randomID(),
+        requestedAt: Date.now(),
+        messageId: message.id,
+        language,
+        sourceActorUuid,
+        sourceTokenUuid,
+        targetActorUuid,
+        targetTokenUuid,
+        combatId: combat.id,
+    };
+    const result =
+        activeGM === game.user
+            ? await openStrategicAssessmentForGm({
+                  ...payload,
+                  requestingUserId: game.user.id,
+              })
+            : await sendOlegsQolSocketRequest(
+                  "openStrategicAssessment",
+                  payload
+              );
+
+    if (!result?.ok && !result?.silent) {
+        throw new Error(
+            result?.message ??
+                localizeModule(
+                    "strategicAssessment.error.failed",
+                    {},
+                    language
+                )
+        );
+    }
+}
+
+async function openStrategicAssessmentForGm({
+    requestingUserId,
+    requestId,
+    requestedAt,
+    messageId,
+    language,
+    sourceActorUuid,
+    sourceTokenUuid,
+    targetActorUuid,
+    targetTokenUuid,
+    combatId,
+}) {
+    language = normalizeModuleLanguage(language);
+    cleanupStrategicAssessmentCaches();
+
+    if (
+        !requestingUserId ||
+        !requestId ||
+        !messageId ||
+        !sourceActorUuid ||
+        !sourceTokenUuid ||
+        !targetActorUuid ||
+        !targetTokenUuid ||
+        !combatId
+    ) {
+        return strategicAssessmentFailure("targetMissing", language);
+    }
+    if (processedStrategicAssessmentSocketRequests.has(requestId)) {
+        return processedStrategicAssessmentSocketRequests.get(requestId);
+    }
+    if (
+        !requestedAt ||
+        Date.now() - Number(requestedAt) >
+            STRATEGIC_ASSESSMENT_SOCKET_TTL_MS
+    ) {
+        return strategicAssessmentFailure("stale", language);
+    }
+    if (processedStrategicAssessmentStrikeMessages.has(messageId)) {
+        return { ok: true, duplicate: true, processedAt: Date.now() };
+    }
+
+    const applicationKey = `${sourceActorUuid}:${targetTokenUuid}`;
+    if (pendingStrategicAssessmentApplications.has(applicationKey)) {
+        return { ok: true, pending: true, processedAt: Date.now() };
+    }
+    pendingStrategicAssessmentApplications.add(applicationKey);
+
+    try {
+        const requestingUser = game.users.get(requestingUserId);
+        const sourceToken = await resolveTokenUuid(sourceTokenUuid);
+        const targetToken = await resolveTokenUuid(targetTokenUuid);
+        const sourceActor = sourceToken?.actor ?? null;
+        const targetActor = targetToken?.actor ?? null;
+        const rollMessage = game.messages.get(messageId);
+        const context = rollMessage?.flags?.pf2e?.context;
+        const outcome = normalizeDegreeOfSuccess(context?.outcome);
+        const combat =
+            game.combat?.id === combatId
+                ? game.combat
+                : game.combats?.active?.id === combatId
+                  ? game.combats.active
+                  : null;
+
+        if (
+            !requestingUser ||
+            !sourceActor ||
+            !targetActor ||
+            sourceActor.uuid !== sourceActorUuid ||
+            targetActor.uuid !== targetActorUuid
+        ) {
+            return strategicAssessmentFailure(
+                "targetMissing",
+                language
+            );
+        }
+        if (
+            !sourceActor.isOfType?.("character") ||
+            !sourceActor.testUserPermission(
+                requestingUser,
+                CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER
+            )
+        ) {
+            return strategicAssessmentFailure(
+                "noPermission",
+                language
+            );
+        }
+        if (
+            !findActorItemBySlug(
+                sourceActor,
+                STRATEGIC_ASSESSMENT_FEAT_SLUG,
+                ["feat"]
+            )
+        ) {
+            return strategicAssessmentFailure(
+                "featMissing",
+                language
+            );
+        }
+        if (
+            !rollMessage?.isRoll ||
+            rollMessage.author?.id !== requestingUserId ||
+            context?.type !== "attack-roll" ||
+            context?.origin?.actor !== sourceActorUuid ||
+            context?.origin?.token !== sourceTokenUuid ||
+            context?.target?.actor !== targetActorUuid ||
+            context?.target?.token !== targetTokenUuid ||
+            !didUseDeviseAStratagem(context) ||
+            !["success", "criticalSuccess"].includes(outcome)
+        ) {
+            return strategicAssessmentFailure(
+                "invalidRoll",
+                language
+            );
+        }
+        if (
+            !combat ||
+            !(combat.started ?? Number(combat.round) > 0)
+        ) {
+            return strategicAssessmentFailure(
+                "encounterRequired",
+                language
+            );
+        }
+        if (!targetActor.canUserModify(game.user, "update")) {
+            return strategicAssessmentFailure(
+                "targetPermission",
+                language
+            );
+        }
+
+        if (
+            hasStrategicAssessmentImmunity(
+                targetActor,
+                sourceActorUuid,
+                targetTokenUuid
+            )
+        ) {
+            const result = {
+                ok: true,
+                immune: true,
+                processedAt: Date.now(),
+            };
+            rememberStrategicAssessmentResult(
+                requestId,
+                messageId,
+                result
+            );
+            return result;
+        }
+
+        processedStrategicAssessmentStrikeMessages.set(
+            messageId,
+            Date.now()
+        );
+        const categories = getStrategicAssessmentCategories(
+            targetActor,
+            language
+        );
+        const targetName = String(targetToken.name ?? "").trim();
+        if (!targetName) {
+            return strategicAssessmentFailure(
+                "targetMissing",
+                language
+            );
+        }
+
+        let dialogShown = false;
+        try {
+            dialogShown = await showStrategicAssessmentDialog({
+                categories,
+                targetName,
+                sourceActor,
+                sourceToken,
+                language,
+            });
+        } catch (error) {
+            console.error(
+                `${MODULE_TITLE} | Strategic Assessment dialog could not be shown.`,
+                error
+            );
+            ui.notifications.error(
+                localizeModule(
+                    "strategicAssessment.error.dialogFailed",
+                    {},
+                    language
+                )
+            );
+        }
+        if (!dialogShown) {
+            const result = strategicAssessmentFailure(
+                "dialogFailed",
+                language
+            );
+            rememberStrategicAssessmentResult(
+                requestId,
+                messageId,
+                result
+            );
+            return result;
+        }
+
+        try {
+            await createStrategicAssessmentImmunity({
+                sourceActorUuid,
+                sourceTokenUuid,
+                targetActor,
+                targetTokenUuid,
+                language,
+            });
+        } catch (error) {
+            console.error(
+                `${MODULE_TITLE} | Strategic Assessment immunity creation failed.`,
+                {
+                    error,
+                    sourceActorUuid,
+                    sourceTokenUuid,
+                    targetActorUuid,
+                    targetTokenUuid,
+                    messageId,
+                }
+            );
+            ui.notifications.error(
+                localizeModule(
+                    "strategicAssessment.error.immunityCreateFailed",
+                    {},
+                    language
+                )
+            );
+        }
+
+        const result = {
+            ok: true,
+            dialogShown: true,
+            processedAt: Date.now(),
+        };
+        rememberStrategicAssessmentResult(
+            requestId,
+            messageId,
+            result
+        );
+        return result;
+    } finally {
+        pendingStrategicAssessmentApplications.delete(applicationKey);
+    }
+}
+
+function strategicAssessmentFailure(key, language) {
+    return {
+        ok: false,
+        message: localizeModule(
+            `strategicAssessment.error.${key}`,
+            {},
+            language
+        ),
+    };
+}
+
+function rememberStrategicAssessmentResult(
+    requestId,
+    messageId,
+    result
+) {
+    const processedAt = Number(result?.processedAt) || Date.now();
+    processedStrategicAssessmentSocketRequests.set(requestId, {
+        ...result,
+        processedAt,
+    });
+    processedStrategicAssessmentStrikeMessages.set(
+        messageId,
+        processedAt
+    );
+    cleanupStrategicAssessmentCaches();
+}
+
+function hasStrategicAssessmentImmunity(
+    targetActor,
+    sourceActorUuid,
+    targetTokenUuid
+) {
+    return targetActor.items.some((item) => {
+        const immunity =
+            item.getFlag?.(
+                MODULE_ID,
+                "strategicAssessmentImmunity"
+            ) ??
+            item.flags?.[MODULE_ID]?.strategicAssessmentImmunity ??
+            null;
+        return (
+            item.type === "effect" &&
+            immunity?.sourceActorUuid === sourceActorUuid &&
+            immunity?.targetTokenUuid === targetTokenUuid
+        );
+    });
+}
+
+async function createStrategicAssessmentImmunity({
+    sourceActorUuid,
+    sourceTokenUuid,
+    targetActor,
+    targetTokenUuid,
+    language,
+}) {
+    if (
+        hasStrategicAssessmentImmunity(
+            targetActor,
+            sourceActorUuid,
+            targetTokenUuid
+        )
+    ) {
+        return null;
+    }
+
+    const source = {
+        name: localizeModule(
+            "strategicAssessment.effect.name",
+            {},
+            language
+        ),
+        type: "effect",
+        img: STRATEGIC_ASSESSMENT_ICON,
+        system: {
+            description: { value: "", gm: "" },
+            rules: [],
+            slug: STRATEGIC_ASSESSMENT_IMMUNITY_SLUG,
+            level: { value: 1 },
+            traits: {
+                value: [],
+                otherTags: [],
+            },
+            duration: {
+                value: -1,
+                unit: "unlimited",
+                expiry: null,
+                sustained: false,
+            },
+            tokenIcon: { show: false },
+            unidentified: false,
+            fromSpell: false,
+            badge: null,
+            context: null,
+        },
+        flags: {
+            [MODULE_ID]: {
+                strategicAssessmentImmunity: {
+                    sourceActorUuid,
+                    sourceTokenUuid,
+                    targetTokenUuid,
+                    createdAt: Date.now(),
+                },
+            },
+        },
+    };
+
+    const [created] = await targetActor.createEmbeddedDocuments(
+        "Item",
+        [source]
+    );
+    if (!created) {
+        throw new Error(
+            localizeModule(
+                "strategicAssessment.error.immunityCreateFailed",
+                {},
+                language
+            )
+        );
+    }
+    return created;
+}
+
+function getStrategicAssessmentCategories(actor, language) {
+    return [
+        getStrategicAssessmentHighestIwrCategory(
+            actor,
+            "weaknesses",
+            "highestWeakness",
+            language
+        ),
+        getStrategicAssessmentHighestIwrCategory(
+            actor,
+            "resistances",
+            "highestResistance",
+            language
+        ),
+        getStrategicAssessmentLowestSaveCategory(actor, language),
+        getStrategicAssessmentImmunityCategory(actor, language),
+    ];
+}
+
+function getStrategicAssessmentHighestIwrCategory(
+    actor,
+    attribute,
+    key,
+    language
+) {
+    const entries = getPreparedStrategicAssessmentEntries(
+        actor.system?.attributes?.[attribute]
+    )
+        .filter(isApplicableStrategicAssessmentEntry)
+        .map((entry) => {
+            const value = Number(entry?.value);
+            const label = getStrategicAssessmentIwrLabel(
+                entry,
+                attribute
+            );
+            return Number.isFinite(value) && value > 0 && label
+                ? {
+                      label,
+                      value,
+                      signed: false,
+                  }
+                : null;
+        })
+        .filter(Boolean);
+    const maximum =
+        entries.length > 0
+            ? Math.max(...entries.map((entry) => entry.value))
+            : Number.NaN;
+    const candidates = deduplicateStrategicAssessmentCandidates(
+        entries.filter((entry) => entry.value === maximum)
+    );
+
+    return createStrategicAssessmentCategory(
+        key,
+        candidates,
+        language
+    );
+}
+
+function getStrategicAssessmentLowestSaveCategory(actor, language) {
+    const candidates = ["fortitude", "reflex", "will"]
+        .map((key) => {
+            const save = actor.saves?.[key] ?? null;
+            const modifier = Number(save?.mod);
+            if (
+                !save ||
+                !Number.isFinite(modifier) ||
+                !isApplicableStrategicAssessmentEntry(save)
+            ) {
+                return null;
+            }
+            const label = localizeModule(
+                `strategicAssessment.save.${key}`,
+                {},
+                language
+            );
+            return {
+                label,
+                value: modifier,
+                signed: true,
+            };
+        })
+        .filter(Boolean);
+    const minimum =
+        candidates.length > 0
+            ? Math.min(
+                  ...candidates.map((candidate) => candidate.value)
+              )
+            : Number.NaN;
+
+    return createStrategicAssessmentCategory(
+        "lowestSavingThrow",
+        candidates.filter(
+            (candidate) => candidate.value === minimum
+        ),
+        language
+    );
+}
+
+function getStrategicAssessmentImmunityCategory(actor, language) {
+    const candidates = getPreparedStrategicAssessmentEntries(
+        actor.system?.attributes?.immunities
+    )
+        .filter(isApplicableStrategicAssessmentEntry)
+        .map((entry) => {
+            const label = getStrategicAssessmentIwrLabel(
+                entry,
+                "immunities"
+            );
+            return label ? { label } : null;
+        })
+        .filter(Boolean);
+
+    return createStrategicAssessmentCategory(
+        "oneImmunity",
+        deduplicateStrategicAssessmentCandidates(candidates),
+        language
+    );
+}
+
+function getPreparedStrategicAssessmentEntries(raw) {
+    if (Array.isArray(raw)) return raw;
+    if (raw instanceof Map || raw instanceof Set) {
+        return Array.from(raw.values());
+    }
+    if (raw && typeof raw[Symbol.iterator] === "function") {
+        return Array.from(raw);
+    }
+    return raw && typeof raw === "object"
+        ? Object.values(raw)
+        : [];
+}
+
+function isApplicableStrategicAssessmentEntry(entry) {
+    return Boolean(
+        entry &&
+            typeof entry === "object" &&
+            entry.active !== false &&
+            entry.enabled !== false &&
+            entry.ignored !== true &&
+            entry.suppressed !== true
+    );
+}
+
+function getStrategicAssessmentIwrLabel(entry, attribute) {
+    const direct = String(
+        entry?.typeLabel ?? entry?.customLabel ?? ""
+    ).trim();
+    if (direct) return direct;
+
+    const type = String(entry?.type ?? "").trim();
+    if (!type) return "";
+    const dictionaries = {
+        weaknesses: CONFIG.PF2E?.weaknessTypes,
+        resistances: CONFIG.PF2E?.resistanceTypes,
+        immunities: CONFIG.PF2E?.immunityTypes,
+    };
+    const localizationKey = dictionaries[attribute]?.[type];
+    if (typeof localizationKey === "string") {
+        return game.i18n.localize(localizationKey);
+    }
+    return type
+        .replaceAll("-", " ")
+        .replace(/\b\p{L}/gu, (letter) =>
+            letter.toLocaleUpperCase()
+        );
+}
+
+function deduplicateStrategicAssessmentCandidates(candidates) {
+    return Array.from(
+        new Map(
+            candidates.map((candidate) => [
+                `${candidate.label}:${candidate.value ?? ""}`,
+                candidate,
+            ])
+        ).values()
+    );
+}
+
+function createStrategicAssessmentCategory(
+    key,
+    candidates,
+    language
+) {
+    return {
+        key,
+        label: localizeModule(
+            `strategicAssessment.category.${key}`,
+            {},
+            language
+        ),
+        candidates,
+        available: candidates.length > 0,
+    };
+}
+
+function formatSignedModifier(value) {
+    const number = Number(value);
+    return number >= 0 ? `+${number}` : String(number);
+}
+
+function formatStrategicAssessmentCandidate(candidate) {
+    return candidate.value === undefined
+        ? candidate.label
+        : `${candidate.label} ${
+              candidate.signed
+                  ? formatSignedModifier(candidate.value)
+                  : candidate.value
+          }`;
+}
+
+function showStrategicAssessmentDialog({
+    categories,
+    targetName,
+    sourceActor,
+    sourceToken,
+    language,
+}) {
+    const DialogClass =
+        foundry.appv1?.api?.Dialog ?? globalThis.Dialog;
+    if (!DialogClass) {
+        throw new Error(
+            localizeModule("common.dialogUnavailable", {}, language)
+        );
+    }
+
+    const noData = localizeModule(
+        "strategicAssessment.noApplicableData",
+        {},
+        language
+    );
+    const rows = categories
+        .map((category) => {
+            const details = category.available
+                ? category.candidates
+                      .map(formatStrategicAssessmentCandidate)
+                      .join(", ")
+                : noData;
+            return (
+                `<label class="strategic-assessment-row${
+                    category.available
+                        ? ""
+                        : " strategic-assessment-row-disabled"
+                }">` +
+                `<input type="checkbox" name="strategic-assessment-category" ` +
+                `value="${escapeHtml(category.key)}"${
+                    category.available ? "" : " disabled"
+                }>` +
+                `<span><strong>${escapeHtml(
+                    category.label
+                )}</strong><small>${escapeHtml(details)}</small></span>` +
+                `</label>`
+            );
+        })
+        .join("");
+    const content =
+        `<div class="olegs-qol strategic-assessment-dialog">` +
+        rows +
+        `</div>`;
+    let finalized = false;
+    let rendered = false;
+    let resolveRendered;
+    const renderedPromise = new Promise((resolve) => {
+        resolveRendered = resolve;
+    });
+
+    const finalize = async (mode, html = null) => {
+        if (finalized) return;
+        finalized = true;
+        if (mode !== "random") return;
+
+        const root = html?.[0] ?? html;
+        const selectedKeys = Array.from(
+            root?.querySelectorAll?.(
+                'input[name="strategic-assessment-category"]:checked'
+            ) ?? []
+        ).map((input) => input.value);
+        const selectedCategories = categories.filter(
+            (category) =>
+                category.available &&
+                selectedKeys.includes(category.key)
+        );
+        if (selectedCategories.length === 0) return;
+
+        const category =
+            selectedCategories[
+                Math.floor(Math.random() * selectedCategories.length)
+            ];
+        const candidate =
+            category.candidates[
+                Math.floor(Math.random() * category.candidates.length)
+            ];
+        if (!candidate) return;
+
+        try {
+            await postStrategicAssessmentChat({
+                sourceActor,
+                sourceToken,
+                category: category.label,
+                result: candidate.label,
+                language,
+            });
+        } catch (error) {
+            console.error(
+                `${MODULE_TITLE} | Strategic Assessment ChatMessage creation failed.`,
+                {
+                    error,
+                    sourceActorUuid: sourceActor?.uuid,
+                    sourceTokenUuid: sourceToken?.uuid,
+                    category: category.key,
+                }
+            );
+            ui.notifications.error(
+                localizeModule(
+                    "strategicAssessment.error.chatCreateFailed",
+                    {},
+                    language
+                )
+            );
+        }
+    };
+
+    const dialog = new DialogClass({
+        title: localizeModule(
+            "strategicAssessment.dialog.title",
+            { target: targetName },
+            language
+        ),
+        content,
+        buttons: {
+            random: {
+                icon: '<i class="fa-solid fa-dice"></i>',
+                label: localizeModule(
+                    "strategicAssessment.dialog.random",
+                    {},
+                    language
+                ),
+                disabled: true,
+                callback: (html) => finalize("random", html),
+            },
+            manual: {
+                icon: '<i class="fa-solid fa-user-pen"></i>',
+                label: localizeModule(
+                    "strategicAssessment.dialog.manual",
+                    {},
+                    language
+                ),
+                callback: () => finalize("manual"),
+            },
+            cancel: {
+                icon: '<i class="fa-solid fa-xmark"></i>',
+                label: localizeModule(
+                    "strategicAssessment.dialog.cancel",
+                    {},
+                    language
+                ),
+                callback: () => finalize("cancel"),
+            },
+        },
+        default: "cancel",
+        render: (html) => {
+            const root = html?.[0] ?? html;
+            const dialogRoot =
+                dialog.element?.[0] ?? dialog.element ?? null;
+            const windowElement =
+                root?.closest?.(".window-app") ??
+                root?.closest?.(".app") ??
+                dialogRoot?.closest?.(".window-app") ??
+                dialogRoot;
+            const randomButton =
+                windowElement?.querySelector?.(
+                    'button[data-button="random"]'
+                ) ?? null;
+            const checkboxes = Array.from(
+                root?.querySelectorAll?.(
+                    'input[name="strategic-assessment-category"]'
+                ) ?? []
+            );
+            const updateRandomButton = () => {
+                if (randomButton) {
+                    randomButton.disabled = !checkboxes.some(
+                        (checkbox) =>
+                            !checkbox.disabled && checkbox.checked
+                    );
+                }
+            };
+            for (const checkbox of checkboxes) {
+                checkbox.addEventListener(
+                    "change",
+                    updateRandomButton
+                );
+            }
+            updateRandomButton();
+            rendered = true;
+            resolveRendered(true);
+        },
+        close: () => {
+            void finalize("cancel");
+            if (!rendered) resolveRendered(false);
+        },
+    });
+
+    try {
+        dialog.render(true);
+    } catch (error) {
+        resolveRendered(false);
+        throw error;
+    }
+    return renderedPromise;
+}
+
+async function postStrategicAssessmentChat({
+    sourceActor,
+    sourceToken,
+    category,
+    result,
+    language,
+}) {
+    const content = localizeModule(
+        "strategicAssessment.chat",
+        {
+            category: escapeHtml(category),
+            result: escapeHtml(result),
+        },
+        language
+    );
+    await ChatMessage.create({
+        speaker: ChatMessage.getSpeaker({
+            actor: sourceActor,
+            token: sourceToken,
+        }),
+        content,
+        whisper: [],
+        blind: false,
+        flags: {
+            [MODULE_ID]: {
+                language,
+                strategicAssessment: {
+                    feature: STRATEGIC_ASSESSMENT_FEATURE_ID,
+                },
+            },
+        },
+    });
+}
+
+function cleanupStrategicAssessmentCaches(now = Date.now()) {
+    for (const [
+        messageId,
+        _processedAt,
+    ] of processedStrategicAssessmentAttackMessages) {
+        if (!game.messages?.has(messageId)) {
+            processedStrategicAssessmentAttackMessages.delete(
+                messageId
+            );
+        }
+    }
+    for (const [
+        messageId,
+        _processedAt,
+    ] of processedStrategicAssessmentStrikeMessages) {
+        if (!game.messages?.has(messageId)) {
+            processedStrategicAssessmentStrikeMessages.delete(
+                messageId
+            );
+        }
+    }
+    for (const [
+        requestId,
+        result,
+    ] of processedStrategicAssessmentSocketRequests) {
+        if (
+            now - Number(result?.processedAt) >
+            STRATEGIC_ASSESSMENT_MESSAGE_TTL_MS
+        ) {
+            processedStrategicAssessmentSocketRequests.delete(
+                requestId
+            );
+        }
+    }
 }
 
 function getSharedStratagemPartyAllies(sourceActor) {
@@ -5641,6 +9318,11 @@ async function handleOlegsQolSocketMessage(message) {
                 ...message.payload,
                 requestingUserId: message.senderId,
             });
+        } else if (message.action === "openStrategicAssessment") {
+            result = await openStrategicAssessmentForGm({
+                ...message.payload,
+                requestingUserId: message.senderId,
+            });
         } else {
             throw new Error(`Неизвестное действие сокета: ${message.action}`);
         }
@@ -5693,6 +9375,8 @@ async function ensureMacroCompendium() {
         getWhispersMacroSource(),
         getOracularMacroSource(),
         getGuidingShotMacroSource(),
+        getSkillNotebookMacroSource(),
+        getSkillNotebookAutomatedMacroSource(),
     ];
 
     const index = await pack.getIndex();
@@ -5779,6 +9463,38 @@ function getGuidingShotMacroSource() {
         img: GUIDING_SHOT_ICON,
         command:
             `game.modules.get("${MODULE_ID}")?.api?.useGuidingShot({ event });`,
+        scope: "global",
+        ownership: {
+            default: CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER,
+        },
+        flags: {},
+    };
+}
+
+function getSkillNotebookMacroSource() {
+    return {
+        _id: SKILL_NOTEBOOK_MACRO_ID,
+        name: SKILL_NOTEBOOK_MACRO_NAME,
+        type: "script",
+        img: SKILL_NOTEBOOK_ICON,
+        command:
+            `game.modules.get("${MODULE_ID}")?.api?.openSkillNotebook();`,
+        scope: "global",
+        ownership: {
+            default: CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER,
+        },
+        flags: {},
+    };
+}
+
+function getSkillNotebookAutomatedMacroSource() {
+    return {
+        _id: SKILL_NOTEBOOK_AUTOMATED_MACRO_ID,
+        name: SKILL_NOTEBOOK_AUTOMATED_MACRO_NAME,
+        type: "script",
+        img: SKILL_NOTEBOOK_AUTOMATED_ICON,
+        command:
+            `game.modules.get("${MODULE_ID}")?.api?.openSkillNotebookAutomated();`,
         scope: "global",
         ownership: {
             default: CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER,

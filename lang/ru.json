@@ -40,10 +40,50 @@
   "common": {
     "dialogUnavailable": "Класс диалога Foundry не найден.",
     "cancel": "Отмена",
+    "ok": "ОК",
     "yes": "Да",
     "no": "Нет",
     "packMissing": "Не найден сборник {pack}. Переустанови модуль.",
     "packRestoreFailed": "Сборник {pack} неполон и не может быть восстановлен автоматически."
+  },
+  "skillNotebook": {
+    "title": "Skill Notebook",
+    "windowTitle": "Skill Notebook — {actor}",
+    "skill": "Навык",
+    "cellLabel": "{skill}, уровень {level}",
+    "addLore": "+ Добавить Lore",
+    "loreName": "Название Lore",
+    "deleteLore": "Удалить Lore",
+    "deleteLoreTitle": "Удаление Lore",
+    "deleteLoreConfirm": "Удалить заполненную строку Lore?",
+    "notes": "Примечания",
+    "controlOne": "Выберите ровно один контролируемый токен.",
+    "characterOnly": "Skill Notebook доступен только для actor типа character.",
+    "noPermission": "У вас нет прав на изменение этого персонажа.",
+    "saveFailed": "Не удалось сохранить Skill Notebook на персонаже."
+  },
+  "skillNotebookAutomated": {
+    "title": "Skill Notebook Automated",
+    "windowTitle": "Skill Notebook Automated — {actor}",
+    "confirm": "Подтвердить",
+    "inherit": "Наследовать: {rank}",
+    "resetSkills": "Сбросить навыки",
+    "resetTitle": "Сброс Skill Notebook Automated",
+    "resetText": "Все вручную назначенные ранги стандартных навыков и Lore будут сброшены, а история их изменений будет очищена. Ранги, автоматически предоставленные классом, фитами или другими правилами PF2e, сохранятся. Названия Lore и примечания также сохранятся. Продолжить?",
+    "resetConfirm": "Сбросить",
+    "resetFailed": "Не удалось сбросить Skill Notebook Automated.",
+    "initializeTitle": "Инициализация Skill Notebook Automated",
+    "initializeText": "Все навыки и Lore персонажа будут установлены в Untrained. Это изменение будет применено и к листу персонажа. Продолжить?",
+    "deleteLoreTitle": "Удаление Lore",
+    "deleteLoreText": "Удалить эту Lore из журнала и листа персонажа?",
+    "saveFailed": "Не удалось сохранить Skill Notebook Automated на персонаже.",
+    "backupFailed": "Не удалось сохранить резервную копию рангов перед инициализацией.",
+    "actorUpdateFailed": "Не удалось изменить ранг навыка персонажа.",
+    "loreCreateFailed": "Не удалось создать Lore в листе персонажа.",
+    "loreRenameFailed": "Не удалось переименовать Lore в листе персонажа.",
+    "loreUpdateFailed": "Не удалось изменить ранг Lore в листе персонажа.",
+    "loreDeleteFailed": "Не удалось удалить Lore из листа персонажа.",
+    "unsupportedStructure": "Не удалось определить поддерживаемую структуру навыков PF2e 8.3.0."
   },
   "degree": {
     "success": "Успех",
@@ -249,6 +289,44 @@
       "busy": "Другое применение Shared Stratagem от этого источника к этой цели ещё обрабатывается.",
       "failed": "Не удалось завершить Shared Stratagem.",
       "consumptionFailed": "Не удалось удалить эффект Shared Stratagem после attack roll."
+    }
+  },
+  "strategicAssessment": {
+    "dialog": {
+      "title": "Strategic Assessment — {target}",
+      "random": "Рандом",
+      "manual": "Самостоятельно",
+      "cancel": "Отмена"
+    },
+    "category": {
+      "highestWeakness": "Наивысшая слабость",
+      "highestResistance": "Наивысшее сопротивление",
+      "lowestSavingThrow": "Самый низкий спасбросок",
+      "oneImmunity": "Один иммунитет"
+    },
+    "save": {
+      "fortitude": "Стойкость",
+      "reflex": "Реакция",
+      "will": "Воля"
+    },
+    "noApplicableData": "Нет подходящих данных",
+    "effect": {
+      "name": "Effect: Иммунитет к Strategic Assessment"
+    },
+    "chat": "<div class=\"olegs-qol strategic-assessment-chat\"><h3>Strategic Assessment</h3><p><strong>{category}:</strong> {result}</p></div>",
+    "error": {
+      "gmRequired": "Для обработки Strategic Assessment нужен активный ведущий.",
+      "targetMissing": "Не удалось определить конкретный токен цели Strategic Assessment.",
+      "noPermission": "У запросившего пользователя нет прав владельца на атакующего персонажа.",
+      "featMissing": "У атакующего персонажа нет фиты Strategic Assessment.",
+      "invalidRoll": "Не удалось подтвердить подходящий Strike с Devising a Stratagem.",
+      "encounterRequired": "Strategic Assessment можно использовать только во время активного боя.",
+      "targetPermission": "Активный ведущий не может изменить цель Strategic Assessment.",
+      "stale": "Запрос Strategic Assessment истёк до обработки активным ведущим.",
+      "dialogFailed": "Не удалось показать GM-окно Strategic Assessment.",
+      "immunityCreateFailed": "Не удалось создать эффект иммунитета к Strategic Assessment.",
+      "chatCreateFailed": "Не удалось создать результат Strategic Assessment в чате.",
+      "failed": "Не удалось завершить Strategic Assessment."
     }
   },
   "socket": {
