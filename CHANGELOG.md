@@ -2,6 +2,10 @@
 
 ## 0.0.39 — Skill Notebook Automated
 
+- Добавлен compendium-макрос Combat Actions с единым меню Mental Actions и
+  Physical Actions.
+- Bon Mot и Dirty Trick отображаются условно по Item slug соответствующих фит.
+- Для системных attack actions добавлен выбор MAP 0, MAP 1 и MAP 2.
 - Добавлена пассивная автоматизация Strategic Assessment после успешного Strike с
   Devising a Stratagem.
 - Выбор выполняется в GM-only окне; Random публикует ровно одну категорию и один
@@ -10,6 +14,8 @@
   target token.
 - Strategic Assessment и Shared Stratagem используют независимые guards и могут
   срабатывать от одного Strike параллельно.
+- Добавлена включённая по умолчанию GM-only world-настройка автоматизации
+  Strategic Assessment; её выключение не удаляет существующие эффекты иммунитета.
 - Добавлен отдельный compendium-макрос синхронизируемого журнала навыков.
 - Текущий столбец синхронизируется со стандартными навыками и Lore Item
   персонажа в обе стороны; исторические столбцы остаются ручными.

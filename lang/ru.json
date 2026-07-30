@@ -13,6 +13,10 @@
       "name": "Автоматический Shared Stratagem",
       "hint": "Автоматически предлагает выбрать союзника после попадания атакой с использованием Devise a Stratagem."
     },
+    "strategicAssessmentEnabled": {
+      "name": "Автоматизация Strategic Assessment",
+      "hint": "(GM) Включает пассивную автоматизацию фиты Strategic Assessment после успешной атаки с Devising a Stratagem."
+    },
     "devMode": {
       "menuLabel": "Dev mode настройки",
       "menuHint": "Настройки автоматизаций и режимов тестирования.",
@@ -328,6 +332,56 @@
       "chatCreateFailed": "Не удалось создать результат Strategic Assessment в чате.",
       "failed": "Не удалось завершить Strategic Assessment."
     }
+  },
+  "combatActions": {
+    "title": "Combat Actions",
+    "tabs": {
+      "mental": "Ментальные действия",
+      "physical": "Физические действия"
+    },
+    "close": "Закрыть",
+    "statisticUnavailable": "Нет доступного показателя",
+    "map": {
+      "stage0": "-0",
+      "stage1": "-5",
+      "stage2": "-10"
+    },
+    "validation": {
+      "system": "Combat Actions работает только в системе Pathfinder 2e.",
+      "exactlyOneToken": "Выберите ровно один контролируемый токен.",
+      "actorMissing": "У выбранного токена нет актёра.",
+      "ownerRequired": "Для выбранного актёра требуются права владельца.",
+      "creatureRequired": "Combat Actions предназначен только для актёров-существ.",
+      "dialogUnavailable": "DialogV2 недоступен. Для Combat Actions требуется Foundry VTT 14.",
+      "renderFailed": "Не удалось отрисовать меню действий PF2e."
+    },
+    "dirtyTrick": {
+      "exactlyOneTarget": "Для Dirty Trick требуется ровно один выбранный целью токен.",
+      "selfTarget": "Dirty Trick нельзя применить к использующему действие токену.",
+      "thieveryMissing": "У выбранного актёра нет доступного показателя Thievery.",
+      "reflexMissing": "У цели нет доступного КС Reflex.",
+      "reachUnavailable": "Не удалось определить дистанцию ближней атаки использующего действие существа.",
+      "outOfReach": "Цель находится за пределами дистанции ближней атаки использующего действие существа.",
+      "freeHandRequired": "Для Dirty Trick требуется свободная рука.",
+      "gmRequired": "Для применения результата Dirty Trick к чужому актёру требуется активный ведущий.",
+      "documentsMissing": "Документы, необходимые для разрешения Dirty Trick, больше недоступны.",
+      "requestPermission": "Недостаточно прав для разрешения Dirty Trick выбранным актёром.",
+      "featMissing": "У выбранного актёра больше нет фиты Dirty Trick.",
+      "staleRequest": "Истёк срок запроса на применение результата Dirty Trick.",
+      "invalidRoll": "Не удалось подтвердить бросок Dirty Trick.",
+      "conditionCreateFailed": "Dirty Trick не удалось создать собственный эффект Clumsy 1.",
+      "applicationFailed": "Не удалось применить результат Dirty Trick.",
+      "immuneClumsy": "Dirty Trick не наложил Clumsy: затронутый актёр обладает иммунитетом.",
+      "immuneProne": "Dirty Trick не наложил Prone: затронутый актёр обладает иммунитетом.",
+      "effect": {
+        "successName": "Dirty Trick — Clumsy 1 (1 раунд)",
+        "criticalSuccessName": "Dirty Trick — Clumsy 1",
+        "successDescription": "<p><strong>Dirty Trick:</strong> Clumsy 1 на 1 раунд. PF2e завершает этот эффект в начале следующего хода использовавшего действие существа.</p>",
+        "criticalSuccessDescription": "<p><strong>Dirty Trick:</strong> Clumsy 1 без автоматической длительности. Удалите этот эффект после того, как затронутое существо потратит действие Interact, чтобы устранить помеху.</p>"
+      }
+    },
+    "actionUnavailable": "Действие PF2e «{action}» недоступно.",
+    "actionFailed": "Не удалось запустить действие «{action}»."
   },
   "socket": {
     "timeout": "Ведущий не ответил на запрос {action} в течение 20 секунд.",

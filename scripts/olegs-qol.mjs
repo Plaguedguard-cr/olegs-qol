@@ -92,6 +92,14 @@ const GUIDING_SHOT_MACRO_ID = "GuidShotMacro001";
 const GUIDING_SHOT_EFFECT_ID = "GuidShotEffect01";
 const GUIDING_SHOT_BONUS_EFFECT_ID = "GuidShotBonus001";
 const GUIDING_SHOT_ICON = `modules/${MODULE_ID}/assets/guiding-shot.svg`;
+const COMBAT_ACTIONS_MACRO_NAME = "Combat Actions";
+const COMBAT_ACTIONS_MACRO_ID = "ActionPf2eMenu01";
+const COMBAT_ACTIONS_ICON =
+    `modules/${MODULE_ID}/assets/combat-actions.png`;
+const DIRTY_TRICK_CLUMSY_UUID =
+    "Compendium.pf2e.conditionitems.Item.i3OJZU2nk64Df3xm";
+const DIRTY_TRICK_EFFECT_SLUG = "dirty-trick-clumsy";
+const DIRTY_TRICK_SOCKET_TTL_MS = 60_000;
 const GUIDING_SHOT_EFFECT_UUID =
     `Compendium.${MODULE_ID}.effects.Item.${GUIDING_SHOT_EFFECT_ID}`;
 const GUIDING_SHOT_BONUS_EFFECT_UUID =
@@ -119,6 +127,9 @@ const STRATEGIC_ASSESSMENT_ICON =
     `modules/${MODULE_ID}/assets/strategic-assessment-immunity.svg`;
 const STRATEGIC_ASSESSMENT_MESSAGE_TTL_MS = 5 * 60_000;
 const STRATEGIC_ASSESSMENT_SOCKET_TTL_MS = 60_000;
+const CHECK_RESULT_MESSAGE_LIMIT = 1_000;
+const CHECK_RESULT_STREAK_TARGET = 3;
+const CHECK_RESULT_PUBLIC_TEXT = "Экий, вы, сударь, простофиля!";
 const TELEKINETIC_MANEUVER_NAMES = ["Telekinetic Maneuver"];
 const TELEKINETIC_MANEUVER_SLUGS = ["telekinetic-maneuver"];
 const TELEKINETIC_ACTIONS = Object.freeze({
@@ -197,6 +208,8 @@ const processedStrategicAssessmentAttackMessages = new Map();
 const pendingStrategicAssessmentApplications = new Set();
 const processedStrategicAssessmentStrikeMessages = new Map();
 const processedStrategicAssessmentSocketRequests = new Map();
+const checkResultStreaksByUser = new Map();
+const processedCheckResultMessages = new Set();
 const skillNotebookApplications = new Map();
 const skillNotebookAutomatedApplications = new Map();
 const pendingSkillNotebookAutomatedOpenings = new Map();
@@ -388,35 +401,36 @@ function filterDevModeMenuVisibility(app, html) {
         );
     }
 
-    const sharedStratagemInput = root?.querySelector(
-        `[name="${MODULE_ID}.automaticSharedStratagem"]`
-    );
-    const sharedStratagemRow =
-        sharedStratagemInput?.closest(".form-group");
-    if (sharedStratagemRow) {
-        sharedStratagemRow.classList.add(
-            "olegs-qol-shared-stratagem-setting"
-        );
+    const alignedSettings = [
+        {
+            key: "automaticSharedStratagem",
+            rowClass: "olegs-qol-shared-stratagem-setting",
+            headerClass: "olegs-qol-shared-stratagem-setting-header",
+        },
+        {
+            key: "strategicAssessmentEnabled",
+            rowClass: "olegs-qol-strategic-assessment-setting",
+            headerClass:
+                "olegs-qol-strategic-assessment-setting-header",
+        },
+    ];
+    for (const { key, rowClass, headerClass } of alignedSettings) {
+        const input = root?.querySelector(`[name="${MODULE_ID}.${key}"]`);
+        const row = input?.closest(".form-group");
+        if (!row) continue;
 
-        const existingHeader = sharedStratagemRow.querySelector(
-            ":scope > .olegs-qol-shared-stratagem-setting-header"
+        row.classList.add(rowClass);
+        const existingHeader = row.querySelector(
+            `:scope > .${headerClass}`
         );
-        const label = sharedStratagemRow.querySelector(
-            ":scope > label"
-        );
-        const formFields =
-            sharedStratagemInput.closest(".form-fields");
+        const label = row.querySelector(":scope > label");
+        const formFields = input.closest(".form-fields");
         if (!existingHeader && label) {
-            const header =
-                sharedStratagemRow.ownerDocument.createElement("div");
-            header.classList.add(
-                "olegs-qol-shared-stratagem-setting-header"
-            );
-            sharedStratagemRow.insertBefore(header, label);
-            header.append(label, sharedStratagemInput);
-            if (formFields?.childElementCount === 0) {
-                formFields.remove();
-            }
+            const header = row.ownerDocument.createElement("div");
+            header.classList.add(headerClass);
+            row.insertBefore(header, label);
+            header.append(label, input);
+            if (formFields?.childElementCount === 0) formFields.remove();
         }
     }
 
@@ -3127,6 +3141,15 @@ Hooks.once("init", () => {
         default: true,
     });
 
+    game.settings.register(MODULE_ID, "strategicAssessmentEnabled", {
+        name: localizeModule("settings.strategicAssessmentEnabled.name"),
+        hint: localizeModule("settings.strategicAssessmentEnabled.hint"),
+        scope: "world",
+        config: true,
+        type: Boolean,
+        default: true,
+    });
+
     game.settings.register(MODULE_ID, "debug", {
         name: localizeModule("settings.devMode.debug.name"),
         hint: localizeModule("settings.devMode.debug.settingHint"),
@@ -3186,6 +3209,7 @@ Hooks.once("init", () => {
         "createChatMessage",
         handleStrategicAssessmentAttackMessage
     );
+    Hooks.on("createChatMessage", handleCheckResultMessage);
     Hooks.on("createChatMessage", handleBloodspraySavingThrowMessage);
     Hooks.on("createItem", handleGuidingShotItemCreated);
     Hooks.on("createItem", handleSharedStratagemItemCreated);
@@ -3237,6 +3261,7 @@ Hooks.once("ready", async () => {
             useWhispersOfWeakness,
             useOracularWarning,
             useGuidingShot,
+            openCombatActions,
             openSkillNotebook,
             openSkillNotebookAutomated,
             handleTelekineticManeuverMessage,
@@ -3270,6 +3295,1123 @@ Hooks.once("ready", async () => {
         }.`
     );
 });
+
+/**
+ * Открывает Combat Actions для выбранного существа.
+ * Compendium-макрос остаётся тонким диспетчером к этой публичной функции.
+ */
+async function openCombatActions({ event = null } = {}) {
+    const language = getModuleLanguage();
+
+    if (game.system.id !== "pf2e" || !game.pf2e?.actions) {
+        ui.notifications.error(
+            localizeModule("combatActions.validation.system", {}, language)
+        );
+        return;
+    }
+
+    const controlled = Array.from(canvas?.tokens?.controlled ?? []);
+    if (controlled.length !== 1) {
+        ui.notifications.warn(
+            localizeModule(
+                "combatActions.validation.exactlyOneToken",
+                {},
+                language
+            )
+        );
+        return;
+    }
+
+    const actor = controlled[0]?.actor ?? null;
+    if (!actor) {
+        ui.notifications.error(
+            localizeModule(
+                "combatActions.validation.actorMissing",
+                {},
+                language
+            )
+        );
+        return;
+    }
+    if (!actor.isOwner) {
+        ui.notifications.warn(
+            localizeModule(
+                "combatActions.validation.ownerRequired",
+                {},
+                language
+            )
+        );
+        return;
+    }
+    if (!actor.isOfType?.("creature")) {
+        ui.notifications.warn(
+            localizeModule(
+                "combatActions.validation.creatureRequired",
+                {},
+                language
+            )
+        );
+        return;
+    }
+
+    const DialogV2 = foundry.applications?.api?.DialogV2;
+    if (!DialogV2) {
+        ui.notifications.error(
+            localizeModule(
+                "combatActions.validation.dialogUnavailable",
+                {},
+                language
+            )
+        );
+        return;
+    }
+
+    const statisticModifier = (slug) => {
+        const statistic = actor.getStatistic?.(slug) ?? null;
+        const value =
+            statistic?.mod ??
+            statistic?.check?.mod ??
+            statistic?.totalModifier;
+        const number = Number(value);
+        return Number.isFinite(number) ? number : null;
+    };
+
+    const bestUnarmedModifier = () => {
+        const strikes = Array.isArray(actor.system?.actions)
+            ? actor.system.actions
+            : [];
+        const modifiers = strikes
+            .filter((strike) => {
+                if (strike.type && strike.type !== "strike") return false;
+
+                const itemTraits = strike.item?.system?.traits?.value ?? [];
+                const strikeTraits = [
+                    ...(strike.traits ?? []),
+                    ...(strike.weaponTraits ?? []),
+                ]
+                    .map((trait) =>
+                        typeof trait === "string"
+                            ? trait
+                            : trait?.slug ?? trait?.name ?? trait?.value
+                    )
+                    .filter(Boolean);
+
+                return (
+                    strike.item?.system?.category === "unarmed" ||
+                    strike.item?.category === "unarmed" ||
+                    itemTraits.includes("unarmed") ||
+                    strikeTraits.includes("unarmed")
+                );
+            })
+            .map((strike) => Number(strike.totalModifier))
+            .filter(Number.isFinite);
+
+        return modifiers.length > 0 ? Math.max(...modifiers) : null;
+    };
+
+    const values = {
+        acrobatics: statisticModifier("acrobatics"),
+        athletics: statisticModifier("athletics"),
+        deception: statisticModifier("deception"),
+        diplomacy: statisticModifier("diplomacy"),
+        intimidation: statisticModifier("intimidation"),
+        perception: statisticModifier("perception"),
+        stealth: statisticModifier("stealth"),
+        thievery: statisticModifier("thievery"),
+        unarmed: bestUnarmedModifier(),
+    };
+
+    const escapeCandidates = [
+        ["Unarmed Attack", values.unarmed],
+        ["Athletics", values.athletics],
+        ["Acrobatics", values.acrobatics],
+    ].filter(([, value]) => value !== null);
+    const escapeValue =
+        escapeCandidates.length > 0
+            ? Math.max(...escapeCandidates.map(([, value]) => value))
+            : null;
+    const escapeSource =
+        escapeValue === null
+            ? localizeModule(
+                  "combatActions.statisticUnavailable",
+                  {},
+                  language
+              )
+            : escapeCandidates
+                  .filter(([, value]) => value === escapeValue)
+                  .map(([label]) => label)
+                  .join(" / ");
+
+    const legacyActionMethods = {
+        "create-a-diversion": "createADiversion",
+        demoralize: "demoralize",
+        feint: "feint",
+        seek: "seek",
+        "bon-mot": "bonMot",
+        disarm: "disarm",
+        grapple: "grapple",
+        reposition: "reposition",
+        shove: "shove",
+        trip: "trip",
+        "tumble-through": "tumbleThrough",
+        escape: "escape",
+        hide: "hide",
+        sneak: "sneak",
+    };
+    const getSystemAction = (slug) => {
+        const action = game.pf2e.actions.get?.(slug) ?? null;
+        if (action && typeof action.use === "function") {
+            return action;
+        }
+
+        const legacyMethod = legacyActionMethods[slug];
+        const legacyAction = game.pf2e.actions[legacyMethod];
+        return typeof legacyAction === "function"
+            ? {
+                  traits: [],
+                  use: (options) => legacyAction(options),
+              }
+            : null;
+    };
+    const getFeat = (slug) =>
+        findActorItemBySlug(actor, slug, ["feat"]);
+    const bonMotFeat = getFeat("bon-mot");
+    const dirtyTrickFeat = getFeat("dirty-trick");
+
+    const createEntry = ({
+        id,
+        name,
+        slug,
+        statistic,
+        value,
+        variant = null,
+        feat = null,
+    }) => {
+        const systemAction = getSystemAction(slug);
+        const systemTraits = Array.from(systemAction?.traits ?? []);
+        const traits =
+            systemTraits.length > 0
+                ? systemTraits
+                : Array.from(feat?.system?.traits?.value ?? []);
+
+        return {
+            id,
+            name,
+            statistic,
+            value,
+            hasMap: Boolean(
+                systemAction && traits.includes("attack")
+            ),
+            async run(clickEvent, multipleAttackPenalty = 0) {
+                if (systemAction) {
+                    return systemAction.use({
+                        actors: [actor],
+                        event: clickEvent ?? event,
+                        ...(variant ? { variant } : {}),
+                        ...(traits.includes("attack")
+                            ? { multipleAttackPenalty }
+                            : {}),
+                    });
+                }
+
+                if (feat && typeof feat.toMessage === "function") {
+                    return feat.toMessage(clickEvent ?? event);
+                }
+
+                throw new Error(
+                    localizeModule(
+                        "combatActions.actionUnavailable",
+                        { action: name },
+                        language
+                    )
+                );
+            },
+        };
+    };
+
+    const categories = {
+        mental: [
+            createEntry({
+                id: "diversion-words",
+                name: "Create a Diversion — Distracting Words",
+                slug: "create-a-diversion",
+                variant: "distracting-words",
+                statistic: "Deception",
+                value: values.deception,
+            }),
+            createEntry({
+                id: "diversion-gesture",
+                name: "Create a Diversion — Gesture",
+                slug: "create-a-diversion",
+                variant: "gesture",
+                statistic: "Deception",
+                value: values.deception,
+            }),
+            createEntry({
+                id: "diversion-trick",
+                name: "Create a Diversion — Trick",
+                slug: "create-a-diversion",
+                variant: "trick",
+                statistic: "Deception",
+                value: values.deception,
+            }),
+            createEntry({
+                id: "demoralize",
+                name: "Demoralize",
+                slug: "demoralize",
+                statistic: "Intimidation",
+                value: values.intimidation,
+            }),
+            createEntry({
+                id: "feint",
+                name: "Feint",
+                slug: "feint",
+                statistic: "Deception",
+                value: values.deception,
+            }),
+            createEntry({
+                id: "seek",
+                name: "Seek",
+                slug: "seek",
+                statistic: "Perception",
+                value: values.perception,
+            }),
+            ...(bonMotFeat
+                ? [
+                      createEntry({
+                          id: "bon-mot",
+                          name: "Bon Mot",
+                          slug: "bon-mot",
+                          statistic: "Diplomacy",
+                          value: values.diplomacy,
+                          feat: bonMotFeat,
+                      }),
+                  ]
+                : []),
+        ],
+        physical: [
+            createEntry({
+                id: "disarm",
+                name: "Disarm",
+                slug: "disarm",
+                statistic: "Athletics",
+                value: values.athletics,
+            }),
+            createEntry({
+                id: "grapple",
+                name: "Grapple",
+                slug: "grapple",
+                statistic: "Athletics",
+                value: values.athletics,
+            }),
+            createEntry({
+                id: "reposition",
+                name: "Reposition",
+                slug: "reposition",
+                statistic: "Athletics",
+                value: values.athletics,
+            }),
+            createEntry({
+                id: "shove",
+                name: "Shove",
+                slug: "shove",
+                statistic: "Athletics",
+                value: values.athletics,
+            }),
+            createEntry({
+                id: "trip",
+                name: "Trip",
+                slug: "trip",
+                statistic: "Athletics",
+                value: values.athletics,
+            }),
+            createEntry({
+                id: "tumble-through",
+                name: "Tumble Through",
+                slug: "tumble-through",
+                statistic: "Acrobatics",
+                value: values.acrobatics,
+            }),
+            createEntry({
+                id: "escape",
+                name: "Escape",
+                slug: "escape",
+                statistic: escapeSource,
+                value: escapeValue,
+            }),
+            createEntry({
+                id: "hide",
+                name: "Hide",
+                slug: "hide",
+                statistic: "Stealth",
+                value: values.stealth,
+            }),
+            createEntry({
+                id: "sneak",
+                name: "Sneak",
+                slug: "sneak",
+                statistic: "Stealth",
+                value: values.stealth,
+            }),
+            ...(dirtyTrickFeat
+                ? [
+                      {
+                          id: "dirty-trick",
+                          name: "Dirty Trick",
+                          statistic: "Thievery",
+                          value: values.thievery,
+                          hasMap: true,
+                          run: (clickEvent, mapStage = 0) =>
+                              useDirtyTrick({
+                                  actor,
+                                  sourceToken: controlled[0],
+                                  feat: dirtyTrickFeat,
+                                  event: clickEvent ?? event,
+                                  mapStage,
+                              }),
+                      },
+                  ]
+                : []),
+        ],
+    };
+
+    const entries = new Map(
+        Object.values(categories)
+            .flat()
+            .map((entry) => [entry.id, entry])
+    );
+    const signed = (value) =>
+        value === null ? "—" : value >= 0 ? `+${value}` : String(value);
+    const mapLabels = [0, 1, 2].map((stage) =>
+        localizeModule(`combatActions.map.stage${stage}`, {}, language)
+    );
+
+    const rowsHtml = (category) =>
+        (categories[category] ?? [])
+            .map((entry) => {
+                const details = `
+                    <span class="combat-actions__details">
+                        <span class="combat-actions__name">${escapeHtml(entry.name)}</span>
+                        <span class="combat-actions__statistic">${escapeHtml(entry.statistic)}</span>
+                    </span>
+                    <span class="combat-actions__modifier">${escapeHtml(signed(entry.value))}</span>
+                `;
+
+                if (!entry.hasMap) {
+                    return `
+                        <button type="button"
+                            class="combat-actions__row combat-actions__action"
+                            data-action-id="${escapeHtml(entry.id)}">
+                            ${details}
+                        </button>
+                    `;
+                }
+
+                const buttons = mapLabels
+                    .map(
+                        (label, stage) => `
+                            <button type="button"
+                                class="combat-actions__map"
+                                data-action-id="${escapeHtml(entry.id)}"
+                                data-map-stage="${stage}">
+                                ${escapeHtml(label)}
+                            </button>
+                        `
+                    )
+                    .join("");
+
+                return `
+                    <div class="combat-actions__row combat-actions__attack">
+                        <span class="combat-actions__info">${details}</span>
+                        <span class="combat-actions__maps">${buttons}</span>
+                    </div>
+                `;
+            })
+            .join("");
+
+    const content = document.createElement("div");
+    content.innerHTML = `
+        <div class="olegs-qol combat-actions">
+            <div class="combat-actions__actor">${escapeHtml(actor.name)}</div>
+            <div class="combat-actions__tabs">
+                <button type="button"
+                    class="combat-actions__tab active"
+                    data-category="mental">
+                    <i class="fa-solid fa-brain" aria-hidden="true"></i>
+                    ${escapeHtml(localizeModule("combatActions.tabs.mental", {}, language))}
+                </button>
+                <button type="button"
+                    class="combat-actions__tab"
+                    data-category="physical">
+                    <i class="fa-solid fa-person-running" aria-hidden="true"></i>
+                    ${escapeHtml(localizeModule("combatActions.tabs.physical", {}, language))}
+                </button>
+            </div>
+            <div class="combat-actions__list">${rowsHtml("mental")}</div>
+        </div>
+    `;
+
+    const dialog = new DialogV2({
+        window: {
+            title: localizeModule("combatActions.title", {}, language),
+            icon: "fa-solid fa-list-check",
+            resizable: true,
+        },
+        position: {
+            width: 620,
+            height: "auto",
+        },
+        content,
+        buttons: [
+            {
+                action: "close",
+                label: localizeModule("combatActions.close", {}, language),
+                icon: "fa-solid fa-xmark",
+            },
+        ],
+    });
+
+    await dialog.render({ force: true });
+
+    const root = dialog.element?.querySelector?.(".combat-actions");
+    const list = root?.querySelector?.(".combat-actions__list");
+    if (!root || !list) {
+        await dialog.close();
+        ui.notifications.error(
+            localizeModule(
+                "combatActions.validation.renderFailed",
+                {},
+                language
+            )
+        );
+        return;
+    }
+
+    root.addEventListener("click", async (clickEvent) => {
+        const target =
+            clickEvent.target instanceof Element
+                ? clickEvent.target
+                : null;
+        if (!target) return;
+
+        const tab = target.closest("[data-category]");
+        if (tab && root.contains(tab)) {
+            clickEvent.preventDefault();
+            const category = tab.dataset.category;
+            if (!(category in categories)) return;
+
+            list.innerHTML = rowsHtml(category);
+            for (const button of root.querySelectorAll("[data-category]")) {
+                button.classList.toggle(
+                    "active",
+                    button.dataset.category === category
+                );
+            }
+            dialog.setPosition({ height: "auto" });
+            return;
+        }
+
+        const button = target.closest("[data-action-id]");
+        if (!button || !root.contains(button)) return;
+        clickEvent.preventDefault();
+
+        const entry = entries.get(button.dataset.actionId);
+        if (!entry) return;
+        const multipleAttackPenalty = Number(
+            button.dataset.mapStage ?? 0
+        );
+
+        try {
+            const result = await entry.run(
+                clickEvent,
+                multipleAttackPenalty
+            );
+            if (Array.isArray(result) && result.length === 0) {
+                return;
+            }
+            await dialog.close();
+        } catch (error) {
+            console.error(
+                `${MODULE_TITLE} | Не удалось запустить действие PF2e ${entry.name}.`,
+                error
+            );
+            ui.notifications.error(
+                localizeModule(
+                    "combatActions.actionFailed",
+                    { action: entry.name },
+                    language
+                )
+            );
+        }
+    });
+}
+
+async function useDirtyTrick({
+    actor,
+    sourceToken,
+    feat,
+    event = null,
+    mapStage = 0,
+}) {
+    const language = getModuleLanguage();
+    const currentFeat = findActorItemBySlug(actor, "dirty-trick", ["feat"]);
+    if (!currentFeat || currentFeat.id !== feat?.id) {
+        ui.notifications.warn(
+            localizeModule(
+                "combatActions.dirtyTrick.featMissing",
+                {},
+                language
+            )
+        );
+        return [];
+    }
+
+    const thievery = actor.getStatistic?.("thievery") ?? null;
+    if (!thievery || typeof thievery.check?.roll !== "function") {
+        ui.notifications.warn(
+            localizeModule(
+                "combatActions.dirtyTrick.thieveryMissing",
+                {},
+                language
+            )
+        );
+        return [];
+    }
+
+    const targets = Array.from(game.user.targets ?? []);
+    if (targets.length !== 1) {
+        ui.notifications.warn(
+            localizeModule(
+                "combatActions.dirtyTrick.exactlyOneTarget",
+                {},
+                language
+            )
+        );
+        return [];
+    }
+
+    const targetToken = targets[0];
+    const sourceTokenUuid = sourceToken?.document?.uuid ?? null;
+    const targetTokenUuid = targetToken?.document?.uuid ?? null;
+    const targetActor = targetToken?.actor ?? null;
+    if (!sourceTokenUuid || !targetTokenUuid || !targetActor) {
+        ui.notifications.warn(
+            localizeModule(
+                "combatActions.dirtyTrick.documentsMissing",
+                {},
+                language
+            )
+        );
+        return [];
+    }
+    if (sourceTokenUuid === targetTokenUuid) {
+        ui.notifications.warn(
+            localizeModule(
+                "combatActions.dirtyTrick.selfTarget",
+                {},
+                language
+            )
+        );
+        return [];
+    }
+
+    const reflex = targetActor.getStatistic?.("reflex") ?? null;
+    if (!Number.isFinite(Number(reflex?.dc?.value))) {
+        ui.notifications.warn(
+            localizeModule(
+                "combatActions.dirtyTrick.reflexMissing",
+                {},
+                language
+            )
+        );
+        return [];
+    }
+
+    const manipulateReach = Number(
+        actor.system?.attributes?.reach?.manipulate
+    );
+    const distance =
+        Number.isFinite(manipulateReach) &&
+        typeof sourceToken.distanceTo === "function"
+            ? sourceToken.distanceTo(targetToken, {
+                  reach: manipulateReach,
+              })
+            : NaN;
+    if (!Number.isFinite(manipulateReach) || !Number.isFinite(distance)) {
+        ui.notifications.warn(
+            localizeModule(
+                "combatActions.dirtyTrick.reachUnavailable",
+                {},
+                language
+            )
+        );
+        return [];
+    }
+    if (distance > manipulateReach) {
+        ui.notifications.warn(
+            localizeModule(
+                "combatActions.dirtyTrick.outOfReach",
+                {},
+                language
+            )
+        );
+        return [];
+    }
+
+    if (
+        actor.isOfType?.("character") &&
+        Number.isFinite(Number(actor.handsFree)) &&
+        Number(actor.handsFree) < 1
+    ) {
+        ui.notifications.warn(
+            localizeModule(
+                "combatActions.dirtyTrick.freeHandRequired",
+                {},
+                language
+            )
+        );
+        return [];
+    }
+
+    mapStage = Number(mapStage);
+    if (!Number.isInteger(mapStage) || mapStage < 0 || mapStage > 2) {
+        throw new Error(
+            localizeModule(
+                "combatActions.dirtyTrick.invalidRoll",
+                {},
+                language
+            )
+        );
+    }
+
+    const roll = await thievery.check.roll({
+        action: "dirty-trick",
+        attackNumber: mapStage + 1,
+        dc: { slug: "reflex" },
+        event,
+        extraRollOptions: ["action:dirty-trick"],
+        identifier: "dirty-trick",
+        item: currentFeat,
+        target: targetActor,
+        token: sourceToken.document,
+        title: "Dirty Trick",
+        traits: ["attack", "manipulate"],
+        callback: async (checkRoll, outcome, message) => {
+            const normalizedOutcome = normalizeDegreeOfSuccess(outcome);
+            if (!normalizedOutcome) {
+                throw new Error(
+                    localizeModule(
+                        "combatActions.dirtyTrick.invalidRoll",
+                        {},
+                        language
+                    )
+                );
+            }
+
+            await requestDirtyTrickOutcomeApplication({
+                sourceTokenUuid,
+                targetTokenUuid,
+                rollMessageId: message.id,
+                outcome: normalizedOutcome,
+                mapStage,
+                language,
+            });
+        },
+    });
+
+    return roll ? [roll] : [];
+}
+
+async function requestDirtyTrickOutcomeApplication(payload) {
+    const language = normalizeModuleLanguage(payload.language);
+    const sourceToken = await resolveTokenUuid(payload.sourceTokenUuid);
+    const targetToken = await resolveTokenUuid(payload.targetTokenUuid);
+    const affectedActor =
+        payload.outcome === "criticalFailure" ||
+        payload.outcome === "failure"
+            ? sourceToken?.actor
+            : targetToken?.actor;
+
+    if (!affectedActor) {
+        ui.notifications.warn(
+            localizeModule(
+                "combatActions.dirtyTrick.documentsMissing",
+                {},
+                language
+            )
+        );
+        return;
+    }
+
+    if (
+        !game.user.isGM &&
+        !affectedActor.canUserModify(game.user, "update") &&
+        !game.users.activeGM
+    ) {
+        ui.notifications.warn(
+            localizeModule(
+                "combatActions.dirtyTrick.gmRequired",
+                {},
+                language
+            )
+        );
+        return;
+    }
+
+    const requestPayload = {
+        ...payload,
+        requestId: foundry.utils.randomID(),
+        requestedAt: Date.now(),
+        language,
+    };
+    const canApplyLocally =
+        game.user.isGM ||
+        affectedActor.canUserModify(game.user, "update");
+    const result = canApplyLocally
+        ? await applyDirtyTrickOutcome({
+              ...requestPayload,
+              requestingUserId: game.user.id,
+          })
+        : await sendOlegsQolSocketRequest(
+              "applyDirtyTrickOutcome",
+              requestPayload
+          );
+
+    if (!result?.ok) {
+        ui.notifications.warn(
+            result?.message ??
+                localizeModule(
+                    "combatActions.dirtyTrick.applicationFailed",
+                    {},
+                    language
+                )
+        );
+    } else if (result.message) {
+        ui.notifications.info(result.message);
+    }
+}
+
+async function applyDirtyTrickOutcome({
+    requestingUserId,
+    requestedAt,
+    sourceTokenUuid,
+    targetTokenUuid,
+    rollMessageId,
+    outcome,
+    mapStage,
+    language,
+}) {
+    language = normalizeModuleLanguage(language);
+    if (
+        !Number.isFinite(Number(requestedAt)) ||
+        Date.now() - Number(requestedAt) > DIRTY_TRICK_SOCKET_TTL_MS
+    ) {
+        return {
+            ok: false,
+            message: localizeModule(
+                "combatActions.dirtyTrick.staleRequest",
+                {},
+                language
+            ),
+        };
+    }
+
+    const requestingUser = game.users.get(requestingUserId);
+    const sourceToken = await resolveTokenUuid(sourceTokenUuid);
+    const targetToken = await resolveTokenUuid(targetTokenUuid);
+    const sourceActor = sourceToken?.actor ?? null;
+    const targetActor = targetToken?.actor ?? null;
+    const feat = sourceActor
+        ? findActorItemBySlug(sourceActor, "dirty-trick", ["feat"])
+        : null;
+    const rollMessage = game.messages.get(rollMessageId);
+    if (
+        !requestingUser ||
+        !sourceActor ||
+        !targetActor ||
+        !feat ||
+        !rollMessage
+    ) {
+        return {
+            ok: false,
+            message: localizeModule(
+                "combatActions.dirtyTrick.documentsMissing",
+                {},
+                language
+            ),
+        };
+    }
+    if (!sourceActor.canUserModify(requestingUser, "update")) {
+        return {
+            ok: false,
+            message: localizeModule(
+                "combatActions.dirtyTrick.requestPermission",
+                {},
+                language
+            ),
+        };
+    }
+
+    mapStage = Number(mapStage);
+    const context = rollMessage.flags?.pf2e?.context ?? null;
+    const verifiedOutcome = normalizeDegreeOfSuccess(context?.outcome);
+    const contextTraits = Array.from(context?.traits ?? []);
+    const rollIsValid =
+        rollMessage.isRoll &&
+        rollMessage.author?.id === requestingUserId &&
+        context?.type === "skill-check" &&
+        context?.action === "dirty-trick" &&
+        context?.origin?.actor === sourceActor.uuid &&
+        context?.target?.actor === targetActor.uuid &&
+        contextTraits.includes("attack") &&
+        contextTraits.includes("manipulate") &&
+        Number.isInteger(mapStage) &&
+        mapStage >= 0 &&
+        mapStage <= 2 &&
+        Number(context?.mapIncreases) === mapStage &&
+        verifiedOutcome === outcome;
+    if (!rollIsValid) {
+        return {
+            ok: false,
+            message: localizeModule(
+                "combatActions.dirtyTrick.invalidRoll",
+                {},
+                language
+            ),
+        };
+    }
+
+    switch (verifiedOutcome) {
+        case "criticalSuccess":
+            return applyDirtyTrickClumsy({
+                sourceActor,
+                sourceToken,
+                targetActor,
+                targetToken,
+                feat,
+                rollMessage,
+                outcome: verifiedOutcome,
+                temporary: false,
+                language,
+            });
+        case "success":
+            return applyDirtyTrickClumsy({
+                sourceActor,
+                sourceToken,
+                targetActor,
+                targetToken,
+                feat,
+                rollMessage,
+                outcome: verifiedOutcome,
+                temporary: true,
+                language,
+            });
+        case "failure":
+            return { ok: true };
+        case "criticalFailure":
+            if (sourceActor.isImmuneTo?.("prone")) {
+                return {
+                    ok: true,
+                    message: localizeModule(
+                        "combatActions.dirtyTrick.immuneProne",
+                        {},
+                        language
+                    ),
+                };
+            }
+            if (!sourceActor.hasCondition?.("prone")) {
+                await sourceActor.toggleCondition("prone", {
+                    active: true,
+                });
+            }
+            return { ok: true };
+        default:
+            return {
+                ok: false,
+                message: localizeModule(
+                    "combatActions.dirtyTrick.invalidRoll",
+                    {},
+                    language
+                ),
+            };
+    }
+}
+
+async function applyDirtyTrickClumsy({
+    sourceActor,
+    sourceToken,
+    targetActor,
+    targetToken,
+    feat,
+    rollMessage,
+    outcome,
+    temporary,
+    language,
+}) {
+    if (targetActor.isImmuneTo?.("clumsy")) {
+        return {
+            ok: true,
+            message: localizeModule(
+                "combatActions.dirtyTrick.immuneClumsy",
+                {},
+                language
+            ),
+        };
+    }
+
+    const [effect] = await targetActor.createEmbeddedDocuments("Item", [
+        createDirtyTrickClumsyEffectSource({
+            sourceActor,
+            sourceToken,
+            targetActor,
+            targetToken,
+            feat,
+            rollMessage,
+            outcome,
+            temporary,
+            language,
+        }),
+    ]);
+    if (!effect) {
+        return {
+            ok: false,
+            message: localizeModule(
+                "combatActions.dirtyTrick.conditionCreateFailed",
+                {},
+                language
+            ),
+        };
+    }
+
+    const grant = effect.flags?.pf2e?.itemGrants?.dirtyTrickClumsy;
+    const condition = targetActor.items.get(grant?.id ?? "");
+    const grantIsValid =
+        condition?.isOfType?.("condition") &&
+        getItemSlug(condition) === "clumsy" &&
+        condition.flags?.pf2e?.grantedBy?.id === effect.id;
+    if (!grantIsValid) {
+        if (targetActor.items.has(effect.id)) {
+            await effect.delete();
+        }
+        return {
+            ok: false,
+            message: localizeModule(
+                "combatActions.dirtyTrick.conditionCreateFailed",
+                {},
+                language
+            ),
+        };
+    }
+
+    return { ok: true };
+}
+
+function createDirtyTrickClumsyEffectSource({
+    sourceActor,
+    sourceToken,
+    targetActor,
+    targetToken,
+    feat,
+    rollMessage,
+    outcome,
+    temporary,
+    language,
+}) {
+    const degreeOfSuccess = Number(
+        rollMessage.rolls?.[0]?.options?.degreeOfSuccess
+    );
+    const rollTotal = Number(rollMessage.rolls?.[0]?.total);
+
+    return {
+        name: localizeModule(
+            temporary
+                ? "combatActions.dirtyTrick.effect.successName"
+                : "combatActions.dirtyTrick.effect.criticalSuccessName",
+            {},
+            language
+        ),
+        type: "effect",
+        img: "systems/pf2e/icons/conditions/clumsy.webp",
+        system: {
+            description: {
+                value: localizeModule(
+                    temporary
+                        ? "combatActions.dirtyTrick.effect.successDescription"
+                        : "combatActions.dirtyTrick.effect.criticalSuccessDescription",
+                    {},
+                    language
+                ),
+                gm: "",
+            },
+            rules: [
+                {
+                    key: "GrantItem",
+                    uuid: DIRTY_TRICK_CLUMSY_UUID,
+                    flag: "dirtyTrickClumsy",
+                    allowDuplicate: true,
+                    onDeleteActions: {
+                        grantee: "cascade",
+                        granter: "cascade",
+                    },
+                },
+            ],
+            slug: DIRTY_TRICK_EFFECT_SLUG,
+            level: { value: 1 },
+            traits: {
+                value: [],
+                otherTags: [],
+            },
+            duration: temporary
+                ? {
+                      value: 1,
+                      unit: "rounds",
+                      expiry: "turn-start",
+                      sustained: false,
+                  }
+                : {
+                      value: -1,
+                      unit: "unlimited",
+                      expiry: null,
+                      sustained: false,
+                  },
+            tokenIcon: { show: false },
+            unidentified: false,
+            fromSpell: false,
+            badge: null,
+            context: {
+                origin: {
+                    actor: sourceActor.uuid,
+                    token: sourceToken.uuid,
+                    item: feat.uuid,
+                    spellcasting: null,
+                    rollOptions: [],
+                },
+                target: {
+                    actor: targetActor.uuid,
+                    token: targetToken.uuid,
+                },
+                roll: {
+                    total: Number.isFinite(rollTotal) ? rollTotal : 0,
+                    degreeOfSuccess: Number.isInteger(degreeOfSuccess)
+                        ? degreeOfSuccess
+                        : null,
+                },
+            },
+        },
+        flags: {
+            [MODULE_ID]: {
+                dirtyTrickClumsy: {
+                    sourceActorUuid: sourceActor.uuid,
+                    sourceTokenUuid: sourceToken.uuid,
+                    targetTokenUuid: targetToken.uuid,
+                    featUuid: feat.uuid,
+                    rollMessageId: rollMessage.id,
+                    outcome,
+                },
+            },
+        },
+    };
+}
 
 /**
  * Выполняет Guiding Shot через подготовленный PF2e Strike. Макрос из
@@ -4740,6 +5882,7 @@ function handleStrategicAssessmentAttackMessage(
     if (context?.type !== "attack-roll") return;
     if (userId !== game.user.id) return;
     if (message.author?.id && message.author.id !== game.user.id) return;
+    if (!game.settings.get(MODULE_ID, "strategicAssessmentEnabled")) return;
     if (
         processingStrategicAssessmentAttackMessages.has(message.id) ||
         processedStrategicAssessmentAttackMessages.has(message.id)
@@ -4898,6 +6041,9 @@ async function openStrategicAssessmentForGm({
     combatId,
 }) {
     language = normalizeModuleLanguage(language);
+    if (!game.settings.get(MODULE_ID, "strategicAssessmentEnabled")) {
+        return { ok: true, disabled: true, silent: true };
+    }
     cleanupStrategicAssessmentCaches();
 
     if (
@@ -5734,6 +6880,99 @@ function cleanupStrategicAssessmentCaches(now = Date.now()) {
             );
         }
     }
+}
+
+async function handleCheckResultMessage(message, _options, eventUserId) {
+    if (!game.user?.isGM || game.users.activeGM !== game.user) return;
+    if (!message?.id || !message.isRoll || !message.isCheckRoll) return;
+    if (!rememberProcessedCheckResultMessage(message.id)) return;
+
+    const naturalResult = getAppliedCheckD20Result(message);
+    if (naturalResult === null) return;
+
+    const userId =
+        message.author?.id ??
+        (game.users.get(eventUserId)?.id ?? null);
+    if (!userId) return;
+
+    const previous = checkResultStreaksByUser.get(userId) ?? {
+        length: 0,
+        lastMessageId: null,
+    };
+    if (previous.lastMessageId === message.id) return;
+
+    if (naturalResult !== 1) {
+        checkResultStreaksByUser.set(userId, {
+            length: 0,
+            lastMessageId: message.id,
+        });
+        return;
+    }
+
+    const length = previous.length + 1;
+    if (length < CHECK_RESULT_STREAK_TARGET) {
+        checkResultStreaksByUser.set(userId, {
+            length,
+            lastMessageId: message.id,
+        });
+        return;
+    }
+
+    checkResultStreaksByUser.set(userId, {
+        length: 0,
+        lastMessageId: message.id,
+    });
+    try {
+        await ChatMessage.create({
+            content: CHECK_RESULT_PUBLIC_TEXT,
+            whisper: [],
+            blind: false,
+        });
+    } catch (error) {
+        console.error(
+            `${MODULE_TITLE} | Check result message could not be created.`,
+            {
+                error,
+                sourceMessageId: message.id,
+                userId,
+            }
+        );
+    }
+}
+
+function getAppliedCheckD20Result(message) {
+    const roll = message?.rolls?.[0] ?? null;
+    if (!message?.isCheckRoll || !roll) return null;
+
+    const dice = Array.from(roll.dice ?? []);
+    if (dice.length !== 1 || Number(dice[0]?.faces) !== 20) return null;
+
+    const appliedResults = Array.from(dice[0].results ?? []).filter(
+        (result) => result?.active === true && result?.discarded !== true
+    );
+    if (appliedResults.length !== 1) return null;
+
+    const naturalResult = Number(appliedResults[0].result);
+    return Number.isInteger(naturalResult) &&
+        naturalResult >= 1 &&
+        naturalResult <= 20
+        ? naturalResult
+        : null;
+}
+
+function rememberProcessedCheckResultMessage(messageId) {
+    if (processedCheckResultMessages.has(messageId)) return false;
+
+    processedCheckResultMessages.add(messageId);
+    while (
+        processedCheckResultMessages.size > CHECK_RESULT_MESSAGE_LIMIT
+    ) {
+        const oldestMessageId =
+            processedCheckResultMessages.values().next().value;
+        if (!oldestMessageId) break;
+        processedCheckResultMessages.delete(oldestMessageId);
+    }
+    return true;
 }
 
 function getSharedStratagemPartyAllies(sourceActor) {
@@ -9298,6 +10537,11 @@ async function handleOlegsQolSocketMessage(message) {
                 ...message.payload,
                 requestingUserId: message.senderId,
             });
+        } else if (message.action === "applyDirtyTrickOutcome") {
+            result = await applyDirtyTrickOutcome({
+                ...message.payload,
+                requestingUserId: message.senderId,
+            });
         } else if (message.action === "applyGuidingShot") {
             result = await applyGuidingShotEffect({
                 ...message.payload,
@@ -9375,6 +10619,7 @@ async function ensureMacroCompendium() {
         getWhispersMacroSource(),
         getOracularMacroSource(),
         getGuidingShotMacroSource(),
+        getCombatActionsMacroSource(),
         getSkillNotebookMacroSource(),
         getSkillNotebookAutomatedMacroSource(),
     ];
@@ -9463,6 +10708,22 @@ function getGuidingShotMacroSource() {
         img: GUIDING_SHOT_ICON,
         command:
             `game.modules.get("${MODULE_ID}")?.api?.useGuidingShot({ event });`,
+        scope: "global",
+        ownership: {
+            default: CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER,
+        },
+        flags: {},
+    };
+}
+
+function getCombatActionsMacroSource() {
+    return {
+        _id: COMBAT_ACTIONS_MACRO_ID,
+        name: COMBAT_ACTIONS_MACRO_NAME,
+        type: "script",
+        img: COMBAT_ACTIONS_ICON,
+        command:
+            `game.modules.get("${MODULE_ID}")?.api?.openCombatActions({ event });`,
         scope: "global",
         ownership: {
             default: CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER,

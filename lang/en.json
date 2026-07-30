@@ -13,6 +13,10 @@
       "name": "Automatic Shared Stratagem",
       "hint": "Automatically prompts you to select an ally after hitting with an attack using Devise a Stratagem."
     },
+    "strategicAssessmentEnabled": {
+      "name": "Strategic Assessment Automation",
+      "hint": "(GM) Enables passive Strategic Assessment automation after a successful Strike using Devising a Stratagem."
+    },
     "devMode": {
       "menuLabel": "Dev Mode Settings",
       "menuHint": "Automation and testing mode settings.",
@@ -328,6 +332,56 @@
       "chatCreateFailed": "The Strategic Assessment chat result could not be created.",
       "failed": "Strategic Assessment could not be completed."
     }
+  },
+  "combatActions": {
+    "title": "Combat Actions",
+    "tabs": {
+      "mental": "Mental Actions",
+      "physical": "Physical Actions"
+    },
+    "close": "Close",
+    "statisticUnavailable": "No available statistic",
+    "map": {
+      "stage0": "-0",
+      "stage1": "-5",
+      "stage2": "-10"
+    },
+    "validation": {
+      "system": "Combat Actions works only with the Pathfinder 2e system.",
+      "exactlyOneToken": "Select exactly one controlled token.",
+      "actorMissing": "The selected token has no actor.",
+      "ownerRequired": "You must own the selected actor.",
+      "creatureRequired": "Combat Actions can be used only with creature actors.",
+      "dialogUnavailable": "DialogV2 is unavailable. Combat Actions requires Foundry VTT 14.",
+      "renderFailed": "The PF2e action menu could not be rendered."
+    },
+    "dirtyTrick": {
+      "exactlyOneTarget": "Dirty Trick requires exactly one targeted token.",
+      "selfTarget": "Dirty Trick cannot target the acting token.",
+      "thieveryMissing": "The selected actor has no available Thievery statistic.",
+      "reflexMissing": "The target has no available Reflex DC.",
+      "reachUnavailable": "The acting creature's melee reach could not be determined.",
+      "outOfReach": "The target is outside the acting creature's melee reach.",
+      "freeHandRequired": "Dirty Trick requires a free hand.",
+      "gmRequired": "An active GM is required to apply Dirty Trick to an actor you do not own.",
+      "documentsMissing": "The documents required to resolve Dirty Trick are no longer available.",
+      "requestPermission": "You do not have permission to resolve Dirty Trick for the selected actor.",
+      "featMissing": "The selected actor no longer has the Dirty Trick feat.",
+      "staleRequest": "The Dirty Trick application request expired.",
+      "invalidRoll": "The Dirty Trick roll could not be verified.",
+      "conditionCreateFailed": "Dirty Trick could not create its Clumsy 1 effect.",
+      "applicationFailed": "The Dirty Trick result could not be applied.",
+      "immuneClumsy": "Dirty Trick did not apply Clumsy because the affected actor is immune.",
+      "immuneProne": "Dirty Trick did not apply Prone because the affected actor is immune.",
+      "effect": {
+        "successName": "Dirty Trick — Clumsy 1 (1 round)",
+        "criticalSuccessName": "Dirty Trick — Clumsy 1",
+        "successDescription": "<p><strong>Dirty Trick:</strong> Clumsy 1 for 1 round. PF2e expires this effect at the start of the acting creature's next turn.</p>",
+        "criticalSuccessDescription": "<p><strong>Dirty Trick:</strong> Clumsy 1 with no automatic duration. Remove this effect after the affected creature spends an Interact action to end the impediment.</p>"
+      }
+    },
+    "actionUnavailable": "The PF2e action “{action}” is unavailable.",
+    "actionFailed": "The action “{action}” could not be started."
   },
   "socket": {
     "timeout": "The GM did not respond to {action} within 20 seconds.",
