@@ -2,7 +2,7 @@ const MODULE_ID = "olegs-qol";
 const MODULE_TITLE = "Oleg's QoL";
 const MODULE_LANGUAGES = Object.freeze(["ru", "en"]);
 const DEFAULT_MODULE_LANGUAGE = "ru";
-const MODULE_VERSION = "0.0.39";
+const MODULE_VERSION = "0.0.40";
 const DEV_MODE_MENU_KEY = "settingsMenu";
 const DEV_MODE_MENU_ID = `${MODULE_ID}.${DEV_MODE_MENU_KEY}`;
 const FEATURE_ID = "bloodspray-curse";
@@ -138,6 +138,10 @@ const TELEKINETIC_ACTIONS = Object.freeze({
     reposition: "telekinetic.action.reposition",
     trip: "telekinetic.action.trip",
 });
+const TELEKINETIC_CAST_MESSAGE_TTL_MS = 2 * 60_000;
+const TELEKINETIC_ACTION_MESSAGE_TTL_MS = 60_000;
+const TELEKINETIC_SOCKET_TTL_MS = 60_000;
+const TELEKINETIC_CLOCK_SKEW_MS = 5_000;
 const PRONE_NAMES = ["Prone"];
 const PRONE_SLUGS = ["prone"];
 const OFF_GUARD_NAMES = ["Off-Guard", "Off Guard"];
@@ -184,6 +188,8 @@ const activeDamageApplications = [];
 const pendingSocketRequests = new Map();
 const systemItemCache = new Map();
 const pendingTelekineticMessages = new Set();
+const processingTelekineticRollMessages = new Set();
+const processedTelekineticRollMessages = new Map();
 const pendingBloodsprayCasts = new Map();
 const processingBloodspraySaveMessages = new Set();
 const processedBloodspraySaveMessages = new Set();
@@ -5712,11 +5718,16 @@ function handleSharedStratagemAttackMessage(message, _options, userId) {
 }
 
 async function processSharedStratagemTrigger(message) {
-    const context = message?.flags?.pf2e?.context;
-    if (!didUseDeviseAStratagem(context)) return;
+    const strike = await detectDeviseAStratagemStrike(message);
+    if (!strike) return;
 
-    const outcome = normalizeDegreeOfSuccess(context?.outcome);
-    if (!["success", "criticalSuccess"].includes(outcome)) return;
+    const {
+        context,
+        sourceActor,
+        sourceToken,
+        targetActor,
+        targetToken,
+    } = strike;
 
     const language = getMessageModuleLanguage(message);
     const sourceActorUuid = context?.origin?.actor ?? null;
@@ -5739,10 +5750,6 @@ async function processSharedStratagemTrigger(message) {
         );
     }
 
-    const sourceToken = await resolveTokenUuid(sourceTokenUuid);
-    const targetToken = await resolveTokenUuid(targetTokenUuid);
-    const sourceActor = sourceToken?.actor ?? null;
-    const targetActor = targetToken?.actor ?? null;
     if (
         !sourceActor ||
         !targetActor ||
@@ -5854,23 +5861,141 @@ async function processSharedStratagemTrigger(message) {
     });
 }
 
-function didUseDeviseAStratagem(context) {
+async function detectDeviseAStratagemStrike(message) {
+    const context = message?.flags?.pf2e?.context;
     const options = Array.isArray(context?.options)
         ? context.options
+        : [];
+    const domains = Array.isArray(context?.domains)
+        ? context.domains
         : [];
     const substitutions = Array.isArray(context?.substitutions)
         ? context.substitutions
         : [];
+    const outcome = normalizeDegreeOfSuccess(context?.outcome);
+    const sourceActorUuid = context?.origin?.actor ?? null;
+    const sourceTokenUuid = context?.origin?.token ?? null;
+    const targetActorUuid = context?.target?.actor ?? null;
+    const targetTokenUuid = context?.target?.token ?? null;
 
-    return (
-        options.includes(DEVISE_A_STRATAGEM_TARGET_OPTION) &&
-        substitutions.some(
-            (substitution) =>
-                substitution?.selected === true &&
-                String(substitution.slug ?? "") ===
-                    DEVISE_A_STRATAGEM_SUBSTITUTION_SLUG
+    if (
+        !message?.isRoll ||
+        context?.type !== "attack-roll" ||
+        context?.action !== "strike" ||
+        !domains.includes("strike-attack-roll") ||
+        !["success", "criticalSuccess"].includes(outcome) ||
+        !sourceActorUuid ||
+        !sourceTokenUuid ||
+        !targetActorUuid ||
+        !targetTokenUuid ||
+        !options.includes(DEVISE_A_STRATAGEM_TARGET_OPTION)
+    ) {
+        return null;
+    }
+
+    const [sourceToken, targetToken] = await Promise.all([
+        resolveTokenUuid(sourceTokenUuid),
+        resolveTokenUuid(targetTokenUuid),
+    ]);
+    const sourceActor = sourceToken?.actor ?? null;
+    const targetActor = targetToken?.actor ?? null;
+    if (
+        !sourceActor?.isOfType?.("character") ||
+        !targetActor ||
+        sourceActor.uuid !== sourceActorUuid ||
+        targetActor.uuid !== targetActorUuid ||
+        sourceToken.parent?.id !== targetToken.parent?.id ||
+        context?.actor !== sourceActor.id ||
+        context?.token !== sourceToken.id ||
+        (message.speaker?.actor &&
+            message.speaker.actor !== sourceActor.id) ||
+        (message.speaker?.token &&
+            message.speaker.token !== sourceToken.id)
+    ) {
+        return null;
+    }
+
+    const identifier = String(context?.identifier ?? "");
+    const strikeItemId = identifier.split(".", 1)[0];
+    const preparedStrike = Array.from(
+        sourceActor.system?.actions ?? []
+    )
+        .flatMap((strike) => [strike, ...(strike.altUsages ?? [])])
+        .find(
+            (strike) =>
+                strike?.type === "strike" &&
+                strike.item?.id === strikeItemId
+        );
+    const strikeItem = preparedStrike?.item ?? null;
+    const rollOrigin = message.flags?.pf2e?.origin ?? null;
+    if (
+        !strikeItem ||
+        !["weapon", "melee"].includes(strikeItem.type) ||
+        !identifier.startsWith(`${strikeItem.id}.`) ||
+        !options.includes(`item:id:${strikeItem.id}`) ||
+        !options.includes(`item:type:${strikeItem.type}`) ||
+        rollOrigin?.actor !== sourceActorUuid ||
+        rollOrigin?.uuid !== strikeItem.uuid ||
+        rollOrigin?.type !== strikeItem.type ||
+        !findActorItemBySlug(
+            sourceActor,
+            DEVISE_A_STRATAGEM_SUBSTITUTION_SLUG
         )
+    ) {
+        return null;
+    }
+
+    const hasEligibleAttack =
+        options.includes("item:trait:agile") ||
+        options.includes("item:trait:finesse") ||
+        (options.includes("item:ranged") &&
+            !options.includes("item:thrown-melee")) ||
+        options.includes("item:base:sap");
+    if (!hasEligibleAttack) return null;
+
+    const usedLegacySubstitution = substitutions.some(
+        (substitution) =>
+            substitution?.selected === true &&
+            String(substitution.slug ?? "") ===
+                DEVISE_A_STRATAGEM_SUBSTITUTION_SLUG
     );
+    const modifiers = Array.isArray(message.flags?.pf2e?.modifiers)
+        ? message.flags.pf2e.modifiers
+        : [];
+    const usedIntelligenceModifier = modifiers.some((modifier) => {
+        if (
+            modifier?.slug !== "int" ||
+            modifier?.type !== "ability" ||
+            modifier?.ability !== "int" ||
+            modifier?.enabled !== true ||
+            modifier?.ignored === true ||
+            !Array.isArray(modifier.domains) ||
+            !modifier.domains.includes("strike-attack-roll")
+        ) {
+            return false;
+        }
+
+        const sourceItem = sourceActor.items?.find(
+            (item) => item.uuid === modifier.source
+        );
+        const sourceSlug = getItemSlug(sourceItem);
+        return (
+            sourceSlug === DEVISE_A_STRATAGEM_SUBSTITUTION_SLUG &&
+            sourceItem.type === "action"
+        );
+    });
+    if (!usedLegacySubstitution && !usedIntelligenceModifier) {
+        return null;
+    }
+
+    return {
+        context,
+        sourceActor,
+        sourceToken,
+        strikeItem,
+        targetActor,
+        targetToken,
+    };
 }
 
 function handleStrategicAssessmentAttackMessage(
@@ -5924,11 +6049,10 @@ function handleStrategicAssessmentAttackMessage(
 }
 
 async function processStrategicAssessmentTrigger(message) {
-    const context = message?.flags?.pf2e?.context;
-    if (!didUseDeviseAStratagem(context)) return;
+    const strike = await detectDeviseAStratagemStrike(message);
+    if (!strike) return;
 
-    const outcome = normalizeDegreeOfSuccess(context?.outcome);
-    if (!["success", "criticalSuccess"].includes(outcome)) return;
+    const { context, sourceActor, sourceToken } = strike;
 
     const language = getMessageModuleLanguage(message);
     const sourceActorUuid = context?.origin?.actor ?? null;
@@ -5951,8 +6075,6 @@ async function processStrategicAssessmentTrigger(message) {
         );
     }
 
-    const sourceToken = await resolveTokenUuid(sourceTokenUuid);
-    const sourceActor = sourceToken?.actor ?? null;
     if (
         !sourceActor ||
         sourceActor.uuid !== sourceActorUuid ||
@@ -6086,7 +6208,9 @@ async function openStrategicAssessmentForGm({
         const targetActor = targetToken?.actor ?? null;
         const rollMessage = game.messages.get(messageId);
         const context = rollMessage?.flags?.pf2e?.context;
-        const outcome = normalizeDegreeOfSuccess(context?.outcome);
+        const detectedStrike = await detectDeviseAStratagemStrike(
+            rollMessage
+        );
         const combat =
             game.combat?.id === combatId
                 ? game.combat
@@ -6138,8 +6262,10 @@ async function openStrategicAssessmentForGm({
             context?.origin?.token !== sourceTokenUuid ||
             context?.target?.actor !== targetActorUuid ||
             context?.target?.token !== targetTokenUuid ||
-            !didUseDeviseAStratagem(context) ||
-            !["success", "criticalSuccess"].includes(outcome)
+            detectedStrike?.sourceActor?.uuid !== sourceActorUuid ||
+            detectedStrike?.sourceToken?.uuid !== sourceTokenUuid ||
+            detectedStrike?.targetActor?.uuid !== targetActorUuid ||
+            detectedStrike?.targetToken?.uuid !== targetTokenUuid
         ) {
             return strategicAssessmentFailure(
                 "invalidRoll",
@@ -7217,7 +7343,9 @@ async function applySharedStratagemEffect({
             combat?.combatants.get(sourceCombatantId);
         const rollMessage = game.messages.get(messageId);
         const context = rollMessage?.flags?.pf2e?.context;
-        const outcome = normalizeDegreeOfSuccess(context?.outcome);
+        const detectedStrike = await detectDeviseAStratagemStrike(
+            rollMessage
+        );
 
         if (
             !requestingUser ||
@@ -7260,8 +7388,10 @@ async function applySharedStratagemEffect({
             context.origin?.token !== sourceTokenUuid ||
             context.target?.actor !== targetActorUuid ||
             context.target?.token !== targetTokenUuid ||
-            !didUseDeviseAStratagem(context) ||
-            !["success", "criticalSuccess"].includes(outcome)
+            detectedStrike?.sourceActor?.uuid !== sourceActorUuid ||
+            detectedStrike?.sourceToken?.uuid !== sourceTokenUuid ||
+            detectedStrike?.targetActor?.uuid !== targetActorUuid ||
+            detectedStrike?.targetToken?.uuid !== targetTokenUuid
         ) {
             return sharedStratagemFailure("invalidRoll", language);
         }
@@ -7942,7 +8072,11 @@ async function processTelekineticManeuverCast(message, spell) {
 
     const sourceTokenObject = controlled[0];
 
-    if (sourceTokenObject.actor?.uuid !== actor.uuid) {
+    if (
+        sourceTokenObject.actor?.uuid !== actor.uuid ||
+        (message.token?.uuid &&
+            message.token.uuid !== sourceTokenObject.document.uuid)
+    ) {
         ui.notifications.warn(
             localizeModule("telekinetic.wrongToken")
         );
@@ -7996,6 +8130,8 @@ async function processTelekineticManeuverCast(message, spell) {
     await useTelekineticManeuverAction({
         actionSlug: selectedAction,
         actor,
+        castMessageId: message.id,
+        spellcastingEntryId: message.flags.pf2e.casting.id,
         sourceTokenObject,
         targetTokenObject,
         statistic,
@@ -8108,6 +8244,16 @@ function chooseTelekineticManeuverAction() {
             title: localizeModule("telekinetic.action.title"),
             content: localizeModule("telekinetic.action.prompt"),
             buttons,
+            render: (html) => {
+                const root = html?.[0] ?? html;
+                const windowElement =
+                    root?.closest?.(".window-app") ??
+                    root?.closest?.(".app") ??
+                    null;
+                windowElement?.classList.add(
+                    "telekinetic-maneuver-action-dialog"
+                );
+            },
             close: () => finish(null),
         }).render(true);
     });
@@ -8116,6 +8262,8 @@ function chooseTelekineticManeuverAction() {
 async function useTelekineticManeuverAction({
     actionSlug,
     actor,
+    castMessageId,
+    spellcastingEntryId,
     sourceTokenObject,
     targetTokenObject,
     statistic,
@@ -8175,20 +8323,27 @@ async function useTelekineticManeuverAction({
     }
 
     const result = Array.isArray(results) ? results[0] : null;
-    const outcome = normalizeDegreeOfSuccess(result?.outcome);
+    const actionRollMessageId = result?.message?.id ?? null;
 
-    if (!outcome) {
+    if (!actionRollMessageId) {
         console.warn(
-            `${MODULE_TITLE} | Telekinetic Maneuver: системное действие не вернуло степень успеха.`,
+            `${MODULE_TITLE} | Telekinetic Maneuver: системное действие не вернуло сообщение броска.`,
             { actionSlug, results }
         );
         return;
     }
 
     await requestTelekineticManeuverOutcomeApplication({
+        requestingUserId: game.user.id,
+        requestedAt: Date.now(),
+        castMessageId,
+        actionRollMessageId,
         actionSlug,
-        outcome,
+        spellcastingEntryId,
+        statisticSlug,
+        sourceActorUuid: actor.uuid,
         sourceTokenUuid: sourceTokenObject.document.uuid,
+        targetActorUuid: targetTokenObject.actor.uuid,
         targetTokenUuid: targetTokenObject.document.uuid,
         language: getModuleLanguage(),
     });
@@ -8210,10 +8365,8 @@ function normalizeDegreeOfSuccess(outcome) {
 }
 
 async function requestTelekineticManeuverOutcomeApplication(payload) {
-    // Reposition никогда не накладывает состояния автоматически.
-    if (payload.actionSlug === "reposition") return;
-
-    if (!game.user.isGM && !game.users.activeGM) {
+    const activeGM = game.users.activeGM ?? null;
+    if (!activeGM) {
         ui.notifications.warn(
             localizeModule("telekinetic.gmRequired")
         );
@@ -8227,7 +8380,7 @@ async function requestTelekineticManeuverOutcomeApplication(payload) {
         language: normalizeModuleLanguage(payload.language),
     };
 
-    const result = game.user.isGM
+    const result = activeGM === game.user
         ? await applyTelekineticManeuverOutcome({
               ...requestPayload,
               requestingUserId: game.user.id,
@@ -8242,119 +8395,415 @@ async function requestTelekineticManeuverOutcomeApplication(payload) {
     }
 }
 
+function getTelekineticMessageTimestamp(message) {
+    const timestamp = Number(
+        message?.timestamp ??
+        message?._source?.timestamp
+    );
+
+    return Number.isFinite(timestamp) && timestamp > 0
+        ? timestamp
+        : null;
+}
+
+function isFreshTelekineticMessage(message, maximumAge) {
+    const timestamp = getTelekineticMessageTimestamp(message);
+    if (timestamp === null) return false;
+
+    const age = Date.now() - timestamp;
+    return age >= -TELEKINETIC_CLOCK_SKEW_MS && age <= maximumAge;
+}
+
+function cleanupProcessedTelekineticRollMessages(now = Date.now()) {
+    for (const [messageId, entry] of processedTelekineticRollMessages) {
+        if (
+            now - entry.processedAt >
+            TELEKINETIC_CAST_MESSAGE_TTL_MS
+        ) {
+            processedTelekineticRollMessages.delete(messageId);
+        }
+    }
+}
+
+function getTelekineticRequestSignature(payload) {
+    return JSON.stringify([
+        payload.requestingUserId,
+        payload.castMessageId,
+        payload.actionRollMessageId,
+        payload.sourceActorUuid,
+        payload.sourceTokenUuid,
+        payload.targetActorUuid,
+        payload.targetTokenUuid,
+        payload.actionSlug,
+        payload.spellcastingEntryId,
+        payload.statisticSlug,
+    ]);
+}
+
+function getTelekineticSpellcastingEntry(actor, entryId) {
+    return (
+        actor?.spellcasting?.get?.(entryId) ??
+        actor?.spellcasting?.contents?.find?.(
+            (entry) => entry.id === entryId
+        ) ??
+        null
+    );
+}
+
+function telekineticValidationFailure(language) {
+    return {
+        ok: false,
+        message: localizeModule(
+            "telekinetic.documentsMissing",
+            {},
+            language
+        ),
+    };
+}
+
 async function applyTelekineticManeuverOutcome({
     requestingUserId,
+    requestedAt,
+    castMessageId,
+    actionRollMessageId,
+    sourceActorUuid,
     sourceTokenUuid,
+    targetActorUuid,
     targetTokenUuid,
     actionSlug,
-    outcome,
+    spellcastingEntryId,
+    statisticSlug,
     language,
 }) {
     language = normalizeModuleLanguage(language);
-    const requestingUser = game.users.get(requestingUserId);
-    const sourceToken = await resolveTokenUuid(sourceTokenUuid);
-    const targetToken = await resolveTokenUuid(targetTokenUuid);
-    const sourceActor = sourceToken?.actor ?? null;
-    const targetActor = targetToken?.actor ?? null;
-
-    if (!requestingUser || !sourceActor || !targetActor) {
+    if (!game.user.isGM || game.users.activeGM !== game.user) {
         return {
             ok: false,
             message: localizeModule(
-                "telekinetic.documentsMissing",
+                "telekinetic.gmRequired",
                 {},
                 language
             ),
         };
     }
 
-    if (!sourceActor.canUserModify(requestingUser, "update")) {
-        return {
-            ok: false,
-            message: localizeModule(
-                "telekinetic.requestPermission",
-                {},
-                language
-            ),
-        };
+    const requestTimestamp = Number(requestedAt);
+    if (
+        !Number.isFinite(requestTimestamp) ||
+        Date.now() - requestTimestamp < -TELEKINETIC_CLOCK_SKEW_MS ||
+        Date.now() - requestTimestamp > TELEKINETIC_SOCKET_TTL_MS ||
+        !actionRollMessageId
+    ) {
+        return telekineticValidationFailure(language);
     }
 
-    switch (actionSlug) {
-        case "trip":
-            if (outcome === "criticalSuccess") {
-                await rollAndApplyTelekineticTripDamage({
-                    sourceActor,
-                    sourceToken,
-                    targetActor,
-                    targetToken,
-                    language,
-                });
-
-                await ensureTelekineticCondition(targetActor, {
-                    slug: "prone",
-                    cacheKey: "condition-prone",
-                    names: PRONE_NAMES,
-                    slugs: PRONE_SLUGS,
-                });
-            } else if (outcome === "success") {
-                await ensureTelekineticCondition(targetActor, {
-                    slug: "prone",
-                    cacheKey: "condition-prone",
-                    names: PRONE_NAMES,
-                    slugs: PRONE_SLUGS,
-                });
-            } else if (outcome === "criticalFailure") {
-                await ensureTelekineticCondition(sourceActor, {
-                    slug: "prone",
-                    cacheKey: "condition-prone",
-                    names: PRONE_NAMES,
-                    slugs: PRONE_SLUGS,
-                });
-            }
-            break;
-
-        case "shove":
-            // Перемещение на успехе и критическом успехе остаётся ручным.
-            if (outcome === "criticalFailure") {
-                await ensureTelekineticCondition(sourceActor, {
-                    slug: "prone",
-                    cacheKey: "condition-prone",
-                    names: PRONE_NAMES,
-                    slugs: PRONE_SLUGS,
-                });
-            }
-            break;
-
-        case "disarm":
-            if (outcome === "success") {
-                await applyDisarmSuccessEffect(targetActor, language);
-            } else if (outcome === "criticalFailure") {
-                await applyTemporaryTelekineticCondition(sourceActor, {
-                    slug: "off-guard",
-                    cacheKey: "condition-off-guard",
-                    names: OFF_GUARD_NAMES,
-                    slugs: OFF_GUARD_SLUGS,
-                    rounds: 1,
-                    expiry: "turn-start",
-                    trackerName:
-                        localizeModule(
-                            "telekinetic.temporaryOffGuardName",
-                            {},
-                            language
-                        ),
-                    language,
-                });
-            }
-            // На критическом успехе конкретный удерживаемый предмет
-            // должен быть выбит ведущим или владельцем вручную.
-            break;
-
-        case "reposition":
-        default:
-            break;
+    cleanupProcessedTelekineticRollMessages();
+    const requestSignature = getTelekineticRequestSignature({
+        requestingUserId,
+        castMessageId,
+        actionRollMessageId,
+        sourceActorUuid,
+        sourceTokenUuid,
+        targetActorUuid,
+        targetTokenUuid,
+        actionSlug,
+        spellcastingEntryId,
+        statisticSlug,
+    });
+    const processed = processedTelekineticRollMessages.get(
+        actionRollMessageId
+    );
+    if (processed) {
+        return processed.signature === requestSignature
+            ? processed.result
+            : telekineticValidationFailure(language);
     }
+    if (processingTelekineticRollMessages.has(actionRollMessageId)) {
+        return telekineticValidationFailure(language);
+    }
+    processingTelekineticRollMessages.add(actionRollMessageId);
 
-    return { ok: true };
+    try {
+        const requestingUser = game.users.get(requestingUserId);
+        const [sourceToken, targetToken] = await Promise.all([
+            resolveTokenUuid(sourceTokenUuid),
+            resolveTokenUuid(targetTokenUuid),
+        ]);
+        const sourceActor = sourceToken?.actor ?? null;
+        const targetActor = targetToken?.actor ?? null;
+        const castMessage = game.messages.get(castMessageId);
+        const actionRollMessage = game.messages.get(actionRollMessageId);
+
+        if (
+            !requestingUser ||
+            !sourceActor ||
+            !targetActor ||
+            sourceActor.uuid !== sourceActorUuid ||
+            targetActor.uuid !== targetActorUuid ||
+            sourceToken.parent?.id !== targetToken.parent?.id ||
+            !castMessage ||
+            !actionRollMessage ||
+            castMessage.id === actionRollMessage.id
+        ) {
+            return telekineticValidationFailure(language);
+        }
+
+        if (!sourceActor.canUserModify(requestingUser, "update")) {
+            return {
+                ok: false,
+                message: localizeModule(
+                    "telekinetic.requestPermission",
+                    {},
+                    language
+                ),
+            };
+        }
+
+        const castTimestamp = getTelekineticMessageTimestamp(castMessage);
+        const actionTimestamp = getTelekineticMessageTimestamp(
+            actionRollMessage
+        );
+        const castContext = castMessage.flags?.pf2e?.context ?? null;
+        const castOptions = Array.isArray(castContext?.options)
+            ? castContext.options
+            : [];
+        const castDomains = Array.isArray(castContext?.domains)
+            ? castContext.domains
+            : [];
+        const castOrigin = castMessage.flags?.pf2e?.origin ?? null;
+        const castSpell = castMessage.item ?? null;
+        const casting = castMessage.flags?.pf2e?.casting ?? null;
+        const spellcastingEntry = getTelekineticSpellcastingEntry(
+            sourceActor,
+            casting?.id
+        );
+        const spellcastingIds = new Set([
+            castSpell?.spellcasting?.id,
+            castSpell?.spellcasting?.original?.id,
+        ].filter(Boolean));
+        const expectedStatistic = getTelekineticSpellAttackStatistic(
+            castMessage,
+            castSpell,
+            sourceActor
+        );
+        const expectedStatisticSlug = String(
+            expectedStatistic?.slug ?? ""
+        ).trim();
+        const expectedSpellcastingOptions =
+            spellcastingEntry?.getRollOptions?.("spellcasting") ?? [];
+        const expectedCastDomains = Array.from(
+            expectedStatistic?.dc?.domains ?? []
+        );
+
+        if (
+            !isFreshTelekineticMessage(
+                castMessage,
+                TELEKINETIC_CAST_MESSAGE_TTL_MS
+            ) ||
+            castMessage.author?.id !== requestingUserId ||
+            castContext?.type !== "spell-cast" ||
+            castOrigin?.type !== "spell" ||
+            castOrigin?.actor !== sourceActorUuid ||
+            castMessage.speakerActor?.uuid !== sourceActorUuid ||
+            castMessage.token?.uuid !== sourceTokenUuid ||
+            castMessage.speaker?.actor !== sourceActor.id ||
+            castMessage.speaker?.token !== sourceToken.id ||
+            castMessage.speaker?.scene !== sourceToken.parent?.id ||
+            !isTelekineticManeuverSpell(castSpell) ||
+            castSpell.actor?.uuid !== sourceActorUuid ||
+            castOrigin?.uuid !== castSpell.uuid ||
+            casting?.id !== spellcastingEntryId ||
+            !spellcastingEntry ||
+            !spellcastingIds.has(casting.id) ||
+            !expectedStatisticSlug ||
+            expectedStatisticSlug !== statisticSlug ||
+            expectedSpellcastingOptions.length === 0 ||
+            !expectedSpellcastingOptions.every((option) =>
+                castOptions.includes(option)
+            ) ||
+            expectedCastDomains.length === 0 ||
+            !expectedCastDomains.every((domain) =>
+                castDomains.includes(domain)
+            )
+        ) {
+            return telekineticValidationFailure(language);
+        }
+
+        const context = actionRollMessage.flags?.pf2e?.context ?? null;
+        const options = Array.isArray(context?.options)
+            ? context.options
+            : [];
+        const domains = Array.isArray(context?.domains)
+            ? context.domains
+            : [];
+        const traits = Array.isArray(context?.traits)
+            ? context.traits
+            : [];
+        const verifiedActions = Object.keys(TELEKINETIC_ACTIONS).filter(
+            (slug) => options.includes(`action:${slug}`)
+        );
+        const verifiedActionSlug = verifiedActions[0] ?? null;
+        const outcome = normalizeDegreeOfSuccess(context?.outcome);
+        const checkRoll = actionRollMessage.rolls?.at?.(0) ?? null;
+        const rollOutcome = degreeOfSuccessStringFromRoll(checkRoll);
+        const expectedDomains = Array.from(
+            expectedStatistic.check?.domains ?? []
+        );
+
+        if (
+            !isFreshTelekineticMessage(
+                actionRollMessage,
+                TELEKINETIC_ACTION_MESSAGE_TTL_MS
+            ) ||
+            actionTimestamp < castTimestamp - TELEKINETIC_CLOCK_SKEW_MS ||
+            actionTimestamp > requestTimestamp + TELEKINETIC_CLOCK_SKEW_MS ||
+            !actionRollMessage.isRoll ||
+            !actionRollMessage.isCheckRoll ||
+            actionRollMessage.author?.id !== requestingUserId ||
+            checkRoll?.options?.rollerId !== requestingUserId ||
+            checkRoll?.options?.type !== "attack-roll" ||
+            actionRollMessage.speakerActor?.uuid !== sourceActorUuid ||
+            actionRollMessage.token?.uuid !== sourceTokenUuid ||
+            actionRollMessage.speaker?.actor !== sourceActor.id ||
+            actionRollMessage.speaker?.token !== sourceToken.id ||
+            actionRollMessage.speaker?.scene !== sourceToken.parent?.id ||
+            context?.type !== "attack-roll" ||
+            context?.actor !== sourceActor.id ||
+            context?.token !== sourceToken.id ||
+            context?.origin?.actor !== sourceActorUuid ||
+            context?.origin?.token !== sourceTokenUuid ||
+            context?.target?.actor !== targetActorUuid ||
+            context?.target?.token !== targetTokenUuid ||
+            verifiedActions.length !== 1 ||
+            verifiedActionSlug !== actionSlug ||
+            !traits.includes("attack") ||
+            !options.includes(
+                `check:statistic:${expectedStatisticSlug}`
+            ) ||
+            expectedDomains.length === 0 ||
+            !expectedDomains.every((domain) => domains.includes(domain)) ||
+            expectedSpellcastingOptions.length === 0 ||
+            !expectedSpellcastingOptions.every((option) =>
+                options.includes(option)
+            ) ||
+            !outcome ||
+            rollOutcome !== outcome
+        ) {
+            return telekineticValidationFailure(language);
+        }
+
+        const persistedGuard = actionRollMessage.getFlag?.(
+            MODULE_ID,
+            "telekineticManeuverProcessed"
+        );
+        if (persistedGuard) {
+            return persistedGuard.signature === requestSignature
+                ? { ok: true }
+                : telekineticValidationFailure(language);
+        }
+
+        switch (verifiedActionSlug) {
+            case "trip":
+                if (outcome === "criticalSuccess") {
+                    await rollAndApplyTelekineticTripDamage({
+                        sourceActor,
+                        sourceToken,
+                        targetActor,
+                        targetToken,
+                        language,
+                    });
+
+                    await ensureTelekineticCondition(targetActor, {
+                        slug: "prone",
+                        cacheKey: "condition-prone",
+                        names: PRONE_NAMES,
+                        slugs: PRONE_SLUGS,
+                    });
+                } else if (outcome === "success") {
+                    await ensureTelekineticCondition(targetActor, {
+                        slug: "prone",
+                        cacheKey: "condition-prone",
+                        names: PRONE_NAMES,
+                        slugs: PRONE_SLUGS,
+                    });
+                } else if (outcome === "criticalFailure") {
+                    await ensureTelekineticCondition(sourceActor, {
+                        slug: "prone",
+                        cacheKey: "condition-prone",
+                        names: PRONE_NAMES,
+                        slugs: PRONE_SLUGS,
+                    });
+                }
+                break;
+
+            case "shove":
+                // Перемещение на успехе и критическом успехе остаётся ручным.
+                if (outcome === "criticalFailure") {
+                    await ensureTelekineticCondition(sourceActor, {
+                        slug: "prone",
+                        cacheKey: "condition-prone",
+                        names: PRONE_NAMES,
+                        slugs: PRONE_SLUGS,
+                    });
+                }
+                break;
+
+            case "disarm":
+                if (outcome === "success") {
+                    await applyDisarmSuccessEffect(targetActor, language);
+                } else if (outcome === "criticalFailure") {
+                    await applyTemporaryTelekineticCondition(sourceActor, {
+                        slug: "off-guard",
+                        cacheKey: "condition-off-guard",
+                        names: OFF_GUARD_NAMES,
+                        slugs: OFF_GUARD_SLUGS,
+                        rounds: 1,
+                        expiry: "turn-start",
+                        trackerName:
+                            localizeModule(
+                                "telekinetic.temporaryOffGuardName",
+                                {},
+                                language
+                            ),
+                        language,
+                    });
+                }
+                // На критическом успехе конкретный удерживаемый предмет
+                // должен быть выбит ведущим или владельцем вручную.
+                break;
+
+            case "reposition":
+            default:
+                break;
+        }
+
+        const result = { ok: true };
+        processedTelekineticRollMessages.set(actionRollMessageId, {
+            processedAt: Date.now(),
+            signature: requestSignature,
+            result,
+        });
+        try {
+            await actionRollMessage.setFlag(
+                MODULE_ID,
+                "telekineticManeuverProcessed",
+                {
+                    feature: "telekinetic-maneuver",
+                    signature: requestSignature,
+                    appliedByUserId: game.user.id,
+                    appliedAt: Date.now(),
+                }
+            );
+        } catch (error) {
+            console.warn(
+                `${MODULE_TITLE} | Telekinetic Maneuver: не удалось сохранить постоянную защиту от повтора.`,
+                error
+            );
+        }
+        return result;
+    } finally {
+        processingTelekineticRollMessages.delete(actionRollMessageId);
+    }
 }
 
 /**
@@ -8845,12 +9294,12 @@ function hasWhispersOfWeaknessFeat(actor) {
 /**
  * Проверяет наличие именно фиты Oracular Warning на выбранном актёре.
  */
-function hasOracularWarningFeat(actor) {
-    if (!actor) return false;
+function findOracularWarningFeat(actor) {
+    if (!actor) return null;
 
     const allowedTypes = new Set(["feat", "action"]);
 
-    return actor.items.some((item) => {
+    return actor.items.find((item) => {
         if (!allowedTypes.has(item.type)) return false;
 
         const slug = getItemSlug(item);
@@ -8862,7 +9311,11 @@ function hasOracularWarningFeat(actor) {
                 (featName) => featName.toLocaleLowerCase() === name
             )
         );
-    });
+    }) ?? null;
+}
+
+function hasOracularWarningFeat(actor) {
+    return Boolean(findOracularWarningFeat(actor));
 }
 
 /**
@@ -9084,6 +9537,7 @@ function isPartyAllianceActor(actor) {
     ).toLocaleLowerCase();
 
     if (alliance === "party") return true;
+    if (alliance) return false;
 
     const parties = actor.parties;
     if (parties instanceof Set) return parties.size > 0;
@@ -9145,7 +9599,8 @@ async function useOracularWarning() {
         return;
     }
 
-    if (!game.user.isGM && !game.users.activeGM) {
+    const activeGM = game.users.activeGM ?? null;
+    if (!activeGM) {
         ui.notifications.error(
             localizeModule("oracular.gmRequired")
         );
@@ -9196,7 +9651,7 @@ async function useOracularWarning() {
     };
 
     try {
-        const result = game.user.isGM
+        const result = activeGM === game.user
             ? await applyOracularWarningApplication({
                   ...payload,
                   requestingUserId: game.user.id,
@@ -9224,6 +9679,53 @@ async function useOracularWarning() {
     }
 }
 
+function collectOracularWarningRecipients(sourceToken) {
+    const sourceScene = sourceToken?.parent ?? sourceToken?.scene ?? null;
+    const sourceActor = sourceToken?.actor ?? null;
+    const sourceTokenObject = sourceToken?.object ?? null;
+
+    if (
+        sourceScene?.documentName !== "Scene" ||
+        !sourceActor ||
+        !sourceTokenObject ||
+        canvas?.scene?.id !== sourceScene.id
+    ) {
+        return null;
+    }
+
+    const actorsByUuid = new Map([
+        [
+            sourceActor.uuid,
+            { actor: sourceActor, token: sourceToken },
+        ],
+    ]);
+
+    for (const token of sourceScene.tokens ?? []) {
+        if (token.uuid === sourceToken.uuid || token.hidden) continue;
+
+        const actor = token.actor;
+        if (!actor || !isPartyAllianceActor(actor)) continue;
+
+        const tokenObject = token.object ?? null;
+        if (!tokenObject) continue;
+
+        const distance = measureTokenDistance(
+            sourceTokenObject,
+            tokenObject
+        );
+        if (!Number.isFinite(distance) || distance > 20) continue;
+        if (!hasOracularLineOfEffect(sourceTokenObject, tokenObject)) {
+            continue;
+        }
+
+        if (!actorsByUuid.has(actor.uuid)) {
+            actorsByUuid.set(actor.uuid, { actor, token });
+        }
+    }
+
+    return Array.from(actorsByUuid.values());
+}
+
 /**
  * Ведущий применяет штатный эффект ко всем отобранным токенам и повышает
  * Cursebound персонажа-источника.
@@ -9232,15 +9734,22 @@ async function applyOracularWarningApplication({
     requestId,
     requestingUserId,
     sourceTokenUuid,
-    recipientTokenUuids,
     language,
 }) {
     language = normalizeModuleLanguage(language);
+
+    if (!game.user.isGM || game.users.activeGM !== game.user) {
+        return {
+            ok: false,
+            message: localizeModule("oracular.gmRequired", {}, language),
+        };
+    }
+
     const requestingUser = game.users.get(requestingUserId);
     const sourceToken = await resolveTokenUuid(sourceTokenUuid);
     const sourceActor = sourceToken?.actor ?? null;
 
-    if (!requestingUser || !sourceToken || !sourceActor) {
+    if (!requestingUser?.active || !sourceToken || !sourceActor) {
         return {
             ok: false,
             message: localizeModule(
@@ -9262,11 +9771,26 @@ async function applyOracularWarningApplication({
         };
     }
 
-    if (!hasOracularWarningFeat(sourceActor)) {
+    const oracularFeat = findOracularWarningFeat(sourceActor);
+    if (!oracularFeat) {
         return {
             ok: false,
             message: localizeModule(
                 "oracular.requestFeatMissing",
+                {},
+                language
+            ),
+        };
+    }
+
+    // recipientTokenUuids из socket payload намеренно не используется:
+    // active GM заново определяет всех получателей по сцене source token.
+    const recipients = collectOracularWarningRecipients(sourceToken);
+    if (!recipients) {
+        return {
+            ok: false,
+            message: localizeModule(
+                "oracular.requestDocumentsMissing",
                 {},
                 language
             ),
@@ -9337,38 +9861,13 @@ async function applyOracularWarningApplication({
         };
     }
 
-    const requestedUuids = Array.isArray(recipientTokenUuids)
-        ? recipientTokenUuids
-        : [];
-
-    const resolvedTokens = await Promise.all(
-        requestedUuids.map((uuid) => resolveTokenUuid(uuid))
-    );
-
-    const sourceSceneId = sourceToken.parent?.id ?? sourceToken.scene?.id ?? null;
-    const actorsByUuid = new Map();
-
-    actorsByUuid.set(sourceActor.uuid, {
-        actor: sourceActor,
-        token: sourceToken,
-    });
-
-    for (const token of resolvedTokens.filter(Boolean)) {
-        const actor = token.actor;
-        if (!actor) continue;
-
-        const tokenSceneId = token.parent?.id ?? token.scene?.id ?? null;
-        if (sourceSceneId && tokenSceneId !== sourceSceneId) continue;
-
-        const isSource = token.uuid === sourceToken.uuid;
-        if (!isSource && !isPartyAllianceActor(actor)) continue;
-
-        if (!actorsByUuid.has(actor.uuid)) {
-            actorsByUuid.set(actor.uuid, { actor, token });
-        }
+    const originData = oracularFeat.getOriginData?.();
+    if (!Array.isArray(originData?.rollOptions)) {
+        throw new Error(
+            "PF2e не предоставила origin roll options для Oracular Warning."
+        );
     }
 
-    const recipients = Array.from(actorsByUuid.values());
     const effectTransactions = [];
     let curseboundTransaction = null;
 
@@ -9376,9 +9875,13 @@ async function applyOracularWarningApplication({
         for (const recipient of recipients) {
             const transaction = await applyOracularEffectToActor({
                 actor: recipient.actor,
+                token: recipient.token,
                 template: effectTemplate,
                 requestId,
-                sourceActorUuid: sourceActor.uuid,
+                sourceActor,
+                sourceToken,
+                sourceItem: oracularFeat,
+                originRollOptions: originData.rollOptions,
             });
 
             effectTransactions.push(transaction);
@@ -9410,10 +9913,27 @@ async function applyOracularWarningApplication({
             error
         );
 
-        await rollbackCurseboundTransaction(curseboundTransaction);
+        const rollbackErrors = [];
+
+        try {
+            await rollbackCurseboundTransaction(curseboundTransaction);
+        } catch (rollbackError) {
+            rollbackErrors.push(rollbackError);
+        }
 
         for (const transaction of effectTransactions.reverse()) {
-            await rollbackOracularEffectTransaction(transaction);
+            try {
+                await rollbackOracularEffectTransaction(transaction);
+            } catch (rollbackError) {
+                rollbackErrors.push(rollbackError);
+            }
+        }
+
+        if (rollbackErrors.length > 0) {
+            console.error(
+                `${MODULE_TITLE} | Ошибка rollback Oracular Warning.`,
+                rollbackErrors
+            );
         }
 
         throw error;
@@ -9422,9 +9942,13 @@ async function applyOracularWarningApplication({
 
 async function applyOracularEffectToActor({
     actor,
+    token,
     template,
     requestId,
-    sourceActorUuid,
+    sourceActor,
+    sourceToken,
+    sourceItem,
+    originRollOptions,
 }) {
     const oldEffects = actor.items.filter((item) => {
         const slug = getItemSlug(item);
@@ -9451,6 +9975,22 @@ async function applyOracularEffectToActor({
         compendiumSource: template.uuid,
     };
 
+    source.system = foundry.utils.deepClone(source.system ?? {});
+    source.system.context = {
+        origin: {
+            actor: sourceActor.uuid,
+            token: sourceToken.uuid,
+            item: sourceItem.uuid,
+            spellcasting: null,
+            rollOptions: foundry.utils.deepClone(originRollOptions),
+        },
+        target: {
+            actor: actor.uuid,
+            token: token.uuid,
+        },
+        roll: null,
+    };
+
     source.flags = foundry.utils.mergeObject(
         source.flags ?? {},
         {
@@ -9458,7 +9998,7 @@ async function applyOracularEffectToActor({
                 oracularWarning: {
                     feature: ORACULAR_FEATURE_ID,
                     requestId,
-                    sourceActorUuid,
+                    sourceActorUuid: sourceActor.uuid,
                 },
             },
         },
@@ -9480,6 +10020,7 @@ async function applyOracularEffectToActor({
         actor,
         createdItemId: created.id,
         oldItemIds: oldEffects.map((item) => item.id),
+        oldItemSources: oldEffects.map((item) => item.toObject()),
     };
 }
 
@@ -9507,6 +10048,17 @@ async function rollbackOracularEffectTransaction(transaction) {
         await transaction.actor.deleteEmbeddedDocuments(
             "Item",
             [transaction.createdItemId]
+        );
+    }
+
+    const missingOldSources = (transaction.oldItemSources ?? []).filter(
+        (source) => !transaction.actor.items.has(source._id)
+    );
+    if (missingOldSources.length > 0) {
+        await transaction.actor.createEmbeddedDocuments(
+            "Item",
+            missingOldSources,
+            { keepId: true }
         );
     }
 }
@@ -9619,7 +10171,7 @@ async function useWhispersOfWeakness() {
     const confirmed = await confirmWhispersOfWeakness();
     if (!confirmed) return;
 
-    if (!game.user.isGM && !game.users.activeGM) {
+    if (!game.users.activeGM) {
         ui.notifications.error(
             localizeModule("whispers.gmRequired")
         );
@@ -9665,7 +10217,9 @@ async function useWhispersOfWeakness() {
     }
 
     const requestId = foundry.utils.randomID();
-    const targetPreparation = game.user.isGM
+    const isActiveGM =
+        game.user.isGM && game.users.activeGM === game.user;
+    const targetPreparation = isActiveGM
         ? await prepareWhispersTargetApplication({
               requestId,
               requestingUserId: game.user.id,
@@ -9738,7 +10292,7 @@ async function useWhispersOfWeakness() {
             immunityItemId: targetPreparation.immunityItemId,
         };
 
-        if (game.user.isGM) {
+        if (isActiveGM) {
             await rollbackWhispersTargetApplication(rollbackPayload);
         } else {
             try {
@@ -9772,13 +10326,32 @@ async function prepareWhispersTargetApplication({
     language,
 }) {
     language = normalizeModuleLanguage(language);
+
+    if (!game.user.isGM || game.users.activeGM !== game.user) {
+        return {
+            ok: false,
+            code: "gm-required",
+            message: localizeModule(
+                "whispers.prepareFailed",
+                {},
+                language
+            ),
+        };
+    }
+
     const requestingUser = game.users.get(requestingUserId);
     const sourceToken = await resolveTokenUuid(sourceTokenUuid);
     const targetToken = await resolveTokenUuid(targetTokenUuid);
     const sourceActor = sourceToken?.actor ?? null;
     const targetActor = targetToken?.actor ?? null;
 
-    if (!requestingUser || !sourceActor || !targetActor) {
+    if (
+        !requestingUser?.active ||
+        sourceToken?.documentName !== "Token" ||
+        targetToken?.documentName !== "Token" ||
+        sourceActor?.documentName !== "Actor" ||
+        targetActor?.documentName !== "Actor"
+    ) {
         return {
             ok: false,
             code: "invalid-documents",
@@ -9796,6 +10369,77 @@ async function prepareWhispersTargetApplication({
             code: "permission",
             message: localizeModule(
                 "whispers.requestPermission",
+                {},
+                language
+            ),
+        };
+    }
+
+    if (!hasWhispersOfWeaknessFeat(sourceActor)) {
+        return {
+            ok: false,
+            code: "feat-missing",
+            message: localizeModule(
+                "whispers.prepareFailed",
+                {},
+                language
+            ),
+        };
+    }
+
+    const curseboundStatus = getCurseboundStatus(sourceActor);
+    if (curseboundStatus.current >= curseboundStatus.maximum) {
+        return {
+            ok: false,
+            code: "cursebound-maximum",
+            message: localizeModule(
+                "whispers.prepareFailed",
+                {},
+                language
+            ),
+        };
+    }
+
+    const sourceScene = sourceToken.parent ?? null;
+    const targetScene = targetToken.parent ?? null;
+    const sourceTokenObject = sourceToken.object ?? null;
+    const targetTokenObject = targetToken.object ?? null;
+    const targetIsCurrent =
+        requestingUser.targets?.has?.(targetTokenObject) === true;
+
+    if (
+        sourceScene?.documentName !== "Scene" ||
+        targetScene !== sourceScene ||
+        requestingUser.viewedScene !== sourceScene.id ||
+        canvas?.scene?.id !== sourceScene.id ||
+        sourceScene.tokens?.get(sourceToken.id) !== sourceToken ||
+        sourceScene.tokens?.get(targetToken.id) !== targetToken ||
+        !sourceTokenObject ||
+        !targetTokenObject ||
+        targetToken.hidden ||
+        !targetIsCurrent
+    ) {
+        return {
+            ok: false,
+            code: "invalid-target",
+            message: localizeModule(
+                "whispers.prepareFailed",
+                {},
+                language
+            ),
+        };
+    }
+
+    const distance = measureTokenDistance(
+        sourceTokenObject,
+        targetTokenObject
+    );
+    if (!Number.isFinite(distance) || distance > 60) {
+        return {
+            ok: false,
+            code: "out-of-range",
+            message: localizeModule(
+                "whispers.prepareFailed",
                 {},
                 language
             ),
@@ -9828,10 +10472,6 @@ async function prepareWhispersTargetApplication({
         .filter((item) => item.isExpired)
         .map((item) => item.id);
 
-    if (expiredIds.length > 0) {
-        await targetActor.deleteEmbeddedDocuments("Item", expiredIds);
-    }
-
     const weaknessTypes = getTargetWeaknessTypes(targetActor);
     const lowestSave = chooseRandomLowestSave(targetActor);
 
@@ -9845,6 +10485,10 @@ async function prepareWhispersTargetApplication({
                 language
             ),
         };
+    }
+
+    if (expiredIds.length > 0) {
+        await targetActor.deleteEmbeddedDocuments("Item", expiredIds);
     }
 
     const [immunity] = await targetActor.createEmbeddedDocuments("Item", [
@@ -10486,7 +11130,7 @@ function sendOlegsQolSocketRequest(action, payload) {
     });
 }
 
-async function handleOlegsQolSocketMessage(message) {
+async function handleOlegsQolSocketMessage(message, socketUserId) {
     if (!message || typeof message !== "object") return;
 
     if (
@@ -10528,14 +11172,14 @@ async function handleOlegsQolSocketMessage(message) {
         } else if (message.action === "applyOracularWarning") {
             result = await applyOracularWarningApplication({
                 ...message.payload,
-                requestingUserId: message.senderId,
+                requestingUserId: socketUserId,
             });
         } else if (
             message.action === "applyTelekineticManeuverOutcome"
         ) {
             result = await applyTelekineticManeuverOutcome({
                 ...message.payload,
-                requestingUserId: message.senderId,
+                requestingUserId: socketUserId,
             });
         } else if (message.action === "applyDirtyTrickOutcome") {
             result = await applyDirtyTrickOutcome({
@@ -10571,20 +11215,32 @@ async function handleOlegsQolSocketMessage(message) {
             throw new Error(`Неизвестное действие сокета: ${message.action}`);
         }
 
+        const responseRecipientId =
+            message.action === "applyOracularWarning" ||
+            message.action === "applyTelekineticManeuverOutcome"
+                ? socketUserId
+                : message.senderId;
+
         game.socket.emit(SOCKET_CHANNEL, {
             type: "response",
             requestId: message.requestId,
-            recipientId: message.senderId,
+            recipientId: responseRecipientId,
             ok: true,
             result,
         });
     } catch (error) {
         console.error(`${MODULE_TITLE} | Ошибка сокет-запроса.`, error);
 
+        const responseRecipientId =
+            message.action === "applyOracularWarning" ||
+            message.action === "applyTelekineticManeuverOutcome"
+                ? socketUserId
+                : message.senderId;
+
         game.socket.emit(SOCKET_CHANNEL, {
             type: "response",
             requestId: message.requestId,
-            recipientId: message.senderId,
+            recipientId: responseRecipientId,
             ok: false,
             error: localizeModule(
                 "socket.requestFailed",

@@ -76,6 +76,30 @@
     width: 100%;
 }
 
+.telekinetic-maneuver-action-dialog .dialog-buttons {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.4rem;
+}
+
+.telekinetic-maneuver-action-dialog .dialog-buttons > button {
+    width: 100%;
+    min-width: 0;
+    white-space: normal;
+}
+
+.telekinetic-maneuver-action-dialog
+    .dialog-buttons
+    > button[data-button="cancel"] {
+    grid-column: 1 / -1;
+}
+
+@media (max-width: 360px) {
+    .telekinetic-maneuver-action-dialog .dialog-buttons {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
 .olegs-qol.guiding-shot-chat h3 {
     margin: 0 0 0.45rem;
 }

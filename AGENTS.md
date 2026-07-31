@@ -8,6 +8,14 @@ Custom Foundry VTT module for Pathfinder 2e.
 * Last fully verified PF2e version: `8.3.0`
 * Current compatibility target: `8.4.0`
 
+## Efficient workflow
+
+- Keep changes narrowly scoped to the current task.
+- Do not re-audit unrelated module functionality unless required by the task.
+- Reuse established project conventions and existing helpers.
+- Prefer concise reports focused on changed files, checks, assumptions, and remaining live tests.
+- Do not produce long implementation summaries unless explicitly requested.
+
 ## Critical constraints
 
 * Do not change the module version unless explicitly requested.

@@ -1,5 +1,19 @@
 # Журнал изменений
 
+## 0.0.40 — PF2e 8.4.0 Compatibility
+
+- Shared Stratagem и Strategic Assessment адаптированы к новому формату
+  Devise a Stratagem в PF2e 8.4.0; сохранён fallback для формата PF2e 8.3.0.
+- Active-GM обработчик Whispers of Weakness повторно проверяет источник, цель,
+  дистанцию, видимость, фит, Cursebound и иммунитет до чтения скрытых данных.
+- Oracular Warning пересчитывает допустимых получателей на active GM и создаёт
+  Effect с корректным PF2e origin от Oracle.
+- Telekinetic Maneuver связывает последствия с реальными сообщениями заклинания
+  и броска, проверяет outcome на active GM и защищён от повторного применения.
+- Второе окно Telekinetic Maneuver использует адаптивную сетку кнопок; названия
+  Disarm, Shove, Reposition и Trip остаются английскими в обеих локализациях.
+- Подтверждена совместимость с PF2e 8.4.0.
+
 ## 0.0.39 — Skill Notebook Automated
 
 - Добавлен compendium-макрос Combat Actions с единым меню Mental Actions и
