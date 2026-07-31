@@ -1,153 +1,202 @@
 # Oleg's QoL
 
-This repository contains a custom Foundry VTT module for:
+Custom Foundry VTT module for Pathfinder 2e.
 
-- Foundry VTT 14
-- Pathfinder 2e system 8.3.0
-- Module ID: olegs-qol
-- Current module version: 0.0.39
+* Module ID: `olegs-qol`
+* The authoritative module version is stored in `module.json`.
+* Foundry VTT: 14
+* Last fully verified PF2e version: `8.3.0`
+* Current compatibility target: `8.4.0`
 
 ## Critical constraints
 
-- Do not change the module version from 0.0.39 unless the user explicitly requests it.
-- Do not remove or rename existing functionality while adding a feature.
-- Preserve backward compatibility with the current world and compendiums.
-- Do not automatically create world macros.
-- Do not expose hidden NPC information to players.
-- Actions affecting actors not owned by a player must be handled by the active GM.
-- Prefer official PF2e and Foundry APIs over manually reproducing system behavior.
-- Treat Trip as the official Pathfinder 2e action “Опрокинуть”.
-- Shove, Disarm, Reposition, damage, conditions, and immunity checks are tabletop game mechanics.
+* Do not change the module version unless explicitly requested.
+* Do not change `module.json` compatibility fields before successful live testing.
+* Do not remove, rename, or alter unrelated existing functionality.
+* Preserve backward compatibility with existing worlds, flags, settings, Effects, macros, and compendiums.
+* Do not automatically create world macros.
+* Prefer official Foundry and PF2e APIs.
+* Avoid unrelated refactoring during narrow fixes.
+* Do not create commits unless explicitly requested.
+* Do not claim live Foundry testing unless it was actually performed.
+
+Actions such as Trip, Shove, Disarm, Reposition, Strike, damage, conditions, and immunity checks are Pathfinder 2e game mechanics.
+
+## Security and active GM
+
+* Do not expose hidden NPC information to players.
+* Treat player socket payloads as untrusted.
+* Operations affecting unowned actors must be validated and performed by the active GM.
+* Revalidate relevant actor, target, message, feat, outcome, range, scene, and combat data on the active GM where applicable.
+* Authoritative operations must execute only once, including in games with multiple GMs.
+* Failed operations must not leave partial Effects, conditions, flags, or other changes.
+
+## Localization
+
+* All new or changed user-facing text must have equivalent Russian and English localization.
+* RU and EN keys and placeholders must match.
+* Do not hardcode new user-facing strings when localization can be used.
 
 ## Compendiums
 
-Keep both compendiums inside the single top-level folder:
+Keep both compendiums in one top-level folder:
 
-- Oleg's QoL
-  - Oleg's QoL Effects
-  - Oleg's QoL Macros
+* `Oleg's QoL`
 
-Do not create a separate top-level macro folder.
+  * `Oleg's QoL Effects`
+  * `Oleg's QoL Macros`
+
+* Do not create another top-level compendium folder.
+
+* Preserve existing document IDs, flags, slugs, and API dispatchers.
+
+* Do not overwrite existing user-modified compendium documents.
+
+* Preserve the manual Bloodspray Curse Effect as a fallback.
+
+## Shared infrastructure
+
+* Preserve the public API at `game.modules.get("olegs-qol").api`.
+* Register hooks and socket listeners exactly once.
+* Independent passive automations must use independent guards and error handling.
+* Cancellation or failure in one automation must not block another automation reacting to the same event.
+* Prevent duplicate dialogs, messages, Effects, and socket responses.
 
 ## Bloodspray Curse
 
-- Preserve the manual Bloodspray Curse compendium effect as a fallback.
-- Do not change its manual configuration dialog unless explicitly requested.
-- Automatic saving-throw processing must react only to a save linked to a specific Bloodspray Curse spell-cast message.
-- Critical Success: no effect.
-- Success: normal Bloodspray Curse effect.
-- Failure and Critical Failure: persistent bleed version.
-- Determine spell rank from the actual cast message.
-- Heightened (+2) scaling:
-  - ranks 4–5: 2d6
-  - ranks 6–7: 3d6
-  - ranks 8–9: 4d6
-  - rank 10: 5d6
+* Preserve the existing manual fallback and its configuration dialog.
+* Automatic processing must react only to a save linked to the specific Bloodspray Curse cast message.
+* Read the rank from the actual cast message.
+* Critical Success: no Effect.
+* Success: normal Effect.
+* Failure and Critical Failure: persistent bleed version.
+* Preserve Heightened (+2) scaling:
+
+  * ranks 4–5: `2d6`;
+  * ranks 6–7: `3d6`;
+  * ranks 8–9: `4d6`;
+  * rank 10: `5d6`.
+* Preserve duplicate-processing guards and non-recursive extra damage.
+* Do not refactor Bloodspray recognition without an explicit request and a new live test.
 
 ## Telekinetic Maneuver
 
-- Trigger from the spell Cast action, not from a separate macro.
-- Require exactly one controlled caster token and exactly one target.
-- Use the spell attack statistic instead of Athletics.
-- Allow manual MAP selection before maneuver selection.
-- Support Disarm, Shove, Reposition, and Trip.
-- Check PF2e condition immunities before applying Prone or Off-Guard.
-- Reposition must not apply automatic conditions.
-- Trip Critical Success deals 1d6 bludgeoning damage.
-
-## Oracular Warning
-
-- The macro remains in Oleg's QoL Macros.
-- Check that the actor has the Oracular Warning feat.
-- Cursebound maximum:
-  - levels 1–10: 2
-  - levels 11–16: 3
-  - levels 17+: 4
-- Apply Effect: Oracular Warning to the caster and Alliance: Party tokens within 20 feet.
-- Alliance: Opposition tokens are not recipients.
-- Check walls where the Foundry API permits it.
+* Trigger from the spell Cast action, not a separate macro.
+* Require one owned caster token and one target.
+* Use the spell attack statistic and manual MAP selection.
+* Support Disarm, Shove, Reposition, and Trip.
+* Check condition immunities before applying Prone or Off-Guard.
+* Reposition applies no automatic condition.
+* Trip Critical Success deals `1d6` bludgeoning damage.
+* Do not trust a player-provided outcome when mutating an unowned actor.
 
 ## Whispers of Weakness
 
-- Preserve feat checks, range checks, immunity, hidden target data protection, and Cursebound handling.
-- Do not show a separate successful-application notification.
-- Do not reveal the target name in notifications, chat output, or immunity descriptions.
+* Preserve feat, ownership, range, immunity, and Cursebound checks.
+* Do not reveal the target name or numerical creature data to players.
+* Do not show a separate success notification.
+* The active GM must validate the target before reading hidden creature data.
+
+## Oracular Warning
+
+* Preserve feat and Cursebound checks.
+* Cursebound maximum:
+
+  * levels 1–10: 2;
+  * levels 11–16: 3;
+  * levels 17+: 4.
+* Apply the Effect only to the caster and eligible Party tokens within 20 feet.
+* Opposition tokens are not recipients.
+* Check walls where supported.
+* The active GM must independently validate recipients.
+* Preserve the correct PF2e source context when cloning the Effect.
+
+## Guiding Shot
+
+* Preserve its compendium macro and public API.
+* Preserve prepared ranged Strike selection and system MAP variants.
+* Success grants `+1`; Critical Success grants `+2`.
+* The source cannot benefit from its own Effect.
+* Consume the Effect on the next qualifying attack or at the existing expiry point.
+* Preserve active-GM validation and combat cleanup.
+
+## Devise a Stratagem
+
+Shared Stratagem and Strategic Assessment must use one centralized detector.
+
+* Trigger only on Success or Critical Success.
+* Validate the completed Strike, source actor, rolled target, and eligible attack.
+* Ordinary Strikes and Strikes against another target must not qualify.
+* Preserve the PF2e 8.3.0 selected-substitution path as a fallback.
+* PF2e 8.4.0 detection must not require the removed `SubstituteRoll`.
+* A target mark or isolated roll option is not sufficient proof by itself.
+* Client recognition and active-GM validation must use the same detector.
+* Report reliance on undocumented PF2e fields.
+
+## Shared Stratagem
+
+* Preserve the existing client setting.
+* Offer only eligible allies from the same PF2e Party.
+* Apply contextual Off-Guard only for the selected ally against the specific target.
+* Consume the Effect only on that ally's next qualifying attack.
+* Preserve its existing expiry and cleanup.
+* Keep all guards and registries independent from Strategic Assessment.
 
 ## Strategic Assessment
 
-- Trigger passively after a successful Strike that used the Devising a Stratagem result.
-- Open the category-selection window only for the active GM.
-- Random creates one public result; Choose Manually and all cancellation paths create no chat message.
-- Track immunity by the Investigator actor and the specific target token.
-- Keep its pending and processed guards independent from Shared Stratagem.
-- Allow Strategic Assessment and Shared Stratagem to react independently to the same Strike.
+* Remains passive and has no macro.
+* Open its selection window only for the active GM.
+* Creature data remains GM-only.
+* Random publishes exactly one result without target name or numerical values.
+* Manual choice and all cancellation paths publish nothing.
+* Immunity remains specific to `sourceActorUuid + targetTokenUuid`.
+* Preserve the existing icon and token-specific behavior.
+* Keep all guards independent from Shared Stratagem.
+* Both automations may react to the same qualifying Strike.
+
+## Combat Actions
+
+* Preserve its compendium macro and public API.
+* Preserve Mental and Physical action groups.
+* Prefer the modern PF2e action registry.
+* Attack actions offer MAP 0, MAP 1, and MAP 2.
+* Bon Mot and Dirty Trick appear only with their corresponding feats.
+* Preserve current Dirty Trick checks, outcomes, duration, and cleanup.
+* Validate unowned-target changes on the active GM.
+
+## Skill Notebooks
+
+* Manual and Automated Skill Notebooks are separate features.
+* Manual data remains in `flags.olegs-qol.skillNotebook`.
+* Automated data remains in `flags.olegs-qol.skillNotebookAutomated`.
+* Do not functionally change one while working on the other.
+* Preserve existing progression history, notes, stable Lore links, and actor flags.
+* Automated synchronization must prevent recursive update loops.
+* External character-sheet changes have priority.
+* Lore Items must be linked by stable ID or UUID, not only by name.
+* Reset must not remove feats, Rule Elements, Lore Items, Lore names, or notes.
+* PF2e-granted ranks must not be treated as reset failures.
 
 ## Validation
 
 After every JavaScript change:
 
 1. Run:
+
+   ```bash
    node --check scripts/olegs-qol.mjs
+   ```
 
-2. Confirm module.json still contains:
-   "version": "0.0.39"
+2. Confirm that the module version was not changed unless a version bump was part of the task. If it was changed, verify that all relevant version references are consistent.
 
-3. Review the complete Git diff.
+3. Review the complete Git diff and report every changed file.
 
-4. Do not claim the module was tested inside Foundry unless it was actually tested there.
+4. Confirm no unrelated files or compatibility fields were changed.
 
-5. Report assumptions about undocumented or uncertain PF2e APIs.
+5. Report assumptions about undocumented PF2e APIs.
 
-## Verified behavior
+6. Confirm localization parity after user-facing text changes.
 
-Bloodspray Curse automatic saving-throw processing has been manually tested in Foundry VTT 14 with PF2e 8.3.0.
+7. Confirm hooks and socket listeners remain registered exactly once.
 
-Verified:
-- Critical Success;
-- Success;
-- Failure;
-- Critical Failure;
-- spell ranks 4 through 10;
-- correct Heightened (+2) scaling.
-
-Do not refactor or tighten Bloodspray Curse recognition without an explicit request and a new live Foundry test.
-## Skill Notebook Automated
-
-- Skill Notebook Automated is separate from the manual Skill Notebook.
-- Its data is stored in `flags.olegs-qol.skillNotebookAutomated`.
-- Progress Notebook Automated is separate from the manual Skill Notebook.
-- Itsion uses explicit rank-change points with inheritance between them.
-- Missing rank points mean inheritance; before the first point the effective rank is Untrained.
-- Explicit Untrained is a real rank change and is not the same as inheritance.
-- No class-based level restrictions are enforced. Early Expert, Master, or Legendary ranks are allowed.
-- Editing Notebook history recalculates the effective rank at the actor's current level and synchronizes it to the character sheet.
-- External changes made directly in the character sheet have priority and are recorded as a rank-change point at the actor's current level.
-- Character-sheet changes must be tracked even while the Automated Notebook window is closed.
-- Synchronization must prevent recursive Notebook → actor → hook → Notebook update loops.
-- Lore rows are linked to Lore Items by stable Item ID or UUID, not only by name.
-- Reset clears manually recorded progression but must not remove feats, Rule Elements, Lore Items, Lore names, or Notes.
-- Automatically granted effective ranks from PF2e must not be treated as failed reset operations.
-- The ordinary Skill Notebook must not be functionally changed while working on Skill Notebook Automated.
-
-## Strategic Assessment
-
-- Strategic Assessment is passive automation and does not use a macro.
-- It triggers independently from Shared Stratagem; both may trigger from the same qualifying Strike.
-- It uses the same confirmed detection of a successful Strike with Devising a Stratagem, but has separate pending and processed guards.
-- The selection window and creature data are GM-only.
-- Random publishes exactly one result publicly in chat.
-- The public message must not contain the target's name or any numeric statistic values.
-- Choose Manually, Cancel, window close, and Escape do not create a ChatMessage.
-- Immunity is represented by a programmatically created Effect, not a compendium effect.
-- Immunity is specific to the pair `sourceActorUuid + targetTokenUuid`.
-- Different Investigators and different tokens of the same linked actor are treated separately.
-- The immunity effect uses `assets/strategic-assessment-immunity.svg`.
-- Its icon is visible in the actor's effect list but hidden from token status icons.
-- Original module SVG assets must follow the visual style of the existing Oleg's QoL icon set.
-
-## Shared automation safeguards
-
-- Passive automations must not block one another through shared early returns or shared guards.
-- Errors or cancellation in one automation must not prevent another valid automation from resolving.
-- Hooks and socket handlers must be registered exactly once.
-- User-facing Russian changes must always receive equivalent English localization with matching keys and placeholders.
+8. Do not claim successful PF2e 8.4.0 compatibility before live Foundry testing.
