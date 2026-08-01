@@ -823,6 +823,32 @@
     line-height: 1;
 }
 
+.olegs-qol-runesmith-repertoire__status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-4);
+    min-width: 0;
+    padding: var(--space-3) var(--space-4);
+    border: 1px solid var(--color-border-divider);
+    background: var(--color-cool-5);
+    font: 500 var(--font-size-12)/1.3 var(--sans-serif);
+}
+
+.olegs-qol-runesmith-repertoire__count {
+    color: var(--color-text-primary, var(--color-light-1));
+    font-weight: 600;
+}
+
+.olegs-qol-runesmith-repertoire__count--over-limit,
+.olegs-qol-runesmith-repertoire__over-limit-warning {
+    color: var(--color-pf-secondary);
+}
+
+.olegs-qol-runesmith-repertoire__over-limit-warning {
+    overflow-wrap: anywhere;
+}
+
 .olegs-qol-runesmith-repertoire__list {
     flex: 1 1 auto;
     min-height: 0;
@@ -936,6 +962,14 @@
 
 .olegs-qol-runesmith-repertoire__record--selected-unavailable {
     box-shadow: inset 2px 0 var(--color-text-emphatic, var(--color-light-1));
+}
+
+.olegs-qol-runesmith-repertoire__record--limit-blocked {
+    box-shadow: inset 2px 0 var(--color-pf-secondary);
+}
+
+.olegs-qol-runesmith-repertoire__record--limit-blocked input:disabled {
+    cursor: not-allowed;
 }
 
 .olegs-qol-runesmith-repertoire__select {
@@ -1140,6 +1174,20 @@
     text-transform: uppercase;
 }
 
+.olegs-qol-runic-entry__known-count {
+    display: inline-block;
+    margin-left: var(--space-2);
+    color: var(--color-text-secondary, var(--color-light-3));
+    font-variant-numeric: tabular-nums;
+    letter-spacing: normal;
+    text-transform: none;
+}
+
+.olegs-qol-runic-entry__known-count--over-limit,
+.olegs-qol-runic-entry__repertoire-warning {
+    color: var(--color-pf-secondary);
+}
+
 .olegs-qol-runic-entry__empty-level-toggle {
     width: auto;
     min-width: 0;
@@ -1199,6 +1247,7 @@
 .olegs-qol-runic-entry__rune-row {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     min-width: 0;
     width: 100%;
     gap: var(--space-4);
@@ -1219,6 +1268,24 @@
     background: var(--bg);
     color: var(--color-pf-alternate);
     font-size: var(--font-size-12);
+    cursor: pointer;
+    padding: 0;
+}
+
+.olegs-qol-runic-entry__rune-icon img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+}
+
+.olegs-qol-runic-entry__rune-icon:is(:hover, :focus-visible) {
+    border-color: var(--color-pf-secondary);
+    box-shadow: 0 0 0 1px var(--color-pf-secondary);
+    outline: none;
+}
+
+.olegs-qol-runic-entry__rune-row--diacritic .olegs-qol-runic-entry__rune-icon {
+    border-color: var(--color-pf-secondary);
 }
 
 .olegs-qol-runic-entry__rune-main {
@@ -1230,12 +1297,43 @@
 }
 
 .olegs-qol-runic-entry__rune-name {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-3);
+    width: fit-content;
+    max-width: 100%;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    text-align: start;
     min-width: 0;
     overflow-wrap: anywhere;
     font: 500 var(--font-size-14)/1 var(--body-serif);
 }
 
-.olegs-qol-runic-entry__diacritics {
+.olegs-qol-runic-entry__description-indicator {
+    flex: 0 0 auto;
+    font-size: var(--font-size-10);
+    transition: transform 120ms ease;
+}
+
+.olegs-qol-runic-entry__rune-name[aria-expanded="true"]
+    .olegs-qol-runic-entry__description-indicator {
+    transform: rotate(90deg);
+}
+
+.olegs-qol-runic-entry__rune-name:is(:hover, :focus-visible) {
+    color: var(--color-pf-secondary);
+    outline: none;
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.16em;
+}
+
+.olegs-qol-runic-entry__rune-traits {
     flex: 0 1 auto;
     max-width: 100%;
     padding: 0 var(--space-4);
@@ -1245,6 +1343,57 @@
     color: var(--color-pf-alternate-dark);
     font: 500 var(--font-size-10)/1.8em var(--sans-serif);
     overflow-wrap: anywhere;
+}
+
+.olegs-qol-runic-entry__rune-lock {
+    display: grid;
+    flex: 0 0 auto;
+    width: 1rem;
+    height: 1rem;
+    place-items: center;
+    color: var(--color-text-subtle, var(--color-light-4));
+    font-size: var(--font-size-11);
+}
+
+.olegs-qol-runic-entry__rune-row--unavailable {
+    background: var(--bg);
+}
+
+.olegs-qol-runic-entry__empty-state {
+    margin: var(--space-4);
+    color: var(--color-text-secondary, var(--color-light-3));
+    font: 500 var(--font-size-12)/1.4 var(--sans-serif);
+    overflow-wrap: anywhere;
+}
+
+.olegs-qol-runic-entry__repertoire-warning {
+    margin: var(--space-4);
+    font: 600 var(--font-size-12)/1.4 var(--sans-serif);
+    overflow-wrap: anywhere;
+}
+
+.olegs-qol-runic-entry__rune-description {
+    flex: 1 0 100%;
+    min-width: 0;
+    margin: var(--space-3) 0 0;
+    padding: var(--space-4) var(--space-6);
+    border: 1px solid var(--color-border-divider);
+    border-radius: 2px;
+    background: var(--bg);
+    color: var(--text-dark);
+    overflow-wrap: anywhere;
+}
+
+.olegs-qol-runic-entry__rune-description > :first-child {
+    margin-top: 0;
+}
+
+.olegs-qol-runic-entry__rune-description > :last-child {
+    margin-bottom: 0;
+}
+
+.olegs-qol-runic-entry__rune-description :is(img, table, pre) {
+    max-width: 100%;
 }
 
 .olegs-qol-runic-entry__row-actions {
@@ -1290,7 +1439,7 @@
         flex-basis: 100%;
     }
 
-    .olegs-qol-runic-entry__diacritics {
+    .olegs-qol-runic-entry__rune-traits {
         max-width: none;
     }
 

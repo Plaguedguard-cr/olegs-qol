@@ -43,9 +43,21 @@ function canUpdateActor(actor, user = game.user) {
     return Boolean(actor?.isOwner);
 }
 
-function getCharacterLevel(actor) {
+export function getRunesmithCharacterLevel(actor) {
     const level = actor?.level;
     return Number.isInteger(level) && level >= 1 ? level : null;
+}
+
+export function getRunicRepertoireMaximum(actor) {
+    if (!getRunesmithPrimaryClass(actor)) return null;
+
+    const level = getRunesmithCharacterLevel(actor);
+    if (level === null || level > 20) return null;
+    if (level <= 4) return 4;
+    if (level <= 8) return 6;
+    if (level <= 12) return 8;
+    if (level <= 16) return 10;
+    return 12;
 }
 
 function isRecordAvailable(record, actorLevel) {
@@ -65,24 +77,80 @@ async function validateActor(actor, { requireUpdate = true } = {}) {
 
     const records = await getReadyRegistryRecords();
     if (!records) return { error: "registryUnavailable" };
-    const actorLevel = getCharacterLevel(actor);
+    const actorLevel = getRunesmithCharacterLevel(actor);
     if (actorLevel === null) return { error: "actorLevelUnavailable" };
-    return { records, actorLevel };
+    const repertoireMaximum = getRunicRepertoireMaximum(actor);
+    if (repertoireMaximum === null) return { error: "actorLevelUnavailable" };
+    return { records, actorLevel, repertoireMaximum };
 }
 
-function getKnownContentIds(actor) {
+export function getKnownRunesmithContentIds(actor) {
     const known = actor?.flags?.[MODULE_ID]?.runesmith?.repertoire?.known;
     if (!Array.isArray(known)) return new Set();
 
     return new Set(
-        known.filter(
-            (contentId) =>
-                typeof contentId === "string" && runeRegistry.has(contentId)
+        known.filter((contentId) => typeof contentId === "string")
+    );
+}
+
+function getKnownContentIds(actor) {
+    return new Set(
+        [...getKnownRunesmithContentIds(actor)].filter((contentId) =>
+            runeRegistry.has(contentId)
         )
     );
 }
 
-function groupRecords(records, selectedContentIds, actorLevel) {
+export async function openRunesmithRuneSheet(record) {
+    if (!record?.uuid) {
+        console.error(
+            "Oleg's QoL | Failed to open Runesmith rune sheet: record was not found.",
+            { contentId: record?.contentId }
+        );
+        ui.notifications.error(localize("error.openSheetFailed"));
+        return;
+    }
+
+    try {
+        const document = await fromUuid(record.uuid);
+        if (!document?.sheet) {
+            throw new Error(`Compendium Item ${record.uuid} was not found.`);
+        }
+        await document.sheet.render(true);
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to open Runesmith rune sheet.", error);
+        ui.notifications.error(localize("error.openSheetFailed"));
+    }
+}
+
+export async function sendRunesmithRuneCardToChat({ actor, record, event }) {
+    if (!record?.uuid) {
+        console.error(
+            "Oleg's QoL | Failed to send Runesmith rune card: record was not found.",
+            { contentId: record?.contentId }
+        );
+        ui.notifications.error(localize("error.sendCardFailed"));
+        return;
+    }
+
+    try {
+        const document = await fromUuid(record.uuid);
+        if (document?.documentName !== "Item" || typeof document.toMessage !== "function") {
+            throw new Error(`Compendium Item ${record.uuid} was not found.`);
+        }
+        const item = actor && document.actor?.uuid !== actor.uuid
+            ? new document.constructor(document.toObject(), { parent: actor })
+            : document;
+        await item.toMessage(event);
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to send Runesmith rune card to chat.", error);
+        ui.notifications.error(localize("error.sendCardFailed"));
+    }
+}
+
+function groupRecords(records, selectedContentIds, actorLevel, repertoireMaximum) {
+    const current = selectedContentIds.size;
+    const limitReached = current >= repertoireMaximum;
     const groups = new Map();
     for (const level of [1, 5, 9, 13, 17]) {
         groups.set(level, {
@@ -99,6 +167,7 @@ function groupRecords(records, selectedContentIds, actorLevel) {
             ...record,
             selected,
             available,
+            limitBlocked: available && !selected && limitReached,
             selectedUnavailable: selected && !available,
             traitsText: record.traits.join(", "),
             availableAtLevel: localize("availableAtLevel", {
@@ -113,14 +182,21 @@ function groupRecords(records, selectedContentIds, actorLevel) {
             openSheetAria: localize("openRuneSheetAria", {
                 name: record.name,
             }),
+            repertoireLimitReached: localize("repertoireLimitReached", {
+                current,
+                maximum: repertoireMaximum,
+            }),
         });
     }
 
     return [...groups.values()];
 }
 
-function validateContentIds(contentIds, records, actorLevel) {
+function validateContentIds(contentIds, records, actorLevel, repertoireMaximum) {
     if (!Array.isArray(contentIds)) return null;
+    if (!Number.isInteger(repertoireMaximum) || repertoireMaximum < 1) {
+        return null;
+    }
 
     const known = new Set();
     for (const contentId of contentIds) {
@@ -143,6 +219,7 @@ function validateContentIds(contentIds, records, actorLevel) {
         unavailable: selectedRecords.filter(
             (record) => !isRecordAvailable(record, actorLevel)
         ),
+        overLimit: selectedRecords.length > repertoireMaximum,
     };
 }
 
@@ -174,13 +251,19 @@ class RunesmithRepertoireApplication extends
     }
 
     async _prepareContext(_options) {
-        const actorLevel = getCharacterLevel(this.actor) ?? 0;
+        const actorLevel = getRunesmithCharacterLevel(this.actor) ?? 0;
+        const repertoireMaximum = getRunicRepertoireMaximum(this.actor) ?? 0;
+        const repertoireCurrent = this.selectedContentIds.size;
         return {
             groups: groupRecords(
                 this.records,
                 this.selectedContentIds,
-                actorLevel
+                actorLevel,
+                repertoireMaximum
             ),
+            repertoireCurrent,
+            repertoireMaximum,
+            repertoireOverLimit: repertoireCurrent > repertoireMaximum,
             i18n: {
                 title: localize("manageRepertoire"),
                 search: localize("repertoireSearch"),
@@ -199,6 +282,14 @@ class RunesmithRepertoireApplication extends
                 knownOnly: localize("knownOnly"),
                 knownOnlyAria: localize("knownOnlyAria"),
                 openRuneSheet: localize("openRuneSheet"),
+                sendRuneToChat: localize("sendRuneToChat"),
+                knownRunesCount: localize("knownRunesCount", {
+                    current: repertoireCurrent,
+                    maximum: repertoireMaximum,
+                }),
+                repertoireExceedsMaximum: localize(
+                    "repertoireExceedsMaximum"
+                ),
             },
         };
     }
@@ -233,8 +324,21 @@ class RunesmithRepertoireApplication extends
         });
         root.querySelectorAll("[data-olegs-qol-open-rune-sheet]").forEach(
             (button) => {
-                button.addEventListener("click", () => {
+                button.addEventListener("click", (event) => {
+                    event.stopPropagation();
                     void this.#openRuneSheet(button.dataset.olegsQolContentId);
+                });
+            }
+        );
+        root.querySelectorAll("[data-olegs-qol-send-rune-card]").forEach(
+            (button) => {
+                button.addEventListener("click", (event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    void this.#sendRuneCard(
+                        button.dataset.olegsQolContentId,
+                        event
+                    );
                 });
             }
         );
@@ -246,6 +350,7 @@ class RunesmithRepertoireApplication extends
             "click",
             () => this.close()
         );
+        this.#refreshSelectionLimit();
         this.#applyFilters();
     }
 
@@ -293,7 +398,18 @@ class RunesmithRepertoireApplication extends
         if (!contentId || !record) return;
 
         const wasSelected = this.selectedContentIds.has(contentId);
-        if (!isRecordAvailable(record, getCharacterLevel(this.actor))) {
+        const repertoireMaximum = getRunicRepertoireMaximum(this.actor);
+        if (
+            !wasSelected &&
+            input.checked &&
+            (repertoireMaximum === null ||
+                this.selectedContentIds.size >= repertoireMaximum)
+        ) {
+            input.checked = false;
+            this.#refreshSelectionLimit();
+            return;
+        }
+        if (!isRecordAvailable(record, getRunesmithCharacterLevel(this.actor))) {
             if (!wasSelected || input.checked) {
                 input.checked = wasSelected;
                 return;
@@ -301,13 +417,79 @@ class RunesmithRepertoireApplication extends
 
             this.selectedContentIds.delete(contentId);
             this.#replaceSelectionWithLock(input, record);
+            this.#refreshSelectionLimit();
             this.#applyFilters();
             return;
         }
 
         if (input.checked) this.selectedContentIds.add(contentId);
         else this.selectedContentIds.delete(contentId);
+        this.#refreshSelectionLimit();
         this.#applyFilters();
+    }
+
+    #refreshSelectionLimit() {
+        const root = getApplicationElement(this);
+        const repertoireMaximum = getRunicRepertoireMaximum(this.actor);
+        if (!root || repertoireMaximum === null) return;
+
+        const current = this.selectedContentIds.size;
+        const limitReached = current >= repertoireMaximum;
+        const overLimit = current > repertoireMaximum;
+        const counter = root.querySelector("[data-olegs-qol-repertoire-count]");
+        if (counter) {
+            counter.textContent = localize("knownRunesCount", {
+                current,
+                maximum: repertoireMaximum,
+            });
+            counter.classList.toggle(
+                "olegs-qol-runesmith-repertoire__count--over-limit",
+                overLimit
+            );
+        }
+        root.classList.toggle(
+            "olegs-qol-runesmith-repertoire--over-limit",
+            overLimit
+        );
+        const overLimitWarning = root.querySelector(
+            "[data-olegs-qol-repertoire-over-limit]"
+        );
+        if (overLimitWarning) overLimitWarning.hidden = !overLimit;
+
+        root.querySelectorAll(
+            'input[type="checkbox"][data-olegs-qol-content-id]'
+        ).forEach((input) => {
+            const contentId = input.dataset.olegsQolContentId;
+            const record = this.records.find(
+                (candidate) => candidate.contentId === contentId
+            );
+            const selected = this.selectedContentIds.has(contentId);
+            if (!record || !isRecordAvailable(record, getRunesmithCharacterLevel(this.actor))) {
+                return;
+            }
+
+            const limitBlocked = !selected && limitReached;
+            input.disabled = limitBlocked;
+            input.title = limitBlocked
+                ? localize("repertoireLimitReached", {
+                    current,
+                    maximum: repertoireMaximum,
+                })
+                : "";
+            input.setAttribute(
+                "aria-label",
+                limitBlocked
+                    ? localize("repertoireLimitReached", {
+                        current,
+                        maximum: repertoireMaximum,
+                    })
+                    : localize("repertoireSelect", { name: record.name })
+            );
+            input.closest("[data-olegs-qol-repertoire-record]")?.classList.toggle(
+                "olegs-qol-runesmith-repertoire__record--limit-blocked",
+                limitBlocked
+            );
+        });
     }
 
     #replaceSelectionWithLock(input, record) {
@@ -380,28 +562,18 @@ class RunesmithRepertoireApplication extends
         const record = this.records.find(
             (candidate) => candidate.contentId === contentId
         );
-        if (!record) {
-            console.error(
-                "Oleg's QoL | Failed to open Runesmith rune sheet: record was not found.",
-                { contentId }
-            );
-            ui.notifications.error(localize("error.openSheetFailed"));
-            return;
-        }
+        await openRunesmithRuneSheet(record ?? { contentId });
+    }
 
-        try {
-            const document = await fromUuid(record.uuid);
-            if (!document?.sheet) {
-                throw new Error(`Compendium Item ${record.uuid} was not found.`);
-            }
-            await document.sheet.render(true);
-        } catch (error) {
-            console.error(
-                "Oleg's QoL | Failed to open Runesmith rune sheet.",
-                error
-            );
-            ui.notifications.error(localize("error.openSheetFailed"));
-        }
+    async #sendRuneCard(contentId, event) {
+        const record = this.records.find(
+            (candidate) => candidate.contentId === contentId
+        );
+        await sendRunesmithRuneCardToChat({
+            actor: this.actor,
+            record: record ?? { contentId },
+            event,
+        });
     }
 
     async #save() {
@@ -414,10 +586,27 @@ class RunesmithRepertoireApplication extends
         const selection = validateContentIds(
             [...this.selectedContentIds],
             validation.records,
-            validation.actorLevel
+            validation.actorLevel,
+            validation.repertoireMaximum
         );
         if (!selection) {
+            console.error("Oleg's QoL | Runesmith repertoire selection is invalid.", {
+                actorUuid: this.actor.uuid,
+            });
             ui.notifications.error(localize("error.invalidSelection"));
+            return;
+        }
+        if (selection.overLimit) {
+            console.error(
+                "Oleg's QoL | Runesmith repertoire exceeds its maximum size.",
+                {
+                    actorUuid: this.actor.uuid,
+                    current: selection.known.length,
+                    maximum: validation.repertoireMaximum,
+                }
+            );
+            this.#refreshSelectionLimit();
+            ui.notifications.error(localize("error.repertoireExceedsMaximum"));
             return;
         }
         if (selection.unavailable.length > 0) {
@@ -466,6 +655,16 @@ class RunesmithRepertoireApplication extends
         }
 
         ui.notifications.info(localize("repertoireSaved"));
+        try {
+            if (this.actor.sheet?.rendered) {
+                await this.actor.sheet.render({ force: true });
+            }
+        } catch (error) {
+            console.error(
+                "Oleg's QoL | Failed to refresh the Runesmith actor sheet.",
+                error
+            );
+        }
         await this.close();
     }
 }

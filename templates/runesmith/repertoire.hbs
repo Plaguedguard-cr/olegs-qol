@@ -1,9 +1,13 @@
-<form class="olegs-qol-runesmith-repertoire__form" autocomplete="off">
+<form class="olegs-qol-runesmith-repertoire__form {{#if repertoireOverLimit}}olegs-qol-runesmith-repertoire--over-limit{{/if}}" autocomplete="off">
     <div class="olegs-qol-runesmith-repertoire__filters">
         <label class="olegs-qol-runesmith-repertoire__filter-field"><span class="olegs-qol-runesmith-repertoire__filter-label">{{i18n.search}}</span><input type="search" data-olegs-qol-repertoire-search aria-label="{{i18n.searchAria}}" placeholder="{{i18n.search}}"></label>
         <label class="olegs-qol-runesmith-repertoire__filter-field"><span class="olegs-qol-runesmith-repertoire__filter-label">{{i18n.levelFilter}}</span><select data-olegs-qol-repertoire-level><option value="all">{{i18n.allLevels}}</option><option value="1">1</option><option value="5">5</option><option value="9">9</option><option value="13">13</option><option value="17">17</option></select></label>
         <label class="olegs-qol-runesmith-repertoire__filter-field"><span class="olegs-qol-runesmith-repertoire__filter-label">{{i18n.kindFilter}}</span><select data-olegs-qol-repertoire-kind><option value="all">{{i18n.allKinds}}</option><option value="rune">{{i18n.runes}}</option><option value="diacritic">{{i18n.diacritics}}</option></select></label>
         <label class="olegs-qol-runesmith-repertoire__known-filter"><span class="olegs-qol-runesmith-repertoire__filter-label olegs-qol-runesmith-repertoire__known-filter-heading" aria-hidden="true"></span><span class="olegs-qol-runesmith-repertoire__known-filter-control"><input type="checkbox" data-olegs-qol-repertoire-known-only aria-label="{{i18n.knownOnlyAria}}"><span class="olegs-qol-runesmith-repertoire__known-filter-text">{{i18n.knownOnly}}</span></span></label>
+    </div>
+    <div class="olegs-qol-runesmith-repertoire__status" aria-live="polite">
+        <span class="olegs-qol-runesmith-repertoire__count {{#if repertoireOverLimit}}olegs-qol-runesmith-repertoire__count--over-limit{{/if}}" data-olegs-qol-repertoire-count>{{i18n.knownRunesCount}}</span>
+        <span class="olegs-qol-runesmith-repertoire__over-limit-warning" data-olegs-qol-repertoire-over-limit {{#unless repertoireOverLimit}}hidden{{/unless}}>{{i18n.repertoireExceedsMaximum}}</span>
     </div>
     <div class="olegs-qol-runesmith-repertoire__list">
         {{#each groups}}
@@ -11,11 +15,11 @@
             <h3>{{label}}</h3>
             <ol>{{#each records}}
                 <li class="olegs-qol-runesmith-repertoire__record {{#if selectedUnavailable}}olegs-qol-runesmith-repertoire__record--selected-unavailable{{else}}{{#unless available}}olegs-qol-runesmith-repertoire__record--unavailable{{/unless}}{{/if}}" data-olegs-qol-repertoire-record data-olegs-qol-content-id="{{contentId}}" data-level="{{level}}" data-kind="{{kind}}" data-name="{{name}}">
-                    <button type="button" class="olegs-qol-runesmith-repertoire__open-icon" data-olegs-qol-open-rune-sheet data-olegs-qol-content-id="{{contentId}}" title="{{../../i18n.openRuneSheet}}" aria-label="{{openSheetAria}}"><img src="{{img}}" alt="" aria-hidden="true"></button>
+                    <button type="button" class="olegs-qol-runesmith-repertoire__open-icon" data-olegs-qol-send-rune-card data-olegs-qol-content-id="{{contentId}}" title="{{../../i18n.sendRuneToChat}}" aria-label="{{../../i18n.sendRuneToChat}}"><img src="{{img}}" alt="" aria-hidden="true"></button>
                     <div class="olegs-qol-runesmith-repertoire__record-main"><button type="button" class="olegs-qol-runesmith-repertoire__open-name" data-olegs-qol-open-rune-sheet data-olegs-qol-content-id="{{contentId}}" title="{{../../i18n.openRuneSheet}}" aria-label="{{openSheetAria}}">{{name}}</button><span class="olegs-qol-runesmith-repertoire__record-level">{{../../i18n.level}} {{level}}</span>{{#if traitsText}}<span class="olegs-qol-runesmith-repertoire__record-traits">{{../../i18n.traits}}: {{traitsText}}</span>{{/if}}</div>
                     <span class="olegs-qol-runesmith-repertoire__select {{#if selectedUnavailable}}olegs-qol-runesmith-repertoire__select--selected-unavailable{{else}}{{#unless available}}olegs-qol-runesmith-repertoire__select--locked{{/unless}}{{/if}}">
                         {{#if available}}
-                        <label class="olegs-qol-runesmith-repertoire__select-label"><span class="olegs-qol-runesmith-repertoire__select-label-text">{{../../i18n.select}} {{name}}</span><input type="checkbox" data-olegs-qol-content-id="{{contentId}}" {{#if selected}}checked{{/if}}></label>
+                        <label class="olegs-qol-runesmith-repertoire__select-label"><span class="olegs-qol-runesmith-repertoire__select-label-text">{{../../i18n.select}} {{name}}</span><input type="checkbox" data-olegs-qol-content-id="{{contentId}}" {{#if selected}}checked{{/if}} {{#if limitBlocked}}disabled title="{{repertoireLimitReached}}" aria-label="{{repertoireLimitReached}}"{{/if}}></label>
                         {{else}}
                             {{#if selected}}
                             <label class="olegs-qol-runesmith-repertoire__select-label"><span class="olegs-qol-runesmith-repertoire__select-label-text">{{../../i18n.select}} {{name}}</span><input type="checkbox" data-olegs-qol-content-id="{{contentId}}" checked></label>

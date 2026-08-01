@@ -36,7 +36,7 @@
 
     <section class="olegs-qol-runic-entry__section" aria-labelledby="olegs-qol-known-runes-title">
         <header class="olegs-qol-runic-entry__section-header">
-            <h4 id="olegs-qol-known-runes-title">{{i18n.knownRunes}}</h4>
+            <h4 id="olegs-qol-known-runes-title" class="olegs-qol-runic-entry__known-count {{#if knownRunesOverLimit}}olegs-qol-runic-entry__known-count--over-limit{{/if}}">{{knownRunesCount}}</h4>
             <button
                 type="button"
                 class="olegs-qol-runic-entry__empty-level-toggle"
@@ -47,55 +47,46 @@
             ><i class="fa-solid {{#if hideEmptyRunicLevels}}fa-eye-slash{{else}}fa-eye{{/if}}" inert></i></button>
         </header>
         <ol class="olegs-qol-runic-entry__level-groups">
-            <li class="olegs-qol-runic-entry__level-group" data-rune-level="1" data-empty="false">
-                <h5>{{i18n.level1}} <span class="olegs-qol-runic-entry__level-count" data-preview="true">1</span></h5>
-                <ol class="olegs-qol-runic-entry__rune-list">
-                    <li class="olegs-qol-runic-entry__rune-row" data-preview="true">
-                        <span class="olegs-qol-runic-entry__rune-icon" data-preview="true" aria-hidden="true"><i class="fa-solid fa-scroll" inert></i></span>
+            {{#each knownRuneGroups}}
+            <li class="olegs-qol-runic-entry__level-group" data-rune-level="{{level}}" data-empty="{{empty}}">
+                <h5>{{label}} <span class="olegs-qol-runic-entry__level-count">{{count}}</span></h5>
+                {{#if records.length}}
+                        <ol class="olegs-qol-runic-entry__rune-list">
+                    {{#each records}}
+                    <li class="olegs-qol-runic-entry__rune-row {{#if isDiacritic}}olegs-qol-runic-entry__rune-row--diacritic{{/if}} {{#if unavailable}}olegs-qol-runic-entry__rune-row--unavailable{{/if}}">
+                        <button type="button" class="olegs-qol-runic-entry__rune-icon" data-olegs-qol-send-rune-card data-olegs-qol-content-id="{{contentId}}" title="{{../../i18n.sendRuneToChat}}" aria-label="{{../../i18n.sendRuneToChat}}"><img src="{{img}}" alt="" aria-hidden="true"></button>
                         <div class="olegs-qol-runic-entry__rune-main">
-                            <span class="olegs-qol-runic-entry__rune-name">{{i18n.previewKnownRune}}</span>
-                            <span class="olegs-qol-runic-entry__diacritics">{{i18n.previewDiacritic}}</span>
+                            <button type="button" class="olegs-qol-runic-entry__rune-name" data-olegs-qol-toggle-rune-description data-olegs-qol-content-id="{{contentId}}" aria-expanded="false" aria-controls="{{descriptionId}}" title="{{../../i18n.showRuneDescription}}" aria-label="{{../../i18n.showRuneDescription}}"><i class="fa-solid fa-chevron-right olegs-qol-runic-entry__description-indicator" aria-hidden="true"></i>{{name}}</button>
+                            {{#if traitsText}}<span class="olegs-qol-runic-entry__rune-traits">{{traitsText}}</span>{{/if}}
                         </div>
-                        <div class="olegs-qol-runic-entry__row-actions" aria-label="{{i18n.runeActions}}">
-                            <button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-action="trace-rune" disabled>{{i18n.trace}}</button>
-                            <button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-action="etch-rune" disabled>{{i18n.etch}}</button>
-                            <button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-action="invoke-rune" disabled>{{i18n.invoke}}</button>
-                            <button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-action="remove-rune" disabled>{{i18n.remove}}</button>
+                        {{#if unavailable}}<span class="olegs-qol-runic-entry__rune-lock" role="img" title="{{unavailableTitle}}" aria-label="{{unavailableAria}}"><i class="fa-solid fa-lock" aria-hidden="true"></i></span>{{/if}}
+                        <div class="olegs-qol-runic-entry__row-actions" aria-label="{{../../i18n.runeActions}}">
+                            {{#unless isDiacritic}}
+                            <button type="button" class="blue olegs-qol-runic-entry__row-action" disabled>{{../../i18n.trace}}</button>
+                            <button type="button" class="blue olegs-qol-runic-entry__row-action" disabled>{{../../i18n.etch}}</button>
+                            <button type="button" class="blue olegs-qol-runic-entry__row-action" disabled>{{../../i18n.invoke}}</button>
+                            {{/unless}}
+                            <button type="button" class="blue olegs-qol-runic-entry__row-action" disabled>{{../../i18n.remove}}</button>
                         </div>
+                        <div id="{{descriptionId}}" class="olegs-qol-runic-entry__rune-description" data-olegs-qol-rune-description="{{contentId}}" hidden></div>
                     </li>
+                    {{/each}}
                 </ol>
+                {{/if}}
             </li>
-            <li class="olegs-qol-runic-entry__level-group" data-rune-level="5" data-empty="true"><h5>{{i18n.level5}} <span class="olegs-qol-runic-entry__level-count" data-preview="true">0</span></h5></li>
-            <li class="olegs-qol-runic-entry__level-group" data-rune-level="9" data-empty="true"><h5>{{i18n.level9}} <span class="olegs-qol-runic-entry__level-count" data-preview="true">0</span></h5></li>
-            <li class="olegs-qol-runic-entry__level-group" data-rune-level="13" data-empty="true"><h5>{{i18n.level13}} <span class="olegs-qol-runic-entry__level-count" data-preview="true">0</span></h5></li>
-            <li class="olegs-qol-runic-entry__level-group" data-rune-level="17" data-empty="true"><h5>{{i18n.level17}} <span class="olegs-qol-runic-entry__level-count" data-preview="true">0</span></h5></li>
+            {{/each}}
         </ol>
+        {{#unless hasKnownRunes}}<p class="olegs-qol-runic-entry__empty-state">{{i18n.noKnownRunes}}</p>{{/unless}}
+        {{#if knownRunesOverLimit}}<p class="olegs-qol-runic-entry__repertoire-warning">{{knownRunesOverLimitText}}</p>{{/if}}
     </section>
 
     <section class="olegs-qol-runic-entry__section" data-rune-state="etched" aria-labelledby="olegs-qol-etched-runes-title">
         <header class="olegs-qol-runic-entry__section-header"><h4 id="olegs-qol-etched-runes-title">{{i18n.etchedRunes}}</h4></header>
-        <ol class="olegs-qol-runic-entry__rune-list">
-            <li class="olegs-qol-runic-entry__rune-row" data-preview="true">
-                <span class="olegs-qol-runic-entry__rune-icon" data-preview="true" aria-hidden="true"><i class="fa-solid fa-scroll" inert></i></span>
-                <div class="olegs-qol-runic-entry__rune-main"><span class="olegs-qol-runic-entry__rune-name">{{i18n.previewEtchedRune}}</span></div>
-                <div class="olegs-qol-runic-entry__row-actions" aria-label="{{i18n.runeActions}}">
-                    <button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-action="remove-rune" disabled>{{i18n.remove}}</button>
-                </div>
-            </li>
-        </ol>
+        <p class="olegs-qol-runic-entry__empty-state">{{i18n.noEtchedRunes}}</p>
     </section>
 
     <section class="olegs-qol-runic-entry__section" data-rune-state="traced" aria-labelledby="olegs-qol-traced-runes-title">
         <header class="olegs-qol-runic-entry__section-header"><h4 id="olegs-qol-traced-runes-title">{{i18n.tracedRunes}}</h4></header>
-        <ol class="olegs-qol-runic-entry__rune-list">
-            <li class="olegs-qol-runic-entry__rune-row" data-preview="true">
-                <span class="olegs-qol-runic-entry__rune-icon" data-preview="true" aria-hidden="true"><i class="fa-solid fa-scroll" inert></i></span>
-                <div class="olegs-qol-runic-entry__rune-main"><span class="olegs-qol-runic-entry__rune-name">{{i18n.previewTracedRune}}</span></div>
-                <div class="olegs-qol-runic-entry__row-actions" aria-label="{{i18n.runeActions}}">
-                    <button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-action="invoke-rune" disabled>{{i18n.invoke}}</button>
-                    <button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-action="remove-rune" disabled>{{i18n.remove}}</button>
-                </div>
-            </li>
-        </ol>
+        <p class="olegs-qol-runic-entry__empty-state">{{i18n.noTracedRunes}}</p>
     </section>
 </section>

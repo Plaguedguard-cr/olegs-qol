@@ -3,7 +3,11 @@ import {
     canManageRunesmithRepertoire,
     closeAllRunesmithRepertoireApplications,
     closeRunesmithRepertoireForActor,
+    getKnownRunesmithContentIds,
+    getRunicRepertoireMaximum,
+    getRunesmithCharacterLevel,
     openRunesmithRepertoire,
+    sendRunesmithRuneCardToChat,
 } from "./runesmith/repertoire-app.mjs";
 
 const MODULE_ID = "olegs-qol";
@@ -16,8 +20,10 @@ const DEFAULT_FOUNDRY_LANGUAGE = "en";
 const MODULE_VERSION = "0.0.40";
 const RUNESMITH_CLASS_SLUG = "runesmith";
 const RUNESMITH_HIDE_EMPTY_LEVELS_SETTING = "hideEmptyRunicLevels";
+const RUNESMITH_LEVELS = Object.freeze([1, 5, 9, 13, 17]);
 const RUNIC_ENTRY_TEMPLATE =
     `modules/${MODULE_ID}/templates/runesmith/runic-entry.hbs`;
+const runicEntryWarnings = new Set();
 const DEV_MODE_MENU_KEY = "settingsMenu";
 const DEV_MODE_MENU_ID = `${MODULE_ID}.${DEV_MODE_MENU_KEY}`;
 const FEATURE_ID = "bloodspray-curse";
@@ -473,6 +479,212 @@ function bindRunicEntryManageRepertoire(root, actor) {
     });
 }
 
+function warnRunicEntryOnce(kind, actor, contentId, details = {}) {
+    const actorId = actor?.id ?? "unknown";
+    const key = `${kind}:${actorId}:${contentId}`;
+    if (runicEntryWarnings.has(key)) return;
+
+    if (runicEntryWarnings.size >= 500) {
+        runicEntryWarnings.delete(runicEntryWarnings.values().next().value);
+    }
+    runicEntryWarnings.add(key);
+    console.warn(`Oleg's QoL | ${kind} Runesmith repertoire content.`, {
+        actorId,
+        contentId,
+        ...details,
+    });
+}
+
+async function getKnownRunicEntryGroups(actor) {
+    const summary = await runeRegistry.initialize();
+    const records = runeRegistry.getAll();
+    if (summary?.total !== 44 || records.length !== 44) {
+        console.error(
+            "Oleg's QoL | Runesmith rune registry is unavailable for Runic Entry."
+        );
+        return {
+            groups: RUNESMITH_LEVELS.map((level) => ({
+                level,
+                label: localizeModule(`Runesmith.level${level}`),
+                records: [],
+                count: 0,
+                empty: true,
+            })),
+            current: 0,
+            maximum: getRunicRepertoireMaximum(actor) ?? 0,
+            overLimit: false,
+        };
+    }
+
+    const knownContentIds = getKnownRunesmithContentIds(actor);
+    const knownRecords = new Set();
+    for (const contentId of knownContentIds) {
+        const record = runeRegistry.get(contentId);
+        if (!record) {
+            warnRunicEntryOnce("Unknown", actor, contentId);
+            continue;
+        }
+        knownRecords.add(record);
+    }
+
+    const actorLevel = getRunesmithCharacterLevel(actor) ?? 0;
+    const maximum = getRunicRepertoireMaximum(actor) ?? 0;
+    const groups = new Map(
+        RUNESMITH_LEVELS.map((level) => [level, { level, records: [] }])
+    );
+    for (const record of records) {
+        if (!knownRecords.has(record)) continue;
+
+        const unavailable = record.level > actorLevel;
+        if (unavailable) {
+            warnRunicEntryOnce("Unavailable", actor, record.contentId, {
+                actorLevel,
+                runeLevel: record.level,
+            });
+        }
+        groups.get(record.level).records.push({
+            ...record,
+            unavailable,
+            isDiacritic: record.kind === "diacritic",
+            traitsText: record.traits.join(", "),
+            openSheetAria: localizeModule("Runesmith.openRuneSheetAria", {
+                name: record.name,
+            }),
+            unavailableTitle: localizeModule(
+                "Runesmith.runeUnavailableCurrentLevel"
+            ),
+            unavailableAria: localizeModule("Runesmith.lockedRuneAria", {
+                level: record.level,
+            }),
+            descriptionId: `olegs-qol-rune-description-${record.documentId}`,
+        });
+    }
+
+    const groupedRunes = [...groups.values()].map((group) => ({
+        ...group,
+        empty: group.records.length === 0,
+        label: localizeModule(`Runesmith.level${group.level}`),
+        count: group.records.length,
+    }));
+    const current = knownRecords.size;
+    return {
+        groups: groupedRunes,
+        current,
+        maximum,
+        overLimit: current > maximum,
+    };
+}
+
+function bindRunicEntryRuneInteractions(root, actor, groups) {
+    const recordsByContentId = new Map(
+        groups.flatMap((group) =>
+            group.records.map((record) => [record.contentId, record])
+        )
+    );
+    const descriptionsByContentId = new Map(
+        [...root.querySelectorAll("[data-olegs-qol-rune-description]")].map(
+            (description) => [
+                description.dataset.olegsQolRuneDescription,
+                description,
+            ]
+        )
+    );
+    const enrichedDescriptions = new Map();
+    const loadingDescriptions = new Set();
+    const setDescriptionExpanded = (button, description, expanded) => {
+        const label = localizeModule(
+            expanded
+                ? "Runesmith.hideRuneDescription"
+                : "Runesmith.showRuneDescription"
+        );
+        button.setAttribute("aria-expanded", String(expanded));
+        button.setAttribute("aria-label", label);
+        button.setAttribute("title", label);
+        description.hidden = !expanded;
+    };
+
+    root.querySelectorAll("[data-olegs-qol-toggle-rune-description]").forEach((button) => {
+        if (button.dataset.olegsQolBound === "true") return;
+        button.dataset.olegsQolBound = "true";
+        button.addEventListener("click", async (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            const contentId = button.dataset.olegsQolContentId;
+            const record = recordsByContentId.get(
+                contentId
+            );
+            const description = descriptionsByContentId.get(contentId);
+            if (!record || !description || loadingDescriptions.has(contentId)) {
+                return;
+            }
+            if (button.getAttribute("aria-expanded") === "true") {
+                setDescriptionExpanded(button, description, false);
+                return;
+            }
+
+            const cachedDescription = enrichedDescriptions.get(contentId);
+            if (cachedDescription !== undefined) {
+                description.innerHTML = cachedDescription;
+                setDescriptionExpanded(button, description, true);
+                return;
+            }
+
+            loadingDescriptions.add(contentId);
+            button.setAttribute("aria-busy", "true");
+            try {
+                const document = await fromUuid(record.uuid);
+                const rawDescription = document?.system?.description?.value;
+                if (
+                    document?.documentName !== "Item" ||
+                    typeof rawDescription !== "string"
+                ) {
+                    throw new Error(`Compendium Item ${record.uuid} has no description.`);
+                }
+                const enrichedDescription = await TextEditor.enrichHTML(
+                    rawDescription,
+                    {
+                        relativeTo: document,
+                        rollData:
+                            actor?.getRollData?.() ??
+                            document.getRollData?.() ??
+                            {},
+                    }
+                );
+                enrichedDescriptions.set(contentId, enrichedDescription);
+                if (!root.contains(description)) return;
+                description.innerHTML = enrichedDescription;
+                setDescriptionExpanded(button, description, true);
+            } catch (error) {
+                console.error(
+                    "Oleg's QoL | Failed to load Runesmith rune description.",
+                    { actorId: actor?.id, contentId, error }
+                );
+                ui.notifications.error(
+                    localizeModule("Runesmith.error.descriptionLoadFailed")
+                );
+            } finally {
+                loadingDescriptions.delete(contentId);
+                button.removeAttribute("aria-busy");
+            }
+        });
+    });
+
+    root.querySelectorAll("[data-olegs-qol-send-rune-card]").forEach((button) => {
+        if (button.dataset.olegsQolBound === "true") return;
+        button.dataset.olegsQolBound = "true";
+        button.addEventListener("click", (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            const record = recordsByContentId.get(
+                button.dataset.olegsQolContentId
+            );
+            if (record) {
+                void sendRunesmithRuneCardToChat({ actor, record, event });
+            }
+        });
+    });
+}
+
 async function injectRunicEntry(sheet, html) {
     if (
         sheet?.constructor?.name !== "CharacterSheetPF2e" ||
@@ -495,9 +707,24 @@ async function injectRunicEntry(sheet, html) {
         .forEach((element) => element.remove());
 
     const hideEmptyRunicLevels = getHideEmptyRunicLevels();
+    const knownRunes = await getKnownRunicEntryGroups(sheet.actor);
     const context = {
         hideEmptyRunicLevels,
         canManageRepertoire: canManageRunesmithRepertoire(sheet.actor),
+        knownRuneGroups: knownRunes.groups,
+        knownRunesCurrent: knownRunes.current,
+        knownRunesMaximum: knownRunes.maximum,
+        knownRunesOverLimit: knownRunes.overLimit,
+        knownRunesCount: localizeModule("Runesmith.knownRunesCount", {
+            current: knownRunes.current,
+            maximum: knownRunes.maximum,
+        }),
+        knownRunesOverLimitText: localizeModule(
+            "Runesmith.repertoireExceedsMaximum"
+        ),
+        hasKnownRunes: knownRunes.groups.some(
+            (group) => group.records.length > 0
+        ),
         i18n: game.i18n.translations?.[I18N_PREFIX]?.Runesmith ?? {},
     };
 
@@ -538,6 +765,7 @@ async function injectRunicEntry(sheet, html) {
     applyRunicEntryEmptyLevelVisibility(elements[1], hideEmptyRunicLevels);
     bindRunicEntryEmptyLevelToggle(elements[1]);
     bindRunicEntryManageRepertoire(elements[1], sheet.actor);
+    bindRunicEntryRuneInteractions(elements[1], sheet.actor, knownRunes.groups);
 }
 
 function isExactGamemaster(user = game.user) {
