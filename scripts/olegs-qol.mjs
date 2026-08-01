@@ -1,4 +1,10 @@
 import { runeRegistry } from "./runesmith/rune-registry.mjs";
+import {
+    canManageRunesmithRepertoire,
+    closeAllRunesmithRepertoireApplications,
+    closeRunesmithRepertoireForActor,
+    openRunesmithRepertoire,
+} from "./runesmith/repertoire-app.mjs";
 
 const MODULE_ID = "olegs-qol";
 const MODULE_TITLE = "Oleg's QoL";
@@ -455,6 +461,18 @@ function bindRunicEntryEmptyLevelToggle(root) {
     });
 }
 
+function bindRunicEntryManageRepertoire(root, actor) {
+    const button = root.querySelector(
+        '[data-olegs-qol-action="manage-repertoire"]'
+    );
+    if (!button || button.dataset.olegsQolBound === "true") return;
+
+    button.dataset.olegsQolBound = "true";
+    button.addEventListener("click", () => {
+        void openRunesmithRepertoire(actor);
+    });
+}
+
 async function injectRunicEntry(sheet, html) {
     if (
         sheet?.constructor?.name !== "CharacterSheetPF2e" ||
@@ -479,6 +497,7 @@ async function injectRunicEntry(sheet, html) {
     const hideEmptyRunicLevels = getHideEmptyRunicLevels();
     const context = {
         hideEmptyRunicLevels,
+        canManageRepertoire: canManageRunesmithRepertoire(sheet.actor),
         i18n: game.i18n.translations?.[I18N_PREFIX]?.Runesmith ?? {},
     };
 
@@ -518,6 +537,7 @@ async function injectRunicEntry(sheet, html) {
     addSpellcastingEntry.after(fragment);
     applyRunicEntryEmptyLevelVisibility(elements[1], hideEmptyRunicLevels);
     bindRunicEntryEmptyLevelToggle(elements[1]);
+    bindRunicEntryManageRepertoire(elements[1], sheet.actor);
 }
 
 function isExactGamemaster(user = game.user) {
@@ -3320,6 +3340,8 @@ Hooks.once("init", () => {
 
     Hooks.on("renderSettingsConfig", filterDevModeMenuVisibility);
     Hooks.on("renderCharacterSheetPF2e", injectRunicEntry);
+    Hooks.on("deleteActor", closeRunesmithRepertoireForActor);
+    Hooks.on("shutdown", closeAllRunesmithRepertoireApplications);
     Hooks.on("preCreateChatMessage", stampOlegsQolChatLanguage);
     Hooks.on("preUpdateActor", captureAppliedDamage);
     Hooks.on("createItem", handleBloodsprayTemplateCreated);

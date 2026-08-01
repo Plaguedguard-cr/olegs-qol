@@ -15,7 +15,7 @@
                 data-olegs-qol-action="manage-repertoire"
                 title="{{i18n.manageRepertoire}}"
                 aria-label="{{i18n.manageRepertoire}}"
-                disabled
+                {{#unless canManageRepertoire}}disabled{{/unless}}
             ><i class="fa-solid fa-book-open" inert></i></button>
             <button
                 type="button"

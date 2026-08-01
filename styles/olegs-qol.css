@@ -727,6 +727,298 @@
     }
 }
 
+.olegs-qol-runesmith-repertoire .window-content {
+    min-width: 0;
+    padding: var(--space-8);
+    --input-text-color: var(--color-text-primary, var(--color-light-1));
+    --color-select-option-bg: var(--color-cool-5);
+}
+
+.olegs-qol-runesmith-repertoire__form {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    height: 100%;
+    gap: var(--space-8);
+    color: var(--color-text-primary, var(--color-light-1));
+    font-family: var(--body-serif);
+}
+
+.olegs-qol-runesmith-repertoire__group h3 {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.olegs-qol-runesmith-repertoire__filters {
+    --olegs-qol-repertoire-label-height: 1.2em;
+    --olegs-qol-repertoire-control-height: var(--input-height, var(--form-field-height, 1.75rem));
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) repeat(2, minmax(6rem, 0.5fr)) minmax(8rem, auto);
+    align-items: stretch;
+    gap: var(--space-8);
+}
+
+.olegs-qol-runesmith-repertoire__filters label {
+    display: grid;
+    min-width: 0;
+    margin: 0;
+    grid-template-rows: var(--olegs-qol-repertoire-label-height) var(--olegs-qol-repertoire-control-height);
+    gap: var(--space-2);
+    color: var(--color-text-secondary, var(--color-light-3));
+    font: 500 var(--font-size-12)/1.2 var(--sans-serif);
+}
+
+.olegs-qol-runesmith-repertoire__filter-label {
+    margin: 0;
+    line-height: var(--olegs-qol-repertoire-label-height);
+}
+
+.olegs-qol-runesmith-repertoire__filter-field > :is(input, select) {
+    height: var(--olegs-qol-repertoire-control-height);
+    min-width: 0;
+    width: 100%;
+    box-sizing: border-box;
+    color: var(--color-text-primary, var(--color-light-1));
+    border-color: var(--color-text-subtle, var(--color-light-4));
+    background: var(--color-cool-5);
+}
+
+.olegs-qol-runesmith-repertoire__filter-field > input::placeholder {
+    color: var(--color-text-subtle, var(--color-light-4));
+    opacity: 1;
+}
+
+.olegs-qol-runesmith-repertoire__known-filter {
+    width: 100%;
+}
+
+.olegs-qol-runesmith-repertoire__known-filter-heading {
+    visibility: hidden;
+}
+
+.olegs-qol-runesmith-repertoire__known-filter-control {
+    display: flex;
+    align-items: center;
+    box-sizing: border-box;
+    height: var(--olegs-qol-repertoire-control-height);
+    gap: var(--space-8);
+    justify-content: center;
+    padding: 0 var(--space-6);
+    border: 1px solid var(--color-text-subtle, var(--color-light-4));
+    border-radius: 2px;
+    background: var(--color-cool-5);
+    white-space: nowrap;
+}
+
+.olegs-qol-runesmith-repertoire__known-filter-control input {
+    width: 1.1rem;
+    height: 1.1rem;
+    margin: 0;
+    flex: 0 0 auto;
+    accent-color: var(--color-text-emphatic, var(--color-light-1));
+}
+
+.olegs-qol-runesmith-repertoire__known-filter-text {
+    margin: 0;
+    line-height: 1;
+}
+
+.olegs-qol-runesmith-repertoire__list {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding-right: var(--space-4);
+}
+
+.olegs-qol-runesmith-repertoire__group + .olegs-qol-runesmith-repertoire__group {
+    margin-top: var(--space-8);
+}
+
+.olegs-qol-runesmith-repertoire__group h3 {
+    padding: var(--space-3) var(--space-4);
+    border-bottom: 1px solid var(--color-text-subtle, var(--color-light-4));
+    background: var(--color-cool-5);
+    color: var(--color-text-primary, var(--color-light-1));
+    font: 600 var(--font-size-13)/1.4 var(--sans-serif);
+}
+
+.olegs-qol-runesmith-repertoire__group ol {
+    display: grid;
+    gap: var(--space-2);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.olegs-qol-runesmith-repertoire__record {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    gap: var(--space-8);
+    padding: var(--space-4);
+    border-bottom: 1px solid var(--color-text-subtle, var(--color-light-4));
+}
+
+.olegs-qol-runesmith-repertoire__open-icon {
+    display: grid;
+    flex: 0 0 2rem;
+    width: 2rem;
+    height: 2rem;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+}
+
+.olegs-qol-runesmith-repertoire__open-icon img {
+    width: 2rem;
+    height: 2rem;
+    object-fit: contain;
+}
+
+.olegs-qol-runesmith-repertoire__open-icon:is(:hover, :focus-visible) {
+    border-radius: 2px;
+    box-shadow: 0 0 0 1px var(--color-text-emphatic, var(--color-light-1));
+}
+
+.olegs-qol-runesmith-repertoire__record-main {
+    display: grid;
+    flex: 1 1 auto;
+    min-width: 0;
+    gap: var(--space-1);
+}
+
+.olegs-qol-runesmith-repertoire__record-main span {
+    overflow-wrap: anywhere;
+}
+
+.olegs-qol-runesmith-repertoire__open-name {
+    width: fit-content;
+    max-width: 100%;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--color-text-primary, var(--color-light-1));
+    cursor: pointer;
+    font: 600 var(--font-size-14)/1.2 var(--body-serif);
+    overflow-wrap: anywhere;
+    text-align: start;
+    white-space: normal;
+}
+
+.olegs-qol-runesmith-repertoire__open-name:is(:hover, :focus-visible) {
+    color: var(--color-text-emphatic, var(--color-light-1));
+    text-decoration: underline;
+    text-decoration-color: var(--color-text-secondary, var(--color-light-3));
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.16em;
+}
+
+.olegs-qol-runesmith-repertoire__record-level,
+.olegs-qol-runesmith-repertoire__record-traits {
+    font: 500 var(--font-size-11)/1.2 var(--sans-serif);
+}
+
+.olegs-qol-runesmith-repertoire__record-level {
+    color: var(--color-text-secondary, var(--color-light-3));
+}
+
+.olegs-qol-runesmith-repertoire__record-traits {
+    color: var(--color-text-subtle, var(--color-light-4));
+}
+
+.olegs-qol-runesmith-repertoire__record--unavailable .olegs-qol-runesmith-repertoire__record-level,
+.olegs-qol-runesmith-repertoire__record--unavailable .olegs-qol-runesmith-repertoire__record-traits {
+    color: var(--color-text-subtle, var(--color-light-4));
+}
+
+.olegs-qol-runesmith-repertoire__record--selected-unavailable {
+    box-shadow: inset 2px 0 var(--color-text-emphatic, var(--color-light-1));
+}
+
+.olegs-qol-runesmith-repertoire__select {
+    display: grid;
+    flex: 0 0 1.1rem;
+    width: 1.1rem;
+    min-height: 1.1rem;
+    margin: 0;
+    place-items: center;
+}
+
+.olegs-qol-runesmith-repertoire__select-label {
+    display: grid;
+    grid-area: 1 / 1;
+    margin: 0;
+    place-items: center;
+}
+
+.olegs-qol-runesmith-repertoire__select-label-text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+}
+
+.olegs-qol-runesmith-repertoire__select input {
+    width: 1.1rem;
+    height: 1.1rem;
+    margin: 0;
+    accent-color: var(--color-text-emphatic, var(--color-light-1));
+}
+
+.olegs-qol-runesmith-repertoire__selection-lock,
+.olegs-qol-runesmith-repertoire__selection-warning {
+    display: grid;
+    grid-area: 1 / 1;
+    place-items: center;
+}
+
+.olegs-qol-runesmith-repertoire__selection-lock {
+    width: 1.1rem;
+    height: 1.1rem;
+    color: var(--color-text-subtle, var(--color-light-4));
+}
+
+.olegs-qol-runesmith-repertoire__selection-warning {
+    align-self: end;
+    justify-self: end;
+    color: var(--color-text-emphatic, var(--color-light-1));
+    font-size: var(--font-size-8);
+    line-height: 1;
+    pointer-events: none;
+}
+
+.olegs-qol-runesmith-repertoire__footer {
+    display: flex;
+    justify-content: end;
+    gap: var(--space-8);
+}
+
+.olegs-qol-runesmith-repertoire :is(button, input, select):focus-visible {
+    outline: 2px solid var(--color-text-emphatic, var(--color-light-1));
+    outline-offset: 2px;
+}
+
+@media (max-width: 540px) {
+    .olegs-qol-runesmith-repertoire__filters {
+        grid-template-columns: 1fr;
+    }
+
+    .olegs-qol-runesmith-repertoire__record {
+        align-items: flex-start;
+    }
+}
+
+@media (min-width: 541px) and (max-width: 640px) {
+    .olegs-qol-runesmith-repertoire__filters {
+        grid-template-columns: minmax(0, 1fr) repeat(2, minmax(6rem, 0.5fr));
+    }
+}
+
 .olegs-qol-add-runic-entry {
     width: 100%;
     margin: var(--space-4) 0 1.25rem;
