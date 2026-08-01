@@ -488,10 +488,14 @@
     "actionUnavailable": "Действие PF2e «{action}» недоступно.",
     "actionFailed": "Не удалось запустить действие «{action}»."
   },
-  "socket": {
-    "timeout": "Ведущий не ответил на запрос {action} в течение 20 секунд.",
-    "unknownError": "Неизвестная ошибка ведущего.",
-    "requestFailed": "Ведущий не смог выполнить запрос {action}."
+  "socketlib": {
+    "required": "Для {action} требуется SocketLib.",
+    "inactive": "Для {action} необходимо включить SocketLib.",
+    "notReady": "SocketLib ещё не готова. Повторите {action} после полной загрузки мира.",
+    "gmRequired": "Для {action} нужен активный ведущий.",
+    "handlerMissing": "Операция ведущего для {action} не зарегистрирована.",
+    "remoteFailed": "Операция ведущего для {action} завершилась ошибкой. Подробности находятся в консоли ведущего.",
+    "requestFailed": "Ведущий отклонил запрос {action}."
   },
   "bloodspray": {
     "automaticError": "Не удалось автоматически применить Bloodspray Curse. Резервный эффект из сборника остаётся доступен.",

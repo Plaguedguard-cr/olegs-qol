@@ -17,6 +17,13 @@
     "pf2e"
   ],
   "relationships": {
+    "requires": [
+      {
+        "id": "socketlib",
+        "type": "module",
+        "manifest": "https://github.com/farling42/foundryvtt-socketlib/releases/latest/download/module.json"
+      }
+    ],
     "systems": [
       {
         "id": "pf2e",
@@ -28,6 +35,7 @@
       }
     ]
   },
+  "socket": true,
   "esmodules": [
     "scripts/olegs-qol.mjs"
   ],

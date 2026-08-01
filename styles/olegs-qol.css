@@ -1287,6 +1287,12 @@
     text-transform: uppercase;
 }
 
+.olegs-qol-runic-entry__dc-proficiency--untrained { background: #6f747b; color: #f5f5f5; }
+.olegs-qol-runic-entry__dc-proficiency--trained { background: #1769aa; color: #f5f5f5; }
+.olegs-qol-runic-entry__dc-proficiency--expert { background: #6b3fa0; color: #f5f5f5; }
+.olegs-qol-runic-entry__dc-proficiency--master { background: #e2b52b; color: #26211a; }
+.olegs-qol-runic-entry__dc-proficiency--legendary { background: #a83232; color: #f5f5f5; }
+
 @container (max-width: 28rem) {
     .olegs-qol-runic-entry__dc {
         grid-template-columns: minmax(0, 1fr);

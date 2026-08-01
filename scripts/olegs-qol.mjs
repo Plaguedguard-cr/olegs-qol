@@ -17,6 +17,10 @@ import {
     openEtchRunesmithRune,
     removeEtchedRunesmithApplication,
 } from "./runesmith/etched-runes.mjs";
+import {
+    executeAuthorityAsGM,
+    initializeSocketLibAuthority,
+} from "./authority/socketlib-authority.mjs";
 
 const MODULE_ID = "olegs-qol";
 const MODULE_TITLE = "Oleg's QoL";
@@ -194,7 +198,6 @@ const CURSEBOUND_NAMES = ["Cursebound", "Effect: Cursebound"];
 const CURSEBOUND_SLUGS = ["cursebound", "effect-cursebound"];
 const WHISPERS_IMMUNITY_SLUG = "whispers-of-weakness-immunity";
 const WHISPERS_ICON = `modules/${MODULE_ID}/assets/whispers-of-weakness.svg`;
-const SOCKET_CHANNEL = `module.${MODULE_ID}`;
 const EFFECT_PACK_NAME = "effects";
 const EFFECT_PACK_ID = `${MODULE_ID}.${EFFECT_PACK_NAME}`;
 const BLOODSPRAY_TEMPLATE_ID = "BldSprayCurse001";
@@ -211,7 +214,6 @@ const TRIGGER_MODES = Object.freeze({
 
 const pendingTriggers = new Set();
 const activeDamageApplications = [];
-const pendingSocketRequests = new Map();
 const systemItemCache = new Map();
 const pendingTelekineticMessages = new Set();
 const processingTelekineticRollMessages = new Set();
@@ -247,7 +249,6 @@ const skillNotebookAutomatedApplications = new Map();
 const pendingSkillNotebookAutomatedOpenings = new Map();
 const skillNotebookAutomatedExternalSynchronizations = new Map();
 const chatLocalizationCache = new Map();
-const localizedMessageMetadata = new Map();
 let originalApplyDamage = null;
 
 function normalizeFoundryLanguage(
@@ -262,6 +263,17 @@ function normalizeFoundryLanguage(
 
 function getFoundryLanguage() {
     return normalizeFoundryLanguage(game.i18n?.lang);
+}
+
+function userOwnsActor(actor, user) {
+    return Boolean(
+        actor &&
+            user &&
+            actor.testUserPermission?.(
+                user,
+                CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER
+            )
+    );
 }
 
 function isLocalizationDebugEnabled() {
@@ -280,35 +292,7 @@ function localizeModule(key, replacements = {}) {
     const localized = Object.keys(replacements).length > 0
         ? game.i18n.format(localizationKey, replacements)
         : game.i18n.localize(localizationKey);
-    localizedMessageMetadata.set(localized, { key, replacements });
-    if (localizedMessageMetadata.size > 500) {
-        localizedMessageMetadata.delete(
-            localizedMessageMetadata.keys().next().value
-        );
-    }
     return localized;
-}
-
-function serializeSocketResultLocalization(result) {
-    if (!result || typeof result.message !== "string") return result;
-    const localization = localizedMessageMetadata.get(result.message);
-    if (!localization) return result;
-    return {
-        ...result,
-        message: null,
-        messageLocalization: localization,
-    };
-}
-
-function hydrateSocketResultLocalization(result) {
-    if (!result?.messageLocalization?.key) return result;
-    return {
-        ...result,
-        message: localizeModule(
-            result.messageLocalization.key,
-            result.messageLocalization.replacements ?? {}
-        ),
-    };
 }
 
 async function localizeChatForFoundryLanguage(
@@ -367,6 +351,24 @@ function getMessageFoundryLanguage(message) {
 const normalizeModuleLanguage = normalizeFoundryLanguage;
 const getModuleLanguage = getFoundryLanguage;
 const getMessageModuleLanguage = getMessageFoundryLanguage;
+
+initializeSocketLibAuthority({
+    moduleId: MODULE_ID,
+    handlers: [
+        ["prepareWhispersTarget", prepareWhispersTargetApplication],
+        ["rollbackWhispersTarget", rollbackWhispersTargetApplication],
+        ["applyOracularWarning", applyOracularWarningApplication],
+        ["applyTelekineticManeuverOutcome", applyTelekineticManeuverOutcome],
+        ["applyDirtyTrickOutcome", applyDirtyTrickOutcome],
+        ["applyGuidingShot", applyGuidingShotEffect],
+        ["consumeGuidingShot", consumeGuidingShotEffects],
+        ["applySharedStratagem", applySharedStratagemEffect],
+        ["consumeSharedStratagem", consumeSharedStratagemEffects],
+        ["openStrategicAssessment", openStrategicAssessmentForGm],
+    ],
+    getLocale: getModuleLanguage,
+    localize: localizeModule,
+});
 
 function getApplicationElement(html) {
     if (html instanceof HTMLElement) return html;
@@ -429,6 +431,7 @@ function getRunicEntryClassDC(actor) {
     const rank = Number(classDC?.rank);
     const hasValue = Number.isFinite(value) && value > 0;
     const hasRank = Number.isInteger(rank) && rank >= 0 && rank <= 4;
+    const proficiencySlug = ["untrained", "trained", "expert", "master", "legendary"][rank] ?? "untrained";
 
     if (!hasValue) {
         warnRunicEntryOnce("MissingClassDC", actor, "primary-class-dc");
@@ -438,9 +441,10 @@ function getRunicEntryClassDC(actor) {
         value: hasValue ? value : null,
         hasValue,
         className: getRunesmithPrimaryClass(actor)?.name ?? "",
-        proficiency: hasRank
-            ? game.i18n.localize(`PF2E.ProficiencyLevel${rank}`)
-            : "",
+        proficiency: game.i18n.localize(
+            `PF2E.ProficiencyLevel${hasRank ? rank : 0}`
+        ),
+        proficiencySlug,
     };
 }
 
@@ -907,9 +911,15 @@ function bindRunicEntryRuneInteractions(root, actor, groups, etchedEntries = [])
     root.querySelectorAll("[data-olegs-qol-remove-etched]").forEach((button) => {
         if (button.dataset.olegsQolBound === "true") return;
         button.dataset.olegsQolBound = "true";
-        button.addEventListener("click", (event) => {
+        button.addEventListener("click", async (event) => {
             event.preventDefault();
-            void removeEtchedRunesmithApplication({ actor, applicationId: button.dataset.olegsQolApplicationId, onChanged: refreshRunicEntryForActor, onBeforeUpdate: captureRunicEntrySheetState });
+            if (button.disabled) return;
+            button.disabled = true;
+            try {
+                await removeEtchedRunesmithApplication({ actor, applicationId: button.dataset.olegsQolApplicationId, onChanged: refreshRunicEntryForActor, onBeforeUpdate: captureRunicEntrySheetState });
+            } finally {
+                if (button.isConnected) button.disabled = false;
+            }
         });
     });
 }
@@ -3923,7 +3933,6 @@ Hooks.once("ready", async () => {
         };
     }
 
-    game.socket.on(SOCKET_CHANNEL, handleOlegsQolSocketMessage);
     installApplyDamageWrapper();
 
     if (game.user.isGM && (!game.users.activeGM || game.users.activeGM === game.user)) {
@@ -4695,11 +4704,7 @@ async function requestDirtyTrickOutcomeApplication(payload) {
         return;
     }
 
-    if (
-        !game.user.isGM &&
-        !affectedActor.canUserModify(game.user, "update") &&
-        !game.users.activeGM
-    ) {
+    if (!game.user.isGM && !userOwnsActor(affectedActor, game.user)) {
         ui.notifications.warn(
             localizeModule(
                 "combatActions.dirtyTrick.gmRequired",
@@ -4716,18 +4721,10 @@ async function requestDirtyTrickOutcomeApplication(payload) {
         requestedAt: Date.now(),
         language,
     };
-    const canApplyLocally =
-        game.user.isGM ||
-        affectedActor.canUserModify(game.user, "update");
-    const result = canApplyLocally
-        ? await applyDirtyTrickOutcome({
-              ...requestPayload,
-              requestingUserId: game.user.id,
-          })
-        : await sendOlegsQolSocketRequest(
-              "applyDirtyTrickOutcome",
-              requestPayload
-          );
+    const result = await executeAuthorityAsGM(
+        "applyDirtyTrickOutcome",
+        requestPayload
+    );
 
     if (!result?.ok) {
         ui.notifications.warn(
@@ -4793,7 +4790,7 @@ async function applyDirtyTrickOutcome({
             ),
         };
     }
-    if (!sourceActor.canUserModify(requestingUser, "update")) {
+    if (!userOwnsActor(sourceActor, requestingUser)) {
         return {
             ok: false,
             message: localizeModule(
@@ -5503,28 +5500,16 @@ async function requestGuidingShotApplication(payload) {
         return;
     }
 
-    if (!targetActor.isOwner && !game.users.activeGM) {
-        ui.notifications.warn(
-            localizeModule("guidingShot.application.gmRequired", {}, payload.language)
-        );
-        return;
-    }
-
     const requestPayload = {
         ...payload,
         requestId: foundry.utils.randomID(),
         requestedAt: Date.now(),
         language: normalizeModuleLanguage(payload.language),
     };
-    const result = targetActor.isOwner
-        ? await applyGuidingShotEffect({
-              ...requestPayload,
-              requestingUserId: game.user.id,
-          })
-        : await sendOlegsQolSocketRequest(
-              "applyGuidingShot",
-              requestPayload
-          );
+    const result = await executeAuthorityAsGM(
+        "applyGuidingShot",
+        requestPayload
+    );
 
     if (!result?.ok) {
         ui.notifications.warn(
@@ -6112,13 +6097,6 @@ async function processGuidingShotAttackMessage(message) {
     if (activationIds.length === 0) return;
 
     const language = getMessageModuleLanguage(message);
-    if (!targetActor.isOwner && !game.users.activeGM) {
-        ui.notifications.warn(
-            localizeModule("guidingShot.consumption.gmRequired", {}, language)
-        );
-        return;
-    }
-
     const payload = {
         requestId: foundry.utils.randomID(),
         requestedAt: Date.now(),
@@ -6129,15 +6107,7 @@ async function processGuidingShotAttackMessage(message) {
         activationIds,
         language,
     };
-    const result = targetActor.isOwner
-        ? await consumeGuidingShotEffects({
-            ...payload,
-            requestingUserId: game.user.id,
-        })
-        : await sendOlegsQolSocketRequest(
-              "consumeGuidingShot",
-              payload
-          );
+    const result = await executeAuthorityAsGM("consumeGuidingShot", payload);
     if (!result?.ok) {
         throw new Error(
             localizeModule(
@@ -6455,16 +6425,6 @@ async function processSharedStratagemTrigger(message) {
             )
         );
     }
-    if (!game.users.activeGM) {
-        throw new Error(
-            localizeModule(
-                "sharedStratagem.error.gmRequired",
-                {},
-                language
-            )
-        );
-    }
-
     const allies = getSharedStratagemPartyAllies(sourceActor);
     if (allies.length === 0) {
         throw new Error(
@@ -6751,17 +6711,6 @@ async function processStrategicAssessmentTrigger(message) {
         return;
     }
 
-    const activeGM = game.users.activeGM ?? null;
-    if (!activeGM) {
-        throw new Error(
-            localizeModule(
-                "strategicAssessment.error.gmRequired",
-                {},
-                language
-            )
-        );
-    }
-
     const payload = {
         requestId: foundry.utils.randomID(),
         requestedAt: Date.now(),
@@ -6773,16 +6722,10 @@ async function processStrategicAssessmentTrigger(message) {
         targetTokenUuid,
         combatId: combat.id,
     };
-    const result =
-        activeGM === game.user
-            ? await openStrategicAssessmentForGm({
-                  ...payload,
-                  requestingUserId: game.user.id,
-              })
-            : await sendOlegsQolSocketRequest(
-                  "openStrategicAssessment",
-                  payload
-              );
+    const result = await executeAuthorityAsGM(
+        "openStrategicAssessment",
+        payload
+    );
 
     if (!result?.ok && !result?.silent) {
         throw new Error(
@@ -7897,29 +7840,14 @@ async function requestSharedStratagemApplication(payload) {
             )
         );
     }
-    if (!game.users.activeGM) {
-        throw new Error(
-            localizeModule(
-                "sharedStratagem.error.gmRequired",
-                {},
-                payload.language
-            )
-        );
-    }
-
     const requestPayload = {
         ...payload,
         language: normalizeModuleLanguage(payload.language),
     };
-    const result = targetActor.isOwner
-        ? await applySharedStratagemEffect({
-              ...requestPayload,
-              requestingUserId: game.user.id,
-          })
-        : await sendOlegsQolSocketRequest(
-              "applySharedStratagem",
-              requestPayload
-          );
+    const result = await executeAuthorityAsGM(
+        "applySharedStratagem",
+        requestPayload
+    );
     if (!result?.ok) {
         throw new Error(
             result?.message ??
@@ -8259,16 +8187,6 @@ async function processSharedStratagemConsumption(message) {
     if (activationIds.length === 0) return;
 
     const language = getMessageModuleLanguage(message);
-    if (!targetActor.isOwner && !game.users.activeGM) {
-        throw new Error(
-            localizeModule(
-                "sharedStratagem.error.gmRequired",
-                {},
-                language
-            )
-        );
-    }
-
     const payload = {
         requestId: foundry.utils.randomID(),
         requestedAt: Date.now(),
@@ -8279,15 +8197,10 @@ async function processSharedStratagemConsumption(message) {
         activationIds,
         language,
     };
-    const result = targetActor.isOwner
-        ? await consumeSharedStratagemEffects({
-              ...payload,
-              requestingUserId: game.user.id,
-          })
-        : await sendOlegsQolSocketRequest(
-              "consumeSharedStratagem",
-              payload
-          );
+    const result = await executeAuthorityAsGM(
+        "consumeSharedStratagem",
+        payload
+    );
     if (!result?.ok) {
         throw new Error(
             result?.message ??
@@ -8743,7 +8656,7 @@ async function processTelekineticManeuverCast(message, spell) {
         return;
     }
 
-    if (!actor.canUserModify(game.user, "update")) {
+    if (!userOwnsActor(actor, game.user)) {
         ui.notifications.warn(
             localizeModule("telekinetic.noPermission")
         );
@@ -9025,14 +8938,6 @@ function normalizeDegreeOfSuccess(outcome) {
 }
 
 async function requestTelekineticManeuverOutcomeApplication(payload) {
-    const activeGM = game.users.activeGM ?? null;
-    if (!activeGM) {
-        ui.notifications.warn(
-            localizeModule("telekinetic.gmRequired")
-        );
-        return;
-    }
-
     const requestId = foundry.utils.randomID();
     const requestPayload = {
         ...payload,
@@ -9040,15 +8945,10 @@ async function requestTelekineticManeuverOutcomeApplication(payload) {
         language: normalizeModuleLanguage(payload.language),
     };
 
-    const result = activeGM === game.user
-        ? await applyTelekineticManeuverOutcome({
-              ...requestPayload,
-              requestingUserId: game.user.id,
-          })
-        : await sendOlegsQolSocketRequest(
-              "applyTelekineticManeuverOutcome",
-              requestPayload
-          );
+    const result = await executeAuthorityAsGM(
+        "applyTelekineticManeuverOutcome",
+        requestPayload
+    );
 
     if (!result?.ok && result?.message) {
         ui.notifications.warn(result.message);
@@ -9136,17 +9036,6 @@ async function applyTelekineticManeuverOutcome({
     language,
 }) {
     language = normalizeModuleLanguage(language);
-    if (!game.user.isGM || game.users.activeGM !== game.user) {
-        return {
-            ok: false,
-            message: localizeModule(
-                "telekinetic.gmRequired",
-                {},
-                language
-            ),
-        };
-    }
-
     const requestTimestamp = Number(requestedAt);
     if (
         !Number.isFinite(requestTimestamp) ||
@@ -9208,7 +9097,7 @@ async function applyTelekineticManeuverOutcome({
             return telekineticValidationFailure(language);
         }
 
-        if (!sourceActor.canUserModify(requestingUser, "update")) {
+        if (!userOwnsActor(sourceActor, requestingUser)) {
             return {
                 ok: false,
                 message: localizeModule(
@@ -10228,7 +10117,7 @@ async function useOracularWarning() {
         return;
     }
 
-    if (!sourceActor.canUserModify(game.user, "update")) {
+    if (!userOwnsActor(sourceActor, game.user)) {
         ui.notifications.warn(
             localizeModule("oracular.noPermission", {
                 actor: sourceActor.name,
@@ -10253,14 +10142,6 @@ async function useOracularWarning() {
             localizeModule("oracular.curseboundMaximum", {
                 maximum: curseboundStatus.maximum,
             })
-        );
-        return;
-    }
-
-    const activeGM = game.users.activeGM ?? null;
-    if (!activeGM) {
-        ui.notifications.error(
-            localizeModule("oracular.gmRequired")
         );
         return;
     }
@@ -10309,15 +10190,10 @@ async function useOracularWarning() {
     };
 
     try {
-        const result = activeGM === game.user
-            ? await applyOracularWarningApplication({
-                  ...payload,
-                  requestingUserId: game.user.id,
-              })
-            : await sendOlegsQolSocketRequest(
-                  "applyOracularWarning",
-                  payload
-              );
+        const result = await executeAuthorityAsGM(
+            "applyOracularWarning",
+            payload
+        );
 
         if (!result?.ok) {
             ui.notifications.warn(
@@ -10396,13 +10272,6 @@ async function applyOracularWarningApplication({
 }) {
     language = normalizeModuleLanguage(language);
 
-    if (!game.user.isGM || game.users.activeGM !== game.user) {
-        return {
-            ok: false,
-            message: localizeModule("oracular.gmRequired", {}, language),
-        };
-    }
-
     const requestingUser = game.users.get(requestingUserId);
     const sourceToken = await resolveTokenUuid(sourceTokenUuid);
     const sourceActor = sourceToken?.actor ?? null;
@@ -10418,7 +10287,7 @@ async function applyOracularWarningApplication({
         };
     }
 
-    if (!sourceActor.canUserModify(requestingUser, "update")) {
+    if (!userOwnsActor(sourceActor, requestingUser)) {
         return {
             ok: false,
             message: localizeModule(
@@ -10781,7 +10650,7 @@ async function useWhispersOfWeakness() {
         return;
     }
 
-    if (!sourceActor.canUserModify(game.user, "update")) {
+    if (!userOwnsActor(sourceActor, game.user)) {
         ui.notifications.warn(
             localizeModule("whispers.noPermission", {
                 actor: sourceActor.name,
@@ -10829,13 +10698,6 @@ async function useWhispersOfWeakness() {
     const confirmed = await confirmWhispersOfWeakness();
     if (!confirmed) return;
 
-    if (!game.users.activeGM) {
-        ui.notifications.error(
-            localizeModule("whispers.gmRequired")
-        );
-        return;
-    }
-
     let whispersTemplate;
     let curseboundTemplate;
 
@@ -10875,21 +10737,14 @@ async function useWhispersOfWeakness() {
     }
 
     const requestId = foundry.utils.randomID();
-    const isActiveGM =
-        game.user.isGM && game.users.activeGM === game.user;
-    const targetPreparation = isActiveGM
-        ? await prepareWhispersTargetApplication({
-              requestId,
-              requestingUserId: game.user.id,
-              sourceTokenUuid: sourceToken.uuid,
-              targetTokenUuid: targetToken.uuid,
-              language: getModuleLanguage(),
-          })
-        : await sendOlegsQolSocketRequest("prepareWhispersTarget", {
-              requestId,
-              sourceTokenUuid: sourceToken.uuid,
-              targetTokenUuid: targetToken.uuid,
-          });
+    const targetPreparation = await executeAuthorityAsGM(
+        "prepareWhispersTarget",
+        {
+            requestId,
+            sourceTokenUuid: sourceToken.uuid,
+            targetTokenUuid: targetToken.uuid,
+        }
+    );
 
     if (!targetPreparation?.ok) {
         const message =
@@ -10950,11 +10805,8 @@ async function useWhispersOfWeakness() {
             immunityItemId: targetPreparation.immunityItemId,
         };
 
-        if (isActiveGM) {
-            await rollbackWhispersTargetApplication(rollbackPayload);
-        } else {
-            try {
-                await sendOlegsQolSocketRequest(
+        try {
+                await executeAuthorityAsGM(
                     "rollbackWhispersTarget",
                     rollbackPayload
                 );
@@ -10964,7 +10816,6 @@ async function useWhispersOfWeakness() {
                     rollbackError
                 );
             }
-        }
 
         ui.notifications.error(
             localizeModule("whispers.genericError")
@@ -10984,18 +10835,6 @@ async function prepareWhispersTargetApplication({
     language,
 }) {
     language = normalizeModuleLanguage(language);
-
-    if (!game.user.isGM || game.users.activeGM !== game.user) {
-        return {
-            ok: false,
-            code: "gm-required",
-            message: localizeModule(
-                "whispers.prepareFailed",
-                {},
-                language
-            ),
-        };
-    }
 
     const requestingUser = game.users.get(requestingUserId);
     const sourceToken = await resolveTokenUuid(sourceTokenUuid);
@@ -11021,7 +10860,7 @@ async function prepareWhispersTargetApplication({
         };
     }
 
-    if (!sourceActor.canUserModify(requestingUser, "update")) {
+    if (!userOwnsActor(sourceActor, requestingUser)) {
         return {
             ok: false,
             code: "permission",
@@ -11182,13 +11021,23 @@ async function prepareWhispersTargetApplication({
 
 async function rollbackWhispersTargetApplication({
     requestId,
+    requestingUserId,
     targetTokenUuid,
     sourceActorUuid,
     immunityItemId,
 }) {
+    const requestingUser = game.users.get(requestingUserId);
+    const sourceActor = await fromUuid(sourceActorUuid);
     const targetToken = await resolveTokenUuid(targetTokenUuid);
     const targetActor = targetToken?.actor ?? null;
-    if (!targetActor) return { ok: false };
+    if (
+        !requestingUser?.active ||
+        sourceActor?.documentName !== "Actor" ||
+        !userOwnsActor(sourceActor, requestingUser) ||
+        !targetActor
+    ) {
+        return { ok: false };
+    }
 
     const immunity = targetActor.items.find((item) => {
         const flag = item.getFlag(MODULE_ID, "whispersOfWeaknessImmunity");
@@ -11756,174 +11605,6 @@ async function findPf2eSystemItem({
 
 function getItemSlug(item) {
     return String(item?.slug ?? item?.system?.slug ?? "").toLocaleLowerCase();
-}
-
-/**
- * Нативный обмен с активным ведущим без внешней зависимости SocketLib.
- */
-function sendOlegsQolSocketRequest(action, payload) {
-    const requestId = payload.requestId ?? foundry.utils.randomID();
-    const language = normalizeModuleLanguage(
-        payload.language ?? getModuleLanguage()
-    );
-
-    return new Promise((resolve, reject) => {
-        const timeout = window.setTimeout(() => {
-            pendingSocketRequests.delete(requestId);
-            reject(
-                new Error(
-                    localizeModule(
-                        "socket.timeout",
-                        { action },
-                        language
-                    )
-                )
-            );
-        }, 20_000);
-
-        pendingSocketRequests.set(requestId, {
-            resolve,
-            reject,
-            timeout,
-        });
-
-        game.socket.emit(SOCKET_CHANNEL, {
-            type: "request",
-            action,
-            requestId,
-            senderId: game.user.id,
-            payload: {
-                ...payload,
-                requestId,
-                language,
-            },
-        });
-    });
-}
-
-async function handleOlegsQolSocketMessage(message, socketUserId) {
-    if (!message || typeof message !== "object") return;
-
-    if (
-        message.type === "response" &&
-        message.recipientId === game.user.id
-    ) {
-        const pending = pendingSocketRequests.get(message.requestId);
-        if (!pending) return;
-
-        window.clearTimeout(pending.timeout);
-        pendingSocketRequests.delete(message.requestId);
-
-        if (message.ok) {
-            pending.resolve(hydrateSocketResultLocalization(message.result));
-        } else {
-            pending.reject(
-                new Error(
-                    message.errorLocalization
-                        ? localizeModule(
-                              message.errorLocalization.key,
-                              message.errorLocalization.replacements ?? {}
-                          )
-                        : message.error ??
-                    localizeModule("socket.unknownError")
-                )
-            );
-        }
-        return;
-    }
-
-    if (message.type !== "request") return;
-    if (!game.user.isGM || game.users.activeGM !== game.user) return;
-
-    let result;
-
-    try {
-        if (message.action === "prepareWhispersTarget") {
-            result = await prepareWhispersTargetApplication({
-                ...message.payload,
-                requestingUserId: message.senderId,
-            });
-        } else if (message.action === "rollbackWhispersTarget") {
-            result = await rollbackWhispersTargetApplication(message.payload);
-        } else if (message.action === "applyOracularWarning") {
-            result = await applyOracularWarningApplication({
-                ...message.payload,
-                requestingUserId: socketUserId,
-            });
-        } else if (
-            message.action === "applyTelekineticManeuverOutcome"
-        ) {
-            result = await applyTelekineticManeuverOutcome({
-                ...message.payload,
-                requestingUserId: socketUserId,
-            });
-        } else if (message.action === "applyDirtyTrickOutcome") {
-            result = await applyDirtyTrickOutcome({
-                ...message.payload,
-                requestingUserId: message.senderId,
-            });
-        } else if (message.action === "applyGuidingShot") {
-            result = await applyGuidingShotEffect({
-                ...message.payload,
-                requestingUserId: message.senderId,
-            });
-        } else if (message.action === "consumeGuidingShot") {
-            result = await consumeGuidingShotEffects({
-                ...message.payload,
-                requestingUserId: message.senderId,
-            });
-        } else if (message.action === "applySharedStratagem") {
-            result = await applySharedStratagemEffect({
-                ...message.payload,
-                requestingUserId: message.senderId,
-            });
-        } else if (message.action === "consumeSharedStratagem") {
-            result = await consumeSharedStratagemEffects({
-                ...message.payload,
-                requestingUserId: message.senderId,
-            });
-        } else if (message.action === "openStrategicAssessment") {
-            result = await openStrategicAssessmentForGm({
-                ...message.payload,
-                requestingUserId: message.senderId,
-            });
-        } else {
-            throw new Error(`Неизвестное действие сокета: ${message.action}`);
-        }
-
-        const responseRecipientId =
-            message.action === "applyOracularWarning" ||
-            message.action === "applyTelekineticManeuverOutcome"
-                ? socketUserId
-                : message.senderId;
-
-        game.socket.emit(SOCKET_CHANNEL, {
-            type: "response",
-            requestId: message.requestId,
-            recipientId: responseRecipientId,
-            ok: true,
-            result: serializeSocketResultLocalization(result),
-        });
-    } catch (error) {
-        console.error(`${MODULE_TITLE} | Ошибка сокет-запроса.`, error);
-
-        const responseRecipientId =
-            message.action === "applyOracularWarning" ||
-            message.action === "applyTelekineticManeuverOutcome"
-                ? socketUserId
-                : message.senderId;
-
-        game.socket.emit(SOCKET_CHANNEL, {
-            type: "response",
-            requestId: message.requestId,
-            recipientId: responseRecipientId,
-            ok: false,
-            errorLocalization: {
-                key: "socket.requestFailed",
-                replacements: { action: message.action },
-            },
-        });
-    }
 }
 
 async function resolveTokenUuid(uuid) {

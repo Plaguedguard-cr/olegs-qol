@@ -6,6 +6,7 @@ const MODULE_ID = "olegs-qol";
 const I18N_PREFIX = "OLEGSQOL.Runesmith";
 const RUNESMITH_CLASS_SLUG = "runesmith";
 const warned = new Set();
+const removingApplications = new Set();
 // The current normalized usage metadata preserves target categories but omits
 // these three printed damage restrictions. Keep the missing machine-readable
 // constraints here, keyed by immutable content IDs rather than display text.
@@ -339,17 +340,16 @@ export async function getEtchedRunesmithEntries(actor) {
 }
 
 export async function removeEtchedRunesmithApplication({ actor, applicationId, onChanged, onBeforeUpdate }) {
-    if (!canUpdate(actor)) { ui.notifications.error(localize("error.noPermission")); return; }
+    if (removingApplications.has(applicationId)) return;
+    if (actor?.type !== "character" || !isRunesmith(actor) || !canUpdate(actor)) { ui.notifications.error(localize("error.noPermission")); return; }
     const application = readEtched(actor).find((entry) => entry?.applicationId === applicationId);
-    if (!application) return;
-    const entries = await getEtchedRunesmithEntries(actor);
-    const entry = entries.find((candidate) => candidate.applicationId === applicationId);
-    const confirmed = await choose(localize("removeEtchedRune"), `<div class="olegs-qol-etch"><p>${escapeHtml(entry?.name ?? localize("unknownEtchedRune"))}</p><p>${escapeHtml(localize("bearer"))}: ${escapeHtml(entry?.bearer ?? localize("missingBearer"))}<br>${escapeHtml(localize("target"))}: ${escapeHtml(entry?.target ?? localize("missingTarget"))}</p></div>`, localize("remove"), () => true);
-    if (!confirmed || !canUpdate(actor)) return;
+    if (!application) { console.warn("Oleg's QoL | Etched rune removal target is missing.", { actorUuid: actor?.uuid, applicationId }); ui.notifications.error(localize("error.removeFailed")); return; }
+    removingApplications.add(applicationId);
     const latest = readEtched(actor);
-    if (!latest.some((candidate) => candidate?.applicationId === applicationId)) return;
+    if (!latest.some((candidate) => candidate?.applicationId === applicationId)) { removingApplications.delete(applicationId); ui.notifications.error(localize("error.removeFailed")); return; }
     const flags = foundry.utils.deepClone(actor.flags?.[MODULE_ID]?.runesmith ?? {});
     flags.applications = { ...(flags.applications && typeof flags.applications === "object" ? flags.applications : {}), etched: latest.filter((candidate) => candidate?.applicationId !== applicationId) };
     try { const operationId = foundry.utils.randomID(); await onBeforeUpdate?.(actor, operationId); await actor.update({ [`flags.${MODULE_ID}.runesmith`]: flags }, { olegsQolRunesmithEtchedUpdate: true, olegsQolOperationId: operationId }); await onChanged?.(actor); }
     catch (error) { console.error("Oleg's QoL | Failed to remove etched rune.", error); ui.notifications.error(localize("error.removeFailed")); }
+    finally { removingApplications.delete(applicationId); }
 }

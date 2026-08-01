@@ -488,10 +488,14 @@
     "actionUnavailable": "The PF2e action “{action}” is unavailable.",
     "actionFailed": "The action “{action}” could not be started."
   },
-  "socket": {
-    "timeout": "The GM did not respond to {action} within 20 seconds.",
-    "unknownError": "Unknown GM error.",
-    "requestFailed": "The GM could not complete the {action} request."
+  "socketlib": {
+    "required": "SocketLib is required for {action}.",
+    "inactive": "SocketLib must be active to use {action}.",
+    "notReady": "SocketLib is not ready yet. Try {action} again after the world finishes loading.",
+    "gmRequired": "An active GM is required for {action}.",
+    "handlerMissing": "The GM operation for {action} is not registered.",
+    "remoteFailed": "The GM operation for {action} failed. See the GM console for details.",
+    "requestFailed": "The GM rejected the {action} request."
   },
   "bloodspray": {
     "automaticError": "Bloodspray Curse could not be applied automatically. The fallback compendium effect remains available.",
