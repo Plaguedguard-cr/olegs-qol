@@ -1,14 +1,6 @@
 {
+  "OLEGSQOL": {
   "settings": {
-    "language": {
-      "name": "Module Language",
-      "hint": "Select the Oleg's QoL interface language for this client. Restart the Foundry VTT client after saving for the change to take effect.",
-      "changed": "Module language changed. Restart the Foundry VTT client for the change to take effect.",
-      "choices": {
-        "ru": "Русский",
-        "en": "English"
-      }
-    },
     "automaticSharedStratagem": {
       "name": "Automatic Shared Stratagem",
       "hint": "Automatically prompts you to select an ally after hitting with an attack using Devise a Stratagem."
@@ -49,6 +41,37 @@
     "no": "No",
     "packMissing": "The {pack} compendium could not be found. Reinstall the module.",
     "packRestoreFailed": "The {pack} compendium is incomplete and could not be restored automatically."
+  },
+  "checkResult": {
+    "publicText": "Well, sir, you are quite the fool!"
+  },
+  "Runesmith": {
+    "addRunicEntry": "Add Runic Entry",
+    "title": "Runic Entry",
+    "classDcRunesmith": "Class DC Runesmith",
+    "classDcValueAria": "Class DC not yet available",
+    "manageRepertoire": "Manage Repertoire",
+    "removeRunicEntry": "Remove Runic Entry",
+    "knownRunes": "Known Runes",
+    "hideEmptyLevels": "Hide empty levels",
+    "showEmptyLevels": "Show empty levels",
+    "etchedRunes": "Etched Runes",
+    "tracedRunes": "Traced Runes",
+    "level1": "Level 1",
+    "level5": "Level 5",
+    "level9": "Level 9",
+    "level13": "Level 13",
+    "level17": "Level 17",
+    "previewKnownRune": "Example rune with a long name",
+    "previewEtchedRune": "Example etched rune",
+    "previewTracedRune": "Example traced rune",
+    "previewDiacritic": "Example diacritic",
+    "diacritics": "Diacritics",
+    "runeActions": "Rune actions",
+    "trace": "Trace",
+    "etch": "Etch",
+    "invoke": "Invoke",
+    "remove": "Remove"
   },
   "skillNotebook": {
     "title": "Skill Notebook",
@@ -356,6 +379,7 @@
       "renderFailed": "The PF2e action menu could not be rendered."
     },
     "dirtyTrick": {
+      "title": "Dirty Trick",
       "exactlyOneTarget": "Dirty Trick requires exactly one targeted token.",
       "selfTarget": "Dirty Trick cannot target the acting token.",
       "thieveryMissing": "The selected actor has no available Thievery statistic.",
@@ -423,5 +447,6 @@
       "rank": "Spell Rank",
       "apply": "Apply Effect"
     }
+  }
   }
 }

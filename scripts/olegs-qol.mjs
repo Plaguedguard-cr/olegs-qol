@@ -1,8 +1,15 @@
 const MODULE_ID = "olegs-qol";
 const MODULE_TITLE = "Oleg's QoL";
-const MODULE_LANGUAGES = Object.freeze(["ru", "en"]);
-const DEFAULT_MODULE_LANGUAGE = "ru";
+const I18N_PREFIX = "OLEGSQOL";
+// These are the locale files declared in module.json. The value is only used
+// when an authoritative client has to create chat content for another user.
+const SUPPORTED_FOUNDRY_LANGUAGES = Object.freeze(["ru", "en"]);
+const DEFAULT_FOUNDRY_LANGUAGE = "en";
 const MODULE_VERSION = "0.0.40";
+const RUNESMITH_CLASS_SLUG = "runesmith";
+const RUNESMITH_HIDE_EMPTY_LEVELS_SETTING = "hideEmptyRunicLevels";
+const RUNIC_ENTRY_TEMPLATE =
+    `modules/${MODULE_ID}/templates/runesmith/runic-entry.hbs`;
 const DEV_MODE_MENU_KEY = "settingsMenu";
 const DEV_MODE_MENU_ID = `${MODULE_ID}.${DEV_MODE_MENU_KEY}`;
 const FEATURE_ID = "bloodspray-curse";
@@ -129,7 +136,6 @@ const STRATEGIC_ASSESSMENT_MESSAGE_TTL_MS = 5 * 60_000;
 const STRATEGIC_ASSESSMENT_SOCKET_TTL_MS = 60_000;
 const CHECK_RESULT_MESSAGE_LIMIT = 1_000;
 const CHECK_RESULT_STREAK_TARGET = 3;
-const CHECK_RESULT_PUBLIC_TEXT = "Экий, вы, сударь, простофиля!";
 const TELEKINETIC_MANEUVER_NAMES = ["Telekinetic Maneuver"];
 const TELEKINETIC_MANEUVER_SLUGS = ["telekinetic-maneuver"];
 const TELEKINETIC_ACTIONS = Object.freeze({
@@ -179,10 +185,6 @@ const TRIGGER_MODES = Object.freeze({
     ALWAYS: "always",
 });
 
-const moduleTranslations = await loadModuleTranslations();
-const warnedLocalizationKeys = new Set();
-let moduleLanguage = readStoredModuleLanguage();
-
 const pendingTriggers = new Set();
 const activeDamageApplications = [];
 const pendingSocketRequests = new Map();
@@ -220,72 +222,22 @@ const skillNotebookApplications = new Map();
 const skillNotebookAutomatedApplications = new Map();
 const pendingSkillNotebookAutomatedOpenings = new Map();
 const skillNotebookAutomatedExternalSynchronizations = new Map();
+const chatLocalizationCache = new Map();
+const localizedMessageMetadata = new Map();
 let originalApplyDamage = null;
 
-async function loadModuleTranslations() {
-    const entries = await Promise.all(
-        MODULE_LANGUAGES.map(async (language) => {
-            try {
-                const response = await fetch(
-                    `modules/${MODULE_ID}/lang/${language}.json`
-                );
-                if (!response.ok) {
-                    throw new Error(`HTTP ${response.status}`);
-                }
-                return [language, await response.json()];
-            } catch (error) {
-                console.error(
-                    `${MODULE_TITLE} | Failed to load ${language} localization.`,
-                    error
-                );
-                return [language, {}];
-            }
-        })
-    );
-
-    return Object.fromEntries(entries);
-}
-
-function normalizeModuleLanguage(language, fallback = DEFAULT_MODULE_LANGUAGE) {
+function normalizeFoundryLanguage(
+    language,
+    fallback = DEFAULT_FOUNDRY_LANGUAGE
+) {
     const normalized = String(language ?? "").trim().toLocaleLowerCase();
-    return MODULE_LANGUAGES.includes(normalized) ? normalized : fallback;
+    return SUPPORTED_FOUNDRY_LANGUAGES.includes(normalized)
+        ? normalized
+        : fallback;
 }
 
-function readStoredModuleLanguage() {
-    try {
-        const stored = game.settings.storage
-            .get("client")
-            ?.get(`${MODULE_ID}.language`);
-        return normalizeModuleLanguage(stored?.value ?? stored);
-    } catch {
-        return DEFAULT_MODULE_LANGUAGE;
-    }
-}
-
-function getModuleLanguage() {
-    try {
-        if (game.settings.settings.has(`${MODULE_ID}.language`)) {
-            return normalizeModuleLanguage(
-                game.settings.get(MODULE_ID, "language")
-            );
-        }
-    } catch {
-        // The setting is not available during early module initialization.
-    }
-
-    return normalizeModuleLanguage(moduleLanguage);
-}
-
-function getTranslationValue(language, key) {
-    return String(key ?? "")
-        .split(".")
-        .reduce(
-            (value, segment) =>
-                value && typeof value === "object"
-                    ? value[segment]
-                    : undefined,
-            moduleTranslations[language]
-        );
+function getFoundryLanguage() {
+    return normalizeFoundryLanguage(game.i18n?.lang);
 }
 
 function isLocalizationDebugEnabled() {
@@ -299,35 +251,77 @@ function isLocalizationDebugEnabled() {
     }
 }
 
-function localizeModule(
+function localizeModule(key, replacements = {}) {
+    const localizationKey = `${I18N_PREFIX}.${key}`;
+    const localized = Object.keys(replacements).length > 0
+        ? game.i18n.format(localizationKey, replacements)
+        : game.i18n.localize(localizationKey);
+    localizedMessageMetadata.set(localized, { key, replacements });
+    if (localizedMessageMetadata.size > 500) {
+        localizedMessageMetadata.delete(
+            localizedMessageMetadata.keys().next().value
+        );
+    }
+    return localized;
+}
+
+function serializeSocketResultLocalization(result) {
+    if (!result || typeof result.message !== "string") return result;
+    const localization = localizedMessageMetadata.get(result.message);
+    if (!localization) return result;
+    return {
+        ...result,
+        message: null,
+        messageLocalization: localization,
+    };
+}
+
+function hydrateSocketResultLocalization(result) {
+    if (!result?.messageLocalization?.key) return result;
+    return {
+        ...result,
+        message: localizeModule(
+            result.messageLocalization.key,
+            result.messageLocalization.replacements ?? {}
+        ),
+    };
+}
+
+async function localizeChatForFoundryLanguage(
     key,
     replacements = {},
-    language = getModuleLanguage()
+    language = getFoundryLanguage()
 ) {
-    const selectedLanguage = normalizeModuleLanguage(language);
-    const selectedValue = getTranslationValue(selectedLanguage, key);
-    const russianValue = getTranslationValue(DEFAULT_MODULE_LANGUAGE, key);
-    const value =
-        typeof selectedValue === "string"
-            ? selectedValue
-            : typeof russianValue === "string"
-              ? russianValue
-              : String(key);
-
-    if (
-        typeof selectedValue !== "string" &&
-        isLocalizationDebugEnabled()
-    ) {
-        const warningId = `${selectedLanguage}:${key}`;
-        if (!warnedLocalizationKeys.has(warningId)) {
-            warnedLocalizationKeys.add(warningId);
-            console.warn(
-                `${MODULE_TITLE} | Missing ${selectedLanguage} localization: ${key}`
-            );
-        }
+    const targetLanguage = normalizeFoundryLanguage(
+        language,
+        getFoundryLanguage()
+    );
+    if (targetLanguage === getFoundryLanguage()) {
+        return localizeModule(key, replacements);
     }
 
-    return value.replace(
+    let translations = chatLocalizationCache.get(targetLanguage);
+    if (!translations) {
+        translations = fetch(`modules/${MODULE_ID}/lang/${targetLanguage}.json`)
+            .then((response) => {
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                return response.json();
+            })
+            .then((data) => data?.[I18N_PREFIX] ?? {})
+            .catch((error) => {
+                console.warn(
+                    `${MODULE_TITLE} | Could not load chat localization for ${targetLanguage}.`,
+                    error
+                );
+                return null;
+            });
+        chatLocalizationCache.set(targetLanguage, translations);
+    }
+
+    const catalog = await translations;
+    const template = foundry.utils.getProperty(catalog, key);
+    if (typeof template !== "string") return localizeModule(key, replacements);
+    return template.replace(
         /\{([A-Za-z][A-Za-z0-9]*)\}/g,
         (match, name) =>
             Object.prototype.hasOwnProperty.call(replacements, name)
@@ -336,11 +330,192 @@ function localizeModule(
     );
 }
 
-function getMessageModuleLanguage(message) {
-    return normalizeModuleLanguage(
+function getMessageFoundryLanguage(message) {
+    return normalizeFoundryLanguage(
         message?.getFlag?.(MODULE_ID, "language") ??
         message?.flags?.[MODULE_ID]?.language
     );
+}
+
+// Compatibility aliases for existing feature code. They resolve exclusively
+// from the current Foundry client or a validated initiator locale; no module
+// language setting is read or registered.
+const normalizeModuleLanguage = normalizeFoundryLanguage;
+const getModuleLanguage = getFoundryLanguage;
+const getMessageModuleLanguage = getMessageFoundryLanguage;
+
+function getApplicationElement(html) {
+    if (html instanceof HTMLElement) return html;
+    if (html?.[0] instanceof HTMLElement) return html[0];
+    return null;
+}
+
+function getRunesmithPrimaryClass(actor) {
+    if (actor?.type !== "character") return null;
+
+    const primaryClass = actor.class;
+    if (
+        primaryClass?.type !== "class" ||
+        primaryClass.actor !== actor ||
+        !actor.itemTypes?.class?.includes(primaryClass)
+    ) {
+        return null;
+    }
+
+    return primaryClass.slug === RUNESMITH_CLASS_SLUG
+        ? primaryClass
+        : null;
+}
+
+function getRunicEntryInsertionPoint(root) {
+    const knownSpellsPanel = root.querySelector(
+        '[data-group="primary"][data-tab="spellcasting"] [data-panels] > [data-group="spell-collections"][data-tab="known-spells"]'
+    );
+    if (!knownSpellsPanel) return null;
+
+    const addSpellcastingEntry = knownSpellsPanel.querySelector(
+        'button[data-action="spellcasting-create"]'
+    );
+    if (!addSpellcastingEntry) return null;
+
+    return { knownSpellsPanel, addSpellcastingEntry };
+}
+
+function getHideEmptyRunicLevels() {
+    try {
+        return Boolean(
+            game.settings.get(MODULE_ID, RUNESMITH_HIDE_EMPTY_LEVELS_SETTING)
+        );
+    } catch {
+        return false;
+    }
+}
+
+function applyRunicEntryEmptyLevelVisibility(root, hideEmptyLevels) {
+    root.classList.toggle(
+        "olegs-qol-runic-entry--hide-empty-levels",
+        hideEmptyLevels
+    );
+
+    const toggle = root.querySelector(
+        '[data-olegs-qol-action="toggle-empty-runic-levels"]'
+    );
+    if (!toggle) return;
+
+    const label = localizeModule(
+        hideEmptyLevels
+            ? "Runesmith.showEmptyLevels"
+            : "Runesmith.hideEmptyLevels"
+    );
+    toggle.setAttribute("aria-pressed", String(hideEmptyLevels));
+    toggle.setAttribute("aria-label", label);
+    toggle.setAttribute("title", label);
+
+    const icon = toggle.querySelector("i");
+    icon?.classList.toggle("fa-eye", !hideEmptyLevels);
+    icon?.classList.toggle("fa-eye-slash", hideEmptyLevels);
+}
+
+function bindRunicEntryEmptyLevelToggle(root) {
+    const toggle = root.querySelector(
+        '[data-olegs-qol-action="toggle-empty-runic-levels"]'
+    );
+    if (!toggle || toggle.dataset.olegsQolBound === "true") return;
+
+    toggle.dataset.olegsQolBound = "true";
+    toggle.addEventListener("click", async () => {
+        if (toggle.dataset.olegsQolBusy === "true") return;
+
+        toggle.dataset.olegsQolBusy = "true";
+        try {
+            const hideEmptyLevels = !getHideEmptyRunicLevels();
+            await game.settings.set(
+                MODULE_ID,
+                RUNESMITH_HIDE_EMPTY_LEVELS_SETTING,
+                hideEmptyLevels
+            );
+            document
+                .querySelectorAll(".olegs-qol-runic-entry")
+                .forEach((entry) =>
+                    applyRunicEntryEmptyLevelVisibility(
+                        entry,
+                        hideEmptyLevels
+                    )
+                );
+        } catch (error) {
+            console.error(
+                `${MODULE_TITLE} | Failed to update empty Runic Entry level visibility.`,
+                error
+            );
+        } finally {
+            delete toggle.dataset.olegsQolBusy;
+        }
+    });
+}
+
+async function injectRunicEntry(sheet, html) {
+    if (
+        sheet?.constructor?.name !== "CharacterSheetPF2e" ||
+        !getRunesmithPrimaryClass(sheet.actor)
+    ) {
+        return;
+    }
+
+    const root = getApplicationElement(html);
+    if (!root) return;
+
+    const insertionPoint = getRunicEntryInsertionPoint(root);
+    if (!insertionPoint) return;
+
+    const { knownSpellsPanel, addSpellcastingEntry } = insertionPoint;
+    knownSpellsPanel
+        .querySelectorAll(
+            ".olegs-qol-add-runic-entry, .olegs-qol-runic-entry"
+        )
+        .forEach((element) => element.remove());
+
+    const hideEmptyRunicLevels = getHideEmptyRunicLevels();
+    const context = {
+        hideEmptyRunicLevels,
+        i18n: game.i18n.translations?.[I18N_PREFIX]?.Runesmith ?? {},
+    };
+
+    let rendered;
+    try {
+        rendered = await renderTemplate(RUNIC_ENTRY_TEMPLATE, context);
+    } catch (error) {
+        console.error(`${MODULE_TITLE} | Failed to render Runic Entry.`, error);
+        return;
+    }
+
+    if (
+        !root.contains(knownSpellsPanel) ||
+        !knownSpellsPanel.contains(addSpellcastingEntry)
+    ) {
+        return;
+    }
+
+    knownSpellsPanel
+        .querySelectorAll(
+            ".olegs-qol-add-runic-entry, .olegs-qol-runic-entry"
+        )
+        .forEach((element) => element.remove());
+
+    const fragment = document
+        .createRange()
+        .createContextualFragment(rendered);
+    const elements = [...fragment.children];
+    if (
+        elements.length !== 2 ||
+        !elements[0].classList.contains("olegs-qol-add-runic-entry") ||
+        !elements[1].classList.contains("olegs-qol-runic-entry")
+    ) {
+        return;
+    }
+
+    addSpellcastingEntry.after(fragment);
+    applyRunicEntryEmptyLevelVisibility(elements[1], hideEmptyRunicLevels);
+    bindRunicEntryEmptyLevelToggle(elements[1]);
 }
 
 function isExactGamemaster(user = game.user) {
@@ -351,17 +526,8 @@ function isExactGamemaster(user = game.user) {
     return user.role === CONST.USER_ROLES.GAMEMASTER;
 }
 
-function getDevModeMenuText(key, russianFallback) {
-    try {
-        const value = localizeModule(key);
-        return typeof value === "string" &&
-            value.trim() &&
-            value !== key
-            ? value
-            : russianFallback;
-    } catch {
-        return russianFallback;
-    }
+function getDevModeMenuText(key) {
+    return localizeModule(key);
 }
 
 function notifyDevModeAccessDenied() {
@@ -385,28 +551,6 @@ function filterDevModeMenuVisibility(app, html) {
             : html instanceof HTMLElement
               ? html
               : html?.[0];
-    const languageInput = root?.querySelector(
-        `[name="${MODULE_ID}.language"]`
-    );
-    const languageRow = languageInput?.closest(".form-group");
-    const language = getModuleLanguage();
-    const languageLabel = languageRow?.querySelector("label");
-    const languageHint = languageRow?.querySelector(".hint");
-    if (languageLabel) {
-        languageLabel.textContent = localizeModule(
-            "settings.language.name",
-            {},
-            language
-        );
-    }
-    if (languageHint) {
-        languageHint.textContent = localizeModule(
-            "settings.language.hint",
-            {},
-            language
-        );
-    }
-
     const alignedSettings = [
         {
             key: "automaticSharedStratagem",
@@ -759,8 +903,7 @@ class SkillNotebookApplication extends FormApplicationBase {
             lores,
             notes: this.notebook.notes,
             notesId: `olegs-qol-skill-notebook-notes-${this.actor.id}`,
-            i18n: moduleTranslations[language] ??
-                moduleTranslations[DEFAULT_MODULE_LANGUAGE],
+            i18n: game.i18n.translations?.[I18N_PREFIX] ?? {},
         };
     }
 
@@ -1819,8 +1962,7 @@ class SkillNotebookAutomatedApplication extends FormApplicationBase {
             isSkillNotebookAutomated: true,
             notesId:
                 `olegs-qol-skill-notebook-automated-notes-${this.actor.id}`,
-            i18n: moduleTranslations[language] ??
-                moduleTranslations[DEFAULT_MODULE_LANGUAGE],
+            i18n: game.i18n.translations?.[I18N_PREFIX] ?? {},
         };
     }
 
@@ -3070,8 +3212,7 @@ class OlegsQolSettings extends FormApplicationBase {
             triggerModeFirstPerRound: triggerMode === TRIGGER_MODES.FIRST_PER_ROUND,
             triggerModeAlways: triggerMode === TRIGGER_MODES.ALWAYS,
             debug: game.settings.get(MODULE_ID, "debug"),
-            i18n: moduleTranslations[getModuleLanguage()] ??
-                moduleTranslations[DEFAULT_MODULE_LANGUAGE],
+            i18n: game.i18n.translations?.[I18N_PREFIX] ?? {},
         };
     }
 
@@ -3103,40 +3244,13 @@ class OlegsQolSettings extends FormApplicationBase {
 }
 
 Hooks.once("init", () => {
-    game.settings.register(MODULE_ID, "language", {
-        name: localizeModule("settings.language.name", {}, moduleLanguage),
-        hint: localizeModule("settings.language.hint", {}, moduleLanguage),
+    game.settings.register(MODULE_ID, RUNESMITH_HIDE_EMPTY_LEVELS_SETTING, {
+        name: localizeModule("Runesmith.hideEmptyLevels"),
         scope: "client",
-        config: true,
-        type: String,
-        choices: {
-            ru: localizeModule(
-                "settings.language.choices.ru",
-                {},
-                moduleLanguage
-            ),
-            en: localizeModule(
-                "settings.language.choices.en",
-                {},
-                moduleLanguage
-            ),
-        },
-        default: DEFAULT_MODULE_LANGUAGE,
-        requiresReload: true,
-        onChange: (value) => {
-            const language = normalizeModuleLanguage(value);
-            moduleLanguage = language;
-            ui.notifications.info(
-                localizeModule(
-                    "settings.language.changed",
-                    {},
-                    language
-                )
-            );
-        },
+        config: false,
+        type: Boolean,
+        default: false,
     });
-
-    moduleLanguage = getModuleLanguage();
 
     game.settings.register(MODULE_ID, "automaticSharedStratagem", {
         name: localizeModule("settings.automaticSharedStratagem.name"),
@@ -3187,12 +3301,10 @@ Hooks.once("init", () => {
     });
 
     const devModeMenuLabel = getDevModeMenuText(
-        "settings.devMode.menuLabel",
-        "Dev mode настройки"
+        "settings.devMode.menuLabel"
     );
     const devModeMenuHint = getDevModeMenuText(
-        "settings.devMode.menuHint",
-        "Настройки автоматизаций и режимов тестирования."
+        "settings.devMode.menuHint"
     );
     game.settings.registerMenu(MODULE_ID, DEV_MODE_MENU_KEY, {
         name: devModeMenuLabel,
@@ -3205,6 +3317,7 @@ Hooks.once("init", () => {
     });
 
     Hooks.on("renderSettingsConfig", filterDevModeMenuVisibility);
+    Hooks.on("renderCharacterSheetPF2e", injectRunicEntry);
     Hooks.on("preCreateChatMessage", stampOlegsQolChatLanguage);
     Hooks.on("preUpdateActor", captureAppliedDamage);
     Hooks.on("createItem", handleBloodsprayTemplateCreated);
@@ -4000,7 +4113,7 @@ async function useDirtyTrick({
         item: currentFeat,
         target: targetActor,
         token: sourceToken.document,
-        title: "Dirty Trick",
+        title: localizeModule("combatActions.dirtyTrick.title", {}, language),
         traits: ["attack", "manipulate"],
         callback: async (checkRoll, outcome, message) => {
             const normalizedOutcome = normalizeDegreeOfSuccess(outcome);
@@ -5281,7 +5394,7 @@ async function postGuidingShotChat({
             actor: sourceActor,
             token: sourceToken,
         }),
-        content: localizeModule(
+        content: await localizeChatForFoundryLanguage(
             "guidingShot.chat.applied",
             { bonus },
             language
@@ -6825,6 +6938,7 @@ function showStrategicAssessmentDialog({
             await postStrategicAssessmentChat({
                 sourceActor,
                 sourceToken,
+                categoryKey: category.key,
                 category: category.label,
                 result: candidate.label,
                 language,
@@ -6941,14 +7055,23 @@ function showStrategicAssessmentDialog({
 async function postStrategicAssessmentChat({
     sourceActor,
     sourceToken,
+    categoryKey,
     category,
     result,
     language,
 }) {
-    const content = localizeModule(
+    const content = await localizeChatForFoundryLanguage(
         "strategicAssessment.chat",
         {
-            category: escapeHtml(category),
+            category: escapeHtml(
+                categoryKey
+                    ? await localizeChatForFoundryLanguage(
+                          `strategicAssessment.category.${categoryKey}`,
+                          {},
+                          language
+                      )
+                    : category
+            ),
             result: escapeHtml(result),
         },
         language
@@ -7050,7 +7173,11 @@ async function handleCheckResultMessage(message, _options, eventUserId) {
     });
     try {
         await ChatMessage.create({
-            content: CHECK_RESULT_PUBLIC_TEXT,
+            content: await localizeChatForFoundryLanguage(
+                "checkResult.publicText",
+                {},
+                getMessageFoundryLanguage(message)
+            ),
             whisper: [],
             blind: false,
         });
@@ -8898,16 +9025,18 @@ async function rollAndApplyTelekineticTripDamage({
         "1d6[bludgeoning]"
     ).evaluate();
 
+    const flavor = await localizeChatForFoundryLanguage(
+        "telekinetic.tripDamageFlavor",
+        {},
+        language
+    );
+
     await roll.toMessage({
         speaker: ChatMessage.getSpeaker({
             actor: sourceActor,
             token: sourceToken,
         }),
-        flavor: localizeModule(
-            "telekinetic.tripDamageFlavor",
-            {},
-            language
-        ),
+        flavor,
         flags: {
             pf2e: {
                 suppressDamageButtons: true,
@@ -8938,11 +9067,7 @@ async function rollAndApplyTelekineticTripDamage({
         skipIWR: false,
         shieldBlockRequest: false,
         breakdown: [
-            localizeModule(
-                "telekinetic.tripDamageFlavor",
-                {},
-                language
-            ).replace(/<[^>]+>/g, " "),
+            flavor.replace(/<[^>]+>/g, " "),
         ],
         notes: [],
         outcome: "criticalSuccess",
@@ -10070,7 +10195,7 @@ async function postOracularWarningChat({
     language,
 }) {
     language = normalizeModuleLanguage(language);
-    const content = localizeModule(
+    const content = await localizeChatForFoundryLanguage(
         "oracular.chat",
         { count: recipientCount },
         language
@@ -10932,21 +11057,38 @@ async function postWhispersOfWeaknessChat({
     language,
 }) {
     language = normalizeModuleLanguage(language);
-    const weaknesses =
+    const weaknessText =
         weaknessTypes.length > 0
-            ? weaknessTypes
-                  .map((type) => localizeWeaknessType(type, language))
+            ? (
+                  await Promise.all(
+                      weaknessTypes.map((type) =>
+                          localizeWeaknessTypeForChat(type, language)
+                      )
+                  )
+              )
                   .map(escapeHtml)
                   .join(", ")
-            : localizeModule("whispers.weaknessesNone", {}, language);
+            : await localizeChatForFoundryLanguage(
+                  "whispers.weaknessesNone",
+                  {},
+                  language
+              );
 
     const saveLabel = ["fortitude", "reflex", "will"].includes(lowestSave)
-        ? localizeModule(`whispers.save.${lowestSave}`, {}, language)
-        : localizeModule("whispers.saveUnknown", {}, language);
+        ? await localizeChatForFoundryLanguage(
+              `whispers.save.${lowestSave}`,
+              {},
+              language
+          )
+        : await localizeChatForFoundryLanguage(
+              "whispers.saveUnknown",
+              {},
+              language
+          );
 
-    const content = localizeModule(
+    const content = await localizeChatForFoundryLanguage(
         "whispers.chat",
-        { weaknesses, save: escapeHtml(saveLabel) },
+        { weaknesses: weaknessText, save: escapeHtml(saveLabel) },
         language
     );
 
@@ -10962,19 +11104,15 @@ async function postWhispersOfWeaknessChat({
     });
 }
 
-function localizeWeaknessType(type, language = getModuleLanguage()) {
+async function localizeWeaknessTypeForChat(type, language) {
     const normalized = String(type ?? "").trim();
-    const selected = getTranslationValue(
-        normalizeModuleLanguage(language),
-        `whispers.weaknessType.${normalized}`
+    const key = `whispers.weaknessType.${normalized}`;
+    const localized = await localizeChatForFoundryLanguage(
+        key,
+        {},
+        language
     );
-    const russian = getTranslationValue(
-        DEFAULT_MODULE_LANGUAGE,
-        `whispers.weaknessType.${normalized}`
-    );
-    if (typeof selected === "string") return selected;
-    if (typeof russian === "string") return russian;
-
+    if (localized !== `${I18N_PREFIX}.${key}`) return localized;
     return normalized
         .replaceAll("-", " ")
         .replace(/\b\p{L}/gu, (letter) => letter.toUpperCase());
@@ -11144,11 +11282,16 @@ async function handleOlegsQolSocketMessage(message, socketUserId) {
         pendingSocketRequests.delete(message.requestId);
 
         if (message.ok) {
-            pending.resolve(message.result);
+            pending.resolve(hydrateSocketResultLocalization(message.result));
         } else {
             pending.reject(
                 new Error(
-                    message.error ??
+                    message.errorLocalization
+                        ? localizeModule(
+                              message.errorLocalization.key,
+                              message.errorLocalization.replacements ?? {}
+                          )
+                        : message.error ??
                     localizeModule("socket.unknownError")
                 )
             );
@@ -11226,7 +11369,7 @@ async function handleOlegsQolSocketMessage(message, socketUserId) {
             requestId: message.requestId,
             recipientId: responseRecipientId,
             ok: true,
-            result,
+            result: serializeSocketResultLocalization(result),
         });
     } catch (error) {
         console.error(`${MODULE_TITLE} | Ошибка сокет-запроса.`, error);
@@ -11242,11 +11385,10 @@ async function handleOlegsQolSocketMessage(message, socketUserId) {
             requestId: message.requestId,
             recipientId: responseRecipientId,
             ok: false,
-            error: localizeModule(
-                "socket.requestFailed",
-                { action: message.action },
-                normalizeModuleLanguage(message.payload?.language)
-            ),
+            errorLocalization: {
+                key: "socket.requestFailed",
+                replacements: { action: message.action },
+            },
         });
     }
 }
@@ -13317,13 +13459,18 @@ async function processBloodsprayTrigger({ actor, params, context, appliedDamage 
             token,
             DamageRollClass: context.DamageRollClass,
             formula: `${dice}d6[${context.damageType}]`,
-            flavor: localizeModule(
+            flavor: await localizeChatForFoundryLanguage(
                 "bloodspray.additionalDamage",
                 {
-                    damageType: localizeDamageType(
-                        context.damageType,
-                        language
-                    ),
+                    damageType: ["slashing", "piercing"].includes(
+                        context.damageType
+                    )
+                        ? await localizeChatForFoundryLanguage(
+                              `bloodspray.damageType.${context.damageType}`,
+                              {},
+                              language
+                          )
+                        : context.damageType,
                     dice,
                 },
                 language
@@ -13340,7 +13487,7 @@ async function processBloodsprayTrigger({ actor, params, context, appliedDamage 
                 token,
                 DamageRollClass: context.DamageRollClass,
                 formula: `${dice}d6[persistent,bleed]`,
-                flavor: localizeModule(
+                flavor: await localizeChatForFoundryLanguage(
                     "bloodspray.persistentDamage",
                     { dice },
                     language
@@ -13872,15 +14019,6 @@ function normalizeRank(rank) {
 
 function diceForRank(rank) {
     return 2 + Math.floor((normalizeRank(rank) - 4) / 2);
-}
-
-function localizeDamageType(type, language = getModuleLanguage()) {
-    if (!["slashing", "piercing"].includes(type)) return type;
-    return localizeModule(
-        `bloodspray.damageType.${type}`,
-        {},
-        language
-    );
 }
 
 function log(message, data) {

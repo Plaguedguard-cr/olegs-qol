@@ -1,14 +1,6 @@
 {
+  "OLEGSQOL": {
   "settings": {
-    "language": {
-      "name": "Язык модуля",
-      "hint": "Выберите язык интерфейса Oleg's QoL для этого клиента. После сохранения перезапустите клиент Foundry VTT, чтобы изменение вступило в силу.",
-      "changed": "Язык модуля изменён. Перезапустите клиент Foundry VTT, чтобы изменение вступило в силу.",
-      "choices": {
-        "ru": "Русский",
-        "en": "English"
-      }
-    },
     "automaticSharedStratagem": {
       "name": "Автоматический Shared Stratagem",
       "hint": "Автоматически предлагает выбрать союзника после попадания атакой с использованием Devise a Stratagem."
@@ -49,6 +41,37 @@
     "no": "Нет",
     "packMissing": "Не найден сборник {pack}. Переустанови модуль.",
     "packRestoreFailed": "Сборник {pack} неполон и не может быть восстановлен автоматически."
+  },
+  "checkResult": {
+    "publicText": "Экий, вы, сударь, простофиля!"
+  },
+  "Runesmith": {
+    "addRunicEntry": "Добавить руническую запись",
+    "title": "Руническая запись",
+    "classDcRunesmith": "КС класса Рунописец",
+    "classDcValueAria": "КС класса пока недоступна",
+    "manageRepertoire": "Управлять репертуаром",
+    "removeRunicEntry": "Удалить руническую запись",
+    "knownRunes": "Известные руны",
+    "hideEmptyLevels": "Скрыть пустые уровни",
+    "showEmptyLevels": "Показать пустые уровни",
+    "etchedRunes": "Выгравированные руны",
+    "tracedRunes": "Начертанные руны",
+    "level1": "1 уровень",
+    "level5": "5 уровень",
+    "level9": "9 уровень",
+    "level13": "13 уровень",
+    "level17": "17 уровень",
+    "previewKnownRune": "Пример руны с длинным названием",
+    "previewEtchedRune": "Пример выгравированной руны",
+    "previewTracedRune": "Пример начертанной руны",
+    "previewDiacritic": "Пример диакритики",
+    "diacritics": "Диакритики",
+    "runeActions": "Действия с руной",
+    "trace": "Начертить",
+    "etch": "Выгравировать",
+    "invoke": "Воззвать",
+    "remove": "Удалить"
   },
   "skillNotebook": {
     "title": "Skill Notebook",
@@ -356,6 +379,7 @@
       "renderFailed": "Не удалось отрисовать меню действий PF2e."
     },
     "dirtyTrick": {
+      "title": "Dirty Trick",
       "exactlyOneTarget": "Для Dirty Trick требуется ровно один выбранный целью токен.",
       "selfTarget": "Dirty Trick нельзя применить к использующему действие токену.",
       "thieveryMissing": "У выбранного актёра нет доступного показателя Thievery.",
@@ -423,5 +447,6 @@
       "rank": "Ранг заклинания",
       "apply": "Наложить эффект"
     }
+  }
   }
 }
