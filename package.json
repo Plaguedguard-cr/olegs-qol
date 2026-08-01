@@ -1,0 +1,11 @@
+{
+  "name": "olegs-qol-pack-tools",
+  "private": true,
+  "scripts": {
+    "build:content-pack": "node tools/build-content-pack.mjs",
+    "verify:content-pack": "node tools/verify-content-pack.mjs"
+  },
+  "devDependencies": {
+    "classic-level": "3.0.0"
+  }
+}
