@@ -74,6 +74,19 @@
         "ASSISTANT": "OWNER",
         "GAMEMASTER": "OWNER"
       }
+    },
+    {
+      "name": "content",
+      "label": "Oleg's QoL Content",
+      "system": "pf2e",
+      "path": "packs/content",
+      "type": "Item",
+      "ownership": {
+        "PLAYER": "OBSERVER",
+        "TRUSTED": "OBSERVER",
+        "ASSISTANT": "OWNER",
+        "GAMEMASTER": "OWNER"
+      }
     }
   ],
   "packFolders": [
@@ -83,7 +96,8 @@
       "color": "#9b1535",
       "packs": [
         "effects",
-        "macros"
+        "macros",
+        "content"
       ]
     }
   ]
