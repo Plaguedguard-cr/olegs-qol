@@ -1,3 +1,5 @@
+import { runeRegistry } from "./runesmith/rune-registry.mjs";
+
 const MODULE_ID = "olegs-qol";
 const MODULE_TITLE = "Oleg's QoL";
 const I18N_PREFIX = "OLEGSQOL";
@@ -3369,6 +3371,8 @@ Hooks.once("ready", async () => {
         console.error(`${MODULE_TITLE} | Модуль поддерживает только PF2e.`);
         return;
     }
+
+    await runeRegistry.initialize();
 
     const module = game.modules.get(MODULE_ID);
     if (module) {
