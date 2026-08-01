@@ -1,10 +1,16 @@
+{{#unless entryEnabled}}
+{{#if canManageEntry}}
 <button
     type="button"
     class="blue olegs-qol-add-runic-entry"
     data-olegs-qol-action="add-runic-entry"
-    disabled
+    title="{{i18n.addRunicEntry}}"
+    aria-label="{{i18n.addRunicEntry}}"
 ><i class="fa-solid fa-plus" inert></i>{{i18n.addRunicEntry}}</button>
+{{/if}}
+{{/unless}}
 
+{{#if entryEnabled}}
 <section class="olegs-qol-runic-entry" aria-labelledby="olegs-qol-runic-entry-title">
     <header class="olegs-qol-runic-entry__header">
         <h3 id="olegs-qol-runic-entry-title">{{i18n.title}}</h3>
@@ -23,15 +29,20 @@
                 data-olegs-qol-action="remove-runic-entry"
                 title="{{i18n.removeRunicEntry}}"
                 aria-label="{{i18n.removeRunicEntry}}"
-                disabled
+                {{#unless canManageEntry}}disabled{{/unless}}
             ><i class="fa-solid fa-trash" inert></i></button>
         </div>
     </header>
 
-    <div class="olegs-qol-runic-entry__dc" aria-label="{{i18n.classDcRunesmith}}">
-        <span class="olegs-qol-runic-entry__dc-label">{{localize "PF2E.Actor.Character.ClassDC.Label"}}</span>
-        <strong aria-label="{{i18n.classDcValueAria}}">—</strong>
-        <span class="olegs-qol-runic-entry__dc-class">{{i18n.classDcRunesmith}}</span>
+    <div class="olegs-qol-runic-entry__dc">
+        <div class="olegs-qol-runic-entry__dc-primary">
+            <span class="olegs-qol-runic-entry__dc-label">{{localize "PF2E.Actor.Character.ClassDC.Label"}}</span>
+            <strong{{#unless classDC.hasValue}} aria-label="{{i18n.classDcValueAria}}"{{/unless}}>{{#if classDC.hasValue}}{{classDC.value}}{{else}}—{{/if}}</strong>
+        </div>
+        <div class="olegs-qol-runic-entry__dc-details">
+            <span class="olegs-qol-runic-entry__dc-class">{{classDC.className}}</span>
+            {{#if classDC.proficiency}}<span class="olegs-qol-runic-entry__dc-proficiency">{{classDC.proficiency}}</span>{{/if}}
+        </div>
     </div>
 
     <section class="olegs-qol-runic-entry__section" aria-labelledby="olegs-qol-known-runes-title">
@@ -63,9 +74,10 @@
                         <div class="olegs-qol-runic-entry__row-actions" aria-label="{{../../i18n.runeActions}}">
                             {{#unless isDiacritic}}
                             <button type="button" class="blue olegs-qol-runic-entry__row-action" disabled>{{../../i18n.trace}}</button>
-                            <button type="button" class="blue olegs-qol-runic-entry__row-action" disabled>{{../../i18n.etch}}</button>
+                            <button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-etch-rune data-olegs-qol-content-id="{{contentId}}" title="{{etchUnavailableTitle}}" aria-label="{{../../i18n.etch}}" {{#unless canEtch}}disabled{{/unless}}>{{../../i18n.etch}}</button>
                             <button type="button" class="blue olegs-qol-runic-entry__row-action" disabled>{{../../i18n.invoke}}</button>
                             {{/unless}}
+                            {{#if isDiacritic}}<button type="button" class="blue olegs-qol-runic-entry__row-action" disabled title="{{etchUnavailableTitle}}" aria-label="{{etchUnavailableTitle}}">{{../../i18n.etch}}</button>{{/if}}
                             <button type="button" class="blue olegs-qol-runic-entry__row-action" disabled>{{../../i18n.remove}}</button>
                         </div>
                         <div id="{{descriptionId}}" class="olegs-qol-runic-entry__rune-description" data-olegs-qol-rune-description="{{contentId}}" hidden></div>
@@ -81,8 +93,24 @@
     </section>
 
     <section class="olegs-qol-runic-entry__section" data-rune-state="etched" aria-labelledby="olegs-qol-etched-runes-title">
-        <header class="olegs-qol-runic-entry__section-header"><h4 id="olegs-qol-etched-runes-title">{{i18n.etchedRunes}}</h4></header>
-        <p class="olegs-qol-runic-entry__empty-state">{{i18n.noEtchedRunes}}</p>
+        <header class="olegs-qol-runic-entry__section-header"><h4 id="olegs-qol-etched-runes-title">{{etchedRunesCount}}</h4></header>
+        {{#if hasEtchedRunes}}
+        <ol class="olegs-qol-runic-entry__rune-list">
+            {{#each etchedRunes}}
+            <li class="olegs-qol-runic-entry__rune-row {{#if unknown}}olegs-qol-runic-entry__rune-row--unavailable{{/if}}">
+                {{#if record}}<button type="button" class="olegs-qol-runic-entry__rune-icon" data-olegs-qol-send-rune-card data-olegs-qol-content-id="{{contentId}}" title="{{../i18n.sendRuneToChat}}" aria-label="{{../i18n.sendRuneToChat}}"><img src="{{img}}" alt="" aria-hidden="true"></button>{{/if}}
+                <div class="olegs-qol-runic-entry__rune-main">
+                    {{#if record}}<button type="button" class="olegs-qol-runic-entry__rune-name" data-olegs-qol-toggle-rune-description data-olegs-qol-content-id="{{contentId}}" data-olegs-qol-description-key="{{applicationId}}" aria-expanded="false" aria-controls="{{descriptionId}}" title="{{../i18n.showRuneDescription}}" aria-label="{{../i18n.showRuneDescription}}"><i class="fa-solid fa-chevron-right olegs-qol-runic-entry__description-indicator" aria-hidden="true"></i>{{name}}</button>{{else}}<strong>{{name}}</strong>{{/if}}
+                    {{#if traitsText}}<span class="olegs-qol-runic-entry__rune-traits">{{traitsText}}</span>{{/if}}
+                    <span class="olegs-qol-runic-entry__etched-detail">{{../i18n.bearer}}: {{bearer}} · {{../i18n.target}}: {{target}}</span>
+                    {{#if noLongerKnown}}<span class="olegs-qol-runic-entry__etched-warning">{{../i18n.runeNoLongerInRepertoire}}</span>{{/if}}
+                </div>
+                <div class="olegs-qol-runic-entry__row-actions" aria-label="{{../i18n.runeActions}}"><button type="button" class="blue olegs-qol-runic-entry__row-action" disabled>{{../i18n.invoke}}</button><button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-remove-etched data-olegs-qol-application-id="{{applicationId}}" title="{{../i18n.removeEtchedRune}}" aria-label="{{../i18n.removeEtchedRune}}">{{../i18n.remove}}</button></div>
+                {{#if record}}<div id="{{descriptionId}}" class="olegs-qol-runic-entry__rune-description" data-olegs-qol-rune-description="{{applicationId}}" hidden></div>{{/if}}
+            </li>
+            {{/each}}
+        </ol>
+        {{else}}<p class="olegs-qol-runic-entry__empty-state">{{i18n.noEtchedRunes}}</p>{{/if}}
     </section>
 
     <section class="olegs-qol-runic-entry__section" data-rune-state="traced" aria-labelledby="olegs-qol-traced-runes-title">
@@ -90,3 +118,4 @@
         <p class="olegs-qol-runic-entry__empty-state">{{i18n.noTracedRunes}}</p>
     </section>
 </section>
+{{/if}}

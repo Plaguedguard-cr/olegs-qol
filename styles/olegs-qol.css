@@ -727,12 +727,123 @@
     }
 }
 
+/* Runic Entry adapts to its sheet-panel width. */
+.olegs-qol-runic-entry__rune-row {
+    display: grid;
+    grid-template-columns: 1.5rem minmax(0, 1fr) auto;
+    align-items: start;
+}
+.olegs-qol-runic-entry__rune-main { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
+.olegs-qol-runic-entry__rune-name, .olegs-qol-runic-entry__rune-traits, .olegs-qol-runic-entry__etched-detail, .olegs-qol-runic-entry__etched-warning, .olegs-qol-runic-entry__rune-description { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.olegs-qol-runic-entry__rune-traits { justify-self: start; white-space: normal; }
+.olegs-qol-runic-entry__row-actions { min-width: 0; margin-left: 0; justify-content: end; }
+.olegs-qol-runic-entry__rune-description { grid-column: 1 / -1; width: 100%; box-sizing: border-box; }
+
+@container (max-width: 34rem) {
+    .olegs-qol-runic-entry__rune-row { grid-template-columns: 1.5rem minmax(0, 1fr); }
+    .olegs-qol-runic-entry__row-actions { grid-column: 1 / -1; justify-content: start; width: 100%; }
+    .olegs-qol-runic-entry__level-group h5 { min-height: auto; line-height: 1.4; padding-block: var(--space-3); }
+}
+
+/* Runic Entry follows the available sheet-panel width, not viewport width. */
+.olegs-qol-runic-entry__rune-row {
+    display: grid;
+    grid-template-columns: 1.5rem minmax(0, 1fr) auto;
+    align-items: start;
+}
+
+.olegs-qol-runic-entry__rune-main {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-3);
+}
+
+.olegs-qol-runic-entry__rune-name,
+.olegs-qol-runic-entry__rune-traits,
+.olegs-qol-runic-entry__etched-detail,
+.olegs-qol-runic-entry__etched-warning,
+.olegs-qol-runic-entry__rune-description {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+}
+
+.olegs-qol-runic-entry__rune-traits {
+    justify-self: start;
+    white-space: normal;
+}
+
+.olegs-qol-runic-entry__row-actions {
+    min-width: 0;
+    margin-left: 0;
+    justify-content: end;
+}
+
+.olegs-qol-runic-entry__rune-description {
+    grid-column: 1 / -1;
+    width: 100%;
+    box-sizing: border-box;
+}
+
+@container (max-width: 34rem) {
+    .olegs-qol-runic-entry__rune-row {
+        grid-template-columns: 1.5rem minmax(0, 1fr);
+    }
+
+    .olegs-qol-runic-entry__row-actions {
+        grid-column: 1 / -1;
+        justify-content: start;
+        width: 100%;
+    }
+
+    .olegs-qol-runic-entry__rune-main { gap: var(--space-3); }
+    .olegs-qol-runic-entry__level-group h5 { min-height: auto; line-height: 1.4; padding-block: var(--space-3); }
+}
+
 .olegs-qol-runesmith-repertoire .window-content {
     min-width: 0;
     padding: var(--space-8);
     --input-text-color: var(--color-text-primary, var(--color-light-1));
     --color-select-option-bg: var(--color-cool-5);
 }
+
+.olegs-qol-etch {
+    display: grid;
+    gap: 0.6rem;
+}
+
+.olegs-qol-etch__choices {
+    display: grid;
+    gap: 0.35rem;
+    max-height: 22rem;
+    overflow: auto;
+}
+
+.olegs-qol-etch__columns {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.75rem;
+}
+.olegs-qol-etch__columns section { min-width: 0; }
+.olegs-qol-etch__columns h3 { margin: 0 0 0.35rem; font-size: 1em; }
+.olegs-qol-etch__warning { color: var(--color-pf-secondary); font-weight: 700; }
+@media (max-width: 540px) { .olegs-qol-etch__columns { grid-template-columns: minmax(0, 1fr); } }
+
+.olegs-qol-etch__choice {
+    display: grid;
+    grid-template-columns: auto 2rem minmax(0, 1fr);
+    gap: 0.45rem;
+    align-items: center;
+    padding: 0.4rem;
+    border: 1px solid var(--color-border-light-2);
+    border-radius: 4px;
+}
+
+.olegs-qol-etch__choice.is-disabled { opacity: 0.58; }
+.olegs-qol-etch__choice img { width: 2rem; height: 2rem; object-fit: cover; border: 0; }
+.olegs-qol-etch__choice span, .olegs-qol-etch__choice small { min-width: 0; display: block; overflow-wrap: anywhere; }
+.olegs-qol-runic-entry__etched-detail { display: block; color: var(--text-dark); font: 500 var(--font-size-11)/1.35 var(--sans-serif); overflow-wrap: anywhere; }
+.olegs-qol-runic-entry__etched-warning { display: block; color: var(--color-pf-secondary); font-weight: 700; overflow-wrap: anywhere; }
 
 .olegs-qol-runesmith-repertoire__form {
     display: flex;
@@ -1073,7 +1184,11 @@
 }
 
 .olegs-qol-runic-entry {
+    width: 100%;
+    max-width: 100%;
     min-width: 0;
+    box-sizing: border-box;
+    container-type: inline-size;
     margin: 0 0 var(--space-12);
     color: var(--text-dark);
     font-family: var(--body-serif);
@@ -1124,7 +1239,8 @@
 }
 
 .olegs-qol-runic-entry__dc {
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
     min-width: 0;
     gap: var(--space-8);
@@ -1136,6 +1252,18 @@
     white-space: nowrap;
 }
 
+.olegs-qol-runic-entry__dc-primary,
+.olegs-qol-runic-entry__dc-details {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    gap: var(--space-4);
+}
+
+.olegs-qol-runic-entry__dc-details {
+    justify-content: end;
+}
+
 .olegs-qol-runic-entry__dc strong {
     color: var(--color-pf-secondary);
     font: 700 var(--font-size-16)/1 var(--body-serif);
@@ -1143,10 +1271,36 @@
 
 .olegs-qol-runic-entry__dc-class {
     min-width: 0;
-    margin-left: auto;
     overflow-wrap: anywhere;
     font-weight: 600;
     text-align: end;
+}
+
+.olegs-qol-runic-entry__dc-proficiency {
+    flex: 0 0 auto;
+    padding: 0.1em 0.45em;
+    border: 1px solid var(--color-border-divider);
+    border-radius: 2px;
+    background: var(--bg);
+    color: var(--color-pf-alternate-dark);
+    font: 600 var(--font-size-10)/1.4 var(--sans-serif);
+    text-transform: uppercase;
+}
+
+@container (max-width: 28rem) {
+    .olegs-qol-runic-entry__dc {
+        grid-template-columns: minmax(0, 1fr);
+        gap: var(--space-3);
+    }
+
+    .olegs-qol-runic-entry__dc-details {
+        justify-content: start;
+        flex-wrap: wrap;
+    }
+
+    .olegs-qol-runic-entry__dc-class {
+        text-align: start;
+    }
 }
 
 .olegs-qol-runic-entry__section {
@@ -1447,4 +1601,15 @@
         justify-content: start;
         margin-left: 0;
     }
+}
+
+.olegs-qol-runic-entry__rune-row { display: grid; grid-template-columns: 1.5rem minmax(0, 1fr) auto; align-items: start; }
+.olegs-qol-runic-entry__rune-main { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
+.olegs-qol-runic-entry__rune-name, .olegs-qol-runic-entry__rune-traits, .olegs-qol-runic-entry__etched-detail, .olegs-qol-runic-entry__etched-warning, .olegs-qol-runic-entry__rune-description { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.olegs-qol-runic-entry__rune-traits { justify-self: start; white-space: normal; }
+.olegs-qol-runic-entry__row-actions { min-width: 0; margin-left: 0; justify-content: end; }
+.olegs-qol-runic-entry__rune-description { grid-column: 1 / -1; width: 100%; box-sizing: border-box; }
+@container (max-width: 34rem) {
+    .olegs-qol-runic-entry__rune-row { grid-template-columns: 1.5rem minmax(0, 1fr); }
+    .olegs-qol-runic-entry__row-actions { grid-column: 1 / -1; justify-content: start; width: 100%; }
 }
