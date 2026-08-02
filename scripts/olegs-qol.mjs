@@ -12,6 +12,7 @@ import {
 } from "./runesmith/repertoire-app.mjs";
 import {
     canEtchRunesmithRune,
+    configureEtchedRunesmithApplication,
     getEtchedRunesMaximum,
     getEtchedRunesUsedSlots,
     getEtchedRunesmithEntries,
@@ -451,11 +452,12 @@ function handlePassiveRuneEffectsActorUpdate(actor, changes, _options, userId) {
 }
 
 function getRunesmithSourcesReferencingItem(item) {
-    if (!item?.uuid) return [];
+    const loreActorUuid = item?.type === "lore" ? item.actor?.uuid : null;
     return [...(game.actors ?? [])].filter((actor) =>
         getRunesmithPrimaryClass(actor) &&
         (actor.flags?.[MODULE_ID]?.runesmith?.applications?.etched ?? []).some((application) =>
-            application?.targetKind === "item" && application.targetUuid === item.uuid
+            (application?.targetKind === "item" && application.targetUuid === item?.uuid) ||
+            (loreActorUuid && ["runesmith.rune.sertum", "runesmith.rune.tilus"].includes(application?.contentId) && application.bearerActorUuid === loreActorUuid)
         )
     );
 }
@@ -1055,6 +1057,20 @@ function bindRunicEntryRuneInteractions(root, actor, groups, etchedEntries = [])
             button.disabled = true;
             try {
                 await removeEtchedRunesmithApplication({ actor, applicationId: button.dataset.olegsQolApplicationId, onChanged: refreshRunicEntryForActor, onBeforeUpdate: captureRunicEntrySheetState });
+            } finally {
+                if (button.isConnected) button.disabled = false;
+            }
+        });
+    });
+    root.querySelectorAll("[data-olegs-qol-configure-etched]").forEach((button) => {
+        if (button.dataset.olegsQolBound === "true") return;
+        button.dataset.olegsQolBound = "true";
+        button.addEventListener("click", async (event) => {
+            event.preventDefault();
+            if (button.disabled) return;
+            button.disabled = true;
+            try {
+                await configureEtchedRunesmithApplication({ actor, applicationId: button.dataset.olegsQolApplicationId, onChanged: refreshRunicEntryForActor, onBeforeUpdate: captureRunicEntrySheetState });
             } finally {
                 if (button.isConnected) button.disabled = false;
             }
@@ -4021,6 +4037,7 @@ Hooks.once("init", () => {
     Hooks.on("createChatMessage", handleBloodspraySavingThrowMessage);
     Hooks.on("createItem", handleGuidingShotItemCreated);
     Hooks.on("createItem", handleSharedStratagemItemCreated);
+    Hooks.on("createItem", handlePassiveRuneEffectsItemChange);
     Hooks.on(
         "createItem",
         handleSkillNotebookAutomatedLoreCreated

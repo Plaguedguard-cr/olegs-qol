@@ -16,6 +16,8 @@ const SUPPORTED_CONTENT_IDS = new Set([
     "runesmith.rune.holtrik",
     "runesmith.rune.esvadir",
     "runesmith.rune.pluuna",
+    "runesmith.rune.sertum",
+    "runesmith.rune.tilus",
 ]);
 
 function isObject(value) {
@@ -46,6 +48,11 @@ function passiveEffectKey(effectOrFlags) {
     return flags ? `${flags.applicationId}:${passiveEffectRole(flags)}` : null;
 }
 
+function isLegacyTilusSourceSideEffect(actor, effect, sourceActor) {
+    const flags = getPassiveFlags(effect);
+    return flags?.contentId === "runesmith.rune.tilus" && flags?.sourceActorUuid === sourceActor?.uuid && actor?.uuid === sourceActor?.uuid;
+}
+
 function isSupportedApplication(application) {
     return isObject(application) && typeof application.applicationId === "string" &&
         SUPPORTED_CONTENT_IDS.has(application.contentId);
@@ -58,6 +65,69 @@ function getRunesmithLevel(actor) {
 function lediraBonus(sourceActor) {
     const level = getRunesmithLevel(sourceActor);
     return level >= 17 ? 3 : level >= 9 ? 2 : 1;
+}
+
+function escapeHtml(value) {
+    return String(value ?? "").replace(/[&<>'"]/g, (character) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;",
+    })[character]);
+}
+
+function normalizeLoreNameSlug(value) {
+    return String(value ?? "").trim().replace(/(\p{Lowercase_Letter})(\p{Uppercase_Letter}(?=$|[\p{Alphabetic}\p{Mark}\p{Decimal_Number}\p{Join_Control}]))/gu, "$1-$2").toLowerCase().replace(/['’]/gu, "")
+        .replace(/[^\p{Alphabetic}\p{Mark}\p{Decimal_Number}\p{Join_Control}]/gu, " ")
+        .trim().replace(/[-\s]+/gu, "-");
+}
+
+function getPassiveConfiguration(application, actor = null) {
+    const passive = application?.options?.passive;
+    const legacyBySlug = new Map((actor?.itemTypes?.lore ?? []).map((item) => [item.slug, item]));
+    const loreTargets = Array.isArray(passive?.loreTargets) ? passive.loreTargets : (Array.isArray(passive?.loreSlugs)
+        ? passive.loreSlugs.flatMap((slug) => {
+            const item = legacyBySlug.get(slug);
+            return item ? [{ type: "existing", itemId: item.id, slug: item.slug }] : [];
+        }) : []);
+    if (application.contentId === "runesmith.rune.sertum") {
+        return { loreTargets };
+    }
+    if (application.contentId === "runesmith.rune.tilus") {
+        return { languageSlug: typeof passive?.languageSlug === "string" ? passive.languageSlug : "", loreTargets };
+    }
+    return null;
+}
+
+function getLoreTargets(actor, targets) {
+    const itemsById = new Map((actor?.itemTypes?.lore ?? []).map((item) => [item.id, item]));
+    const seen = new Set();
+    return (Array.isArray(targets) ? targets : []).flatMap((target) => {
+        let slug = "";
+        let label = "";
+        if (target?.type === "existing") {
+            const item = itemsById.get(target.itemId);
+            slug = item?.slug ?? item?.system?.slug ?? "";
+            label = item?.name ?? "";
+        } else if (target?.type === "named") {
+            label = typeof target.label === "string" ? target.label.trim() : "";
+            slug = normalizeLoreNameSlug(label);
+        }
+        if (!slug || !label || seen.has(slug)) return [];
+        seen.add(slug);
+        return [{ slug, label }];
+    });
+}
+
+function hasBaseLanguage(actor, slug) {
+    const values = actor?._source?.system?.details?.languages?.value;
+    return Array.isArray(values) && values.includes(slug);
+}
+
+function tilusNeedsLanguageRule(actor, languageSlug) {
+    return !hasBaseLanguage(actor, languageSlug);
+}
+
+function localizeLanguage(slug) {
+    const key = globalThis.CONFIG?.PF2E?.languages?.[slug];
+    return typeof key === "string" ? game.i18n.localize(key) : slug;
 }
 
 async function resolveUuid(uuid) {
@@ -77,6 +147,8 @@ async function resolveCarrier(application) {
             "runesmith.rune.ledria",
             "runesmith.rune.rehgog",
             "runesmith.rune.pluuna",
+            "runesmith.rune.sertum",
+            "runesmith.rune.tilus",
         ].includes(application.contentId)) return null;
         const actor = await resolveUuid(application.targetUuid);
         return actor?.documentName === "Actor" ? { actor, item: null } : null;
@@ -110,6 +182,8 @@ function effectNameKey(contentId) {
         "runesmith.rune.holtrik": "Runesmith.passiveEffects.holtrikName",
         "runesmith.rune.esvadir": "Runesmith.passiveEffects.esvadirName",
         "runesmith.rune.pluuna": "Runesmith.passiveEffects.pluunaName",
+        "runesmith.rune.sertum": "Runesmith.passiveEffects.sertumName",
+        "runesmith.rune.tilus": "Runesmith.passiveEffects.tilusName",
     }[contentId] ?? null;
 }
 
@@ -128,6 +202,7 @@ function esvadirPredicate(carrier) {
 }
 
 function buildRules(application, sourceActor, carrier) {
+    const configuration = getPassiveConfiguration(application, carrier.actor);
     switch (application.contentId) {
         case "runesmith.rune.ledria":
             return ["deception", "diplomacy", "performance"].map((selector) => ({
@@ -184,12 +259,52 @@ function buildRules(application, sourceActor, carrier) {
                     includesSelf: true,
                 }],
             }];
+        case "runesmith.rune.sertum": {
+            const value = lediraBonus(sourceActor);
+            return [{
+                key: "FlatModifier",
+                selector: ["survival"],
+                slug: "sertum-rune-of-preparedness-survival",
+                type: "status",
+                value,
+            }, ...getLoreTargets(carrier.actor, configuration.loreTargets).map((lore) => ({
+                key: "FlatModifier",
+                selector: [lore.slug],
+                slug: `sertum-rune-of-preparedness-${lore.slug}`,
+                type: "status",
+                value,
+            }))];
+        }
+        case "runesmith.rune.tilus": {
+            if (!(configuration?.languageSlug in (globalThis.CONFIG?.PF2E?.languages ?? {}))) return [];
+            const value = lediraBonus(sourceActor);
+            const languageRule = tilusNeedsLanguageRule(carrier.actor, configuration.languageSlug) ? [{
+                key: "ActiveEffectLike",
+                mode: "add",
+                path: "system.build.languages.granted",
+                value: { slug: configuration.languageSlug, source: "{item|name}" },
+            }] : [];
+            return [...languageRule, {
+                key: "FlatModifier",
+                selector: ["society"],
+                slug: "tilus-rune-of-vocabulary-society",
+                type: "status",
+                value,
+            }, ...getLoreTargets(carrier.actor, configuration.loreTargets).map((lore) => ({
+                key: "FlatModifier",
+                selector: [lore.slug],
+                slug: `tilus-rune-of-vocabulary-${lore.slug}`,
+                type: "status",
+                value,
+            }))];
+        }
         default:
             return [];
     }
 }
 
 function buildDescription(application, sourceActor, carrier, localize) {
+    const configuration = getPassiveConfiguration(application, carrier.actor);
     switch (application.contentId) {
         case "runesmith.rune.ledria":
             return localize("Runesmith.passiveEffects.ledriaDescription", {
@@ -208,6 +323,22 @@ function buildDescription(application, sourceActor, carrier, localize) {
             });
         case "runesmith.rune.pluuna":
             return localize("Runesmith.passiveEffects.pluunaDescription");
+        case "runesmith.rune.sertum": {
+            const lore = getLoreTargets(carrier.actor, configuration.loreTargets);
+            const description = localize("Runesmith.passiveEffects.sertumDescription", {
+                value: lediraBonus(sourceActor),
+            });
+            return lore.length ? `${description}<p>${localize("Runesmith.passiveEffects.selectedLore", { lore: lore.map((entry) => escapeHtml(entry.label)).join(", ") })}</p>` : description;
+        }
+        case "runesmith.rune.tilus": {
+            if (!configuration?.languageSlug) return "";
+            const lore = getLoreTargets(carrier.actor, configuration.loreTargets);
+            const description = localize("Runesmith.passiveEffects.tilusDescription", {
+                value: lediraBonus(sourceActor),
+                language: escapeHtml(localizeLanguage(configuration.languageSlug)),
+            });
+            return lore.length ? `${description}<p>${localize("Runesmith.passiveEffects.selectedLore", { lore: lore.map((entry) => escapeHtml(entry.label)).join(", ") })}</p>` : description;
+        }
         default:
             return "";
     }
@@ -219,6 +350,7 @@ function buildEffectSource({ sourceActor, application, carrier, record, localize
         applicationId: application.applicationId,
         contentId: application.contentId,
         sourceActorUuid: sourceActor.uuid,
+        bearerActorUuid: carrier.actor.uuid,
         ...(carrier.item ? { itemId: carrier.item.id } : {}),
         ...(carrier.strike ? { strikeId: application.strikeId } : {}),
     };
@@ -247,6 +379,8 @@ function buildEffectSource({ sourceActor, application, carrier, record, localize
 }
 
 function buildEffectSources({ sourceActor, application, carrier, record, localize }) {
+    const configuration = getPassiveConfiguration(application, carrier.actor);
+    if (application.contentId === "runesmith.rune.tilus" && !(configuration?.languageSlug in (globalThis.CONFIG?.PF2E?.languages ?? {}))) return [];
     return [buildEffectSource({ sourceActor, application, carrier, record, localize })];
 }
 
@@ -323,7 +457,11 @@ async function buildSynchronizationPlan(sourceActor, applicationId, localize) {
     for (const { actor, effect } of current) {
         const effectKey = passiveEffectKey(effect);
         const target = desired.get(effectKey);
-        if (!target || target.actor.uuid !== actor.uuid || seen.has(effectKey)) {
+        // Earlier Tilus revisions created a second helper Effect on the source
+        // Runesmith. Its module flags identify it; retain it only if the source
+        // actor is also the actual bearer selected by the application.
+        const legacySourceSideTilus = isLegacyTilusSourceSideEffect(actor, effect, sourceActor) && target?.actor.uuid !== sourceActor.uuid;
+        if (!target || legacySourceSideTilus || target.actor.uuid !== actor.uuid || seen.has(effectKey)) {
             planOperation(operations, "delete", actor, effect);
             continue;
         }
