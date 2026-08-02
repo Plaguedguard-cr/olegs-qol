@@ -65,7 +65,7 @@
                         <ol class="olegs-qol-runic-entry__rune-list">
                     {{#each records}}
                     <li class="olegs-qol-runic-entry__rune-row {{#if isDiacritic}}olegs-qol-runic-entry__rune-row--diacritic{{/if}} {{#if unavailable}}olegs-qol-runic-entry__rune-row--unavailable{{/if}}">
-                        <button type="button" class="olegs-qol-runic-entry__rune-icon" data-olegs-qol-send-rune-card data-olegs-qol-content-id="{{contentId}}" title="{{../../i18n.sendRuneToChat}}" aria-label="{{../../i18n.sendRuneToChat}}"><img src="{{img}}" alt="" aria-hidden="true"></button>
+                        <button type="button" class="olegs-qol-runic-entry__rune-icon olegs-qol-runesmith-card-icon" data-olegs-qol-send-rune-card data-olegs-qol-content-id="{{contentId}}" title="{{sendCardAria}}" aria-label="{{sendCardAria}}"><img src="{{img}}" alt="" aria-hidden="true"><i class="fa-solid fa-comment olegs-qol-runesmith-card-indicator" aria-hidden="true"></i></button>
                         <div class="olegs-qol-runic-entry__rune-main">
                             <button type="button" class="olegs-qol-runic-entry__rune-name" data-olegs-qol-toggle-rune-description data-olegs-qol-content-id="{{contentId}}" aria-expanded="false" aria-controls="{{descriptionId}}" title="{{../../i18n.showRuneDescription}}" aria-label="{{../../i18n.showRuneDescription}}"><i class="fa-solid fa-chevron-right olegs-qol-runic-entry__description-indicator" aria-hidden="true"></i>{{name}}</button>
                             {{#if traitsText}}<span class="olegs-qol-runic-entry__rune-traits">{{traitsText}}</span>{{/if}}
@@ -77,7 +77,7 @@
                             <button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-etch-rune data-olegs-qol-content-id="{{contentId}}" title="{{etchUnavailableTitle}}" aria-label="{{../../i18n.etch}}" {{#unless canEtch}}disabled{{/unless}}>{{../../i18n.etch}}</button>
                             <button type="button" class="blue olegs-qol-runic-entry__row-action" disabled>{{../../i18n.invoke}}</button>
                             {{/unless}}
-                            {{#if isDiacritic}}<button type="button" class="blue olegs-qol-runic-entry__row-action" disabled title="{{etchUnavailableTitle}}" aria-label="{{etchUnavailableTitle}}">{{../../i18n.etch}}</button>{{/if}}
+                            {{#if isDiacritic}}<button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-etch-rune data-olegs-qol-content-id="{{contentId}}" title="{{etchUnavailableTitle}}" aria-label="{{../../i18n.etch}}" {{#unless canEtch}}disabled{{/unless}}>{{../../i18n.etch}}</button>{{/if}}
                             <button type="button" class="blue olegs-qol-runic-entry__row-action" disabled>{{../../i18n.remove}}</button>
                         </div>
                         <div id="{{descriptionId}}" class="olegs-qol-runic-entry__rune-description" data-olegs-qol-rune-description="{{contentId}}" hidden></div>
@@ -98,12 +98,19 @@
         <ol class="olegs-qol-runic-entry__rune-list">
             {{#each etchedRunes}}
             <li class="olegs-qol-runic-entry__rune-row {{#if unknown}}olegs-qol-runic-entry__rune-row--unavailable{{/if}}">
-                {{#if record}}<button type="button" class="olegs-qol-runic-entry__rune-icon" data-olegs-qol-send-rune-card data-olegs-qol-content-id="{{contentId}}" title="{{../i18n.sendRuneToChat}}" aria-label="{{../i18n.sendRuneToChat}}"><img src="{{img}}" alt="" aria-hidden="true"></button>{{/if}}
+                {{#if record}}<button type="button" class="olegs-qol-runic-entry__rune-icon olegs-qol-runesmith-card-icon" data-olegs-qol-send-rune-card data-olegs-qol-etched-application-id="{{applicationId}}" data-olegs-qol-content-id="{{contentId}}" title="{{sendCardAria}}" aria-label="{{sendCardAria}}"><img src="{{img}}" alt="" aria-hidden="true"><i class="fa-solid fa-comment olegs-qol-runesmith-card-indicator" aria-hidden="true"></i></button>{{/if}}
                 <div class="olegs-qol-runic-entry__rune-main">
                     {{#if record}}<button type="button" class="olegs-qol-runic-entry__rune-name" data-olegs-qol-toggle-rune-description data-olegs-qol-content-id="{{contentId}}" data-olegs-qol-description-key="{{applicationId}}" aria-expanded="false" aria-controls="{{descriptionId}}" title="{{../i18n.showRuneDescription}}" aria-label="{{../i18n.showRuneDescription}}"><i class="fa-solid fa-chevron-right olegs-qol-runic-entry__description-indicator" aria-hidden="true"></i>{{name}}</button>{{else}}<strong>{{name}}</strong>{{/if}}
                     {{#if traitsText}}<span class="olegs-qol-runic-entry__rune-traits">{{traitsText}}</span>{{/if}}
                     <span class="olegs-qol-runic-entry__etched-detail">{{../i18n.bearer}}: {{bearer}} · {{../i18n.target}}: {{target}}</span>
                     {{#if noLongerKnown}}<span class="olegs-qol-runic-entry__etched-warning">{{../i18n.runeNoLongerInRepertoire}}</span>{{/if}}
+                    {{#if diacritic}}
+                    <div class="olegs-qol-runic-entry__diacritic">
+                        <button type="button" class="olegs-qol-runic-entry__diacritic-icon olegs-qol-runesmith-card-icon" data-olegs-qol-send-rune-card data-olegs-qol-content-id="{{diacritic.contentId}}" title="{{diacritic.sendCardAria}}" aria-label="{{diacritic.sendCardAria}}"><img src="{{diacritic.record.img}}" alt="" aria-hidden="true"><i class="fa-solid fa-comment olegs-qol-runesmith-card-indicator" aria-hidden="true"></i></button>
+                        <span>{{diacritic.record.name}}</span>
+                        <div class="olegs-qol-runic-entry__diacritic-actions">{{#if canReplaceDiacritic}}<button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-replace-diacritic data-olegs-qol-application-id="{{applicationId}}">{{../i18n.replaceDiacritic}}</button>{{/if}}<button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-remove-diacritic data-olegs-qol-application-id="{{applicationId}}">{{../i18n.removeDiacritic}}</button></div>
+                    </div>
+                    {{/if}}
                 </div>
                 <div class="olegs-qol-runic-entry__row-actions" aria-label="{{../i18n.runeActions}}"><button type="button" class="blue olegs-qol-runic-entry__row-action" disabled>{{../i18n.invoke}}</button><button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-remove-etched data-olegs-qol-application-id="{{applicationId}}" title="{{../i18n.removeEtchedRune}}" aria-label="{{../i18n.removeEtchedRune}}">{{../i18n.remove}}</button></div>
                 {{#if record}}<div id="{{descriptionId}}" class="olegs-qol-runic-entry__rune-description" data-olegs-qol-rune-description="{{applicationId}}" hidden></div>{{/if}}

@@ -829,6 +829,8 @@
 .olegs-qol-etch__warning { color: var(--color-pf-secondary); font-weight: 700; }
 @media (max-width: 540px) { .olegs-qol-etch__columns { grid-template-columns: minmax(0, 1fr); } }
 
+.olegs-qol-etch__custom { min-width: 0; }
+
 .olegs-qol-etch__choice {
     display: grid;
     grid-template-columns: auto 2rem minmax(0, 1fr);
@@ -842,8 +844,67 @@
 .olegs-qol-etch__choice.is-disabled { opacity: 0.58; }
 .olegs-qol-etch__choice img { width: 2rem; height: 2rem; object-fit: cover; border: 0; }
 .olegs-qol-etch__choice span, .olegs-qol-etch__choice small { min-width: 0; display: block; overflow-wrap: anywhere; }
+
+.olegs-qol-etch__choice--custom {
+    display: flex;
+    align-items: flex-start;
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    gap: 0.55rem;
+    padding: 0.55rem;
+    cursor: pointer;
+}
+
+.olegs-qol-etch__choice--custom input[type="radio"] {
+    flex: 0 0 auto;
+    margin: 0.2rem 0 0;
+}
+
+.olegs-qol-etch__choice--custom .olegs-qol-etch__choice-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-wrap: normal;
+    word-break: normal;
+}
+
+.olegs-qol-etch__choice--custom strong { white-space: nowrap; }
+.olegs-qol-etch__choice--custom small { overflow-wrap: normal; word-break: normal; }
+
+.olegs-qol-etch__custom-label {
+    display: grid;
+    min-width: 0;
+    gap: 0.3rem;
+    padding: 0.45rem 0.55rem 0;
+}
+
+.olegs-qol-etch__custom-label input {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+}
 .olegs-qol-runic-entry__etched-detail { display: block; color: var(--text-dark); font: 500 var(--font-size-11)/1.35 var(--sans-serif); overflow-wrap: anywhere; }
 .olegs-qol-runic-entry__etched-warning { display: block; color: var(--color-pf-secondary); font-weight: 700; overflow-wrap: anywhere; }
+
+.olegs-qol-runic-entry__diacritic {
+    display: grid;
+    grid-template-columns: 1.35rem minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--space-3);
+    margin-top: var(--space-3);
+    padding: var(--space-3);
+    border-left: 3px solid var(--color-pf-primary, #7a3131);
+    background: color-mix(in srgb, var(--bg) 82%, var(--color-pf-primary, #7a3131));
+    font: 500 var(--font-size-11)/1.35 var(--sans-serif);
+}
+.olegs-qol-runic-entry__diacritic-icon { width: 1.35rem; height: 1.35rem; padding: 0; border: 0; background: transparent; }
+.olegs-qol-runic-entry__diacritic-icon img { width: 100%; height: 100%; object-fit: cover; }
+.olegs-qol-runic-entry__diacritic-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); justify-content: end; }
+.olegs-qol-runic-entry__diacritic-description { margin-top: var(--space-4); padding: var(--space-4) var(--space-6); border-left: 4px solid var(--color-pf-primary, #7a3131); border-radius: 2px; background: color-mix(in srgb, var(--bg) 80%, var(--color-pf-primary, #7a3131)); }
+.olegs-qol-runic-entry__diacritic-description header { display: grid; grid-template-columns: 1.5rem minmax(0, 1fr); gap: var(--space-3); align-items: center; margin-bottom: var(--space-3); }
+.olegs-qol-runic-entry__diacritic-description header img { width: 1.5rem; height: 1.5rem; object-fit: cover; }
+.olegs-qol-runic-entry__diacritic-description header span { grid-column: 2; font-size: var(--font-size-11); }
+@container (max-width: 34rem) { .olegs-qol-runic-entry__diacritic { grid-template-columns: 1.35rem minmax(0, 1fr); } .olegs-qol-runic-entry__diacritic-actions { grid-column: 1 / -1; justify-content: start; } }
 
 .olegs-qol-runesmith-repertoire__form {
     display: flex;
@@ -1288,7 +1349,7 @@
 }
 
 .olegs-qol-runic-entry__dc-proficiency--untrained { background: #6f747b; color: #f5f5f5; }
-.olegs-qol-runic-entry__dc-proficiency--trained { background: #1769aa; color: #f5f5f5; }
+.olegs-qol-runic-entry .olegs-qol-runic-entry__dc-proficiency--trained { background: #3f4f8f; color: #f5f5f5; }
 .olegs-qol-runic-entry__dc-proficiency--expert { background: #6b3fa0; color: #f5f5f5; }
 .olegs-qol-runic-entry__dc-proficiency--master { background: #e2b52b; color: #26211a; }
 .olegs-qol-runic-entry__dc-proficiency--legendary { background: #a83232; color: #f5f5f5; }
@@ -1437,6 +1498,52 @@
     height: 100%;
     object-fit: contain;
 }
+
+.olegs-qol-runesmith-card-icon {
+    position: relative;
+    isolation: isolate;
+}
+
+.olegs-qol-runesmith-card-indicator {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    z-index: 1;
+    display: grid;
+    width: 70%;
+    height: 70%;
+    max-width: 1.75rem;
+    max-height: 1.75rem;
+    place-items: center;
+    pointer-events: none;
+    opacity: 0;
+    box-sizing: border-box;
+    border-radius: 999px;
+    background: rgb(0 0 0 / 58%);
+    color: #fff;
+    font-size: clamp(0.65rem, 0.9em, 0.9rem);
+    line-height: 1;
+    text-shadow: 0 1px 2px rgb(0 0 0 / 90%);
+    box-shadow: 0 1px 3px rgb(0 0 0 / 58%);
+    transform: translate(-50%, -50%);
+    transition: opacity 120ms ease;
+}
+
+.olegs-qol-runesmith-card-icon:is(:hover, :focus-visible) .olegs-qol-runesmith-card-indicator {
+    opacity: 1;
+}
+
+.olegs-qol-runesmith-composite-card > header,
+.olegs-qol-runesmith-composite-card__diacritic > header {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+.olegs-qol-runesmith-composite-card > header img,
+.olegs-qol-runesmith-composite-card__diacritic img { width: 2rem; height: 2rem; object-fit: cover; border: 0; }
+.olegs-qol-runesmith-composite-card > header h2 { margin: 0; }
+.olegs-qol-runesmith-composite-card__diacritic { margin-top: 0.75rem; padding: 0.6rem; border-left: 4px solid var(--color-pf-primary, #7a3131); background: color-mix(in srgb, var(--bg, #222) 80%, var(--color-pf-primary, #7a3131)); }
+.olegs-qol-runesmith-composite-card__diacritic header span { display: block; font-size: var(--font-size-11, 0.8rem); }
 
 .olegs-qol-runic-entry__rune-icon:is(:hover, :focus-visible) {
     border-color: var(--color-pf-secondary);

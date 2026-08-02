@@ -1,12 +1,22 @@
 import { runeRegistry } from "./rune-registry.mjs";
 import { getKnownRunesmithContentIds, getRunesmithCharacterLevel } from "./repertoire-app.mjs";
 import { getEtchTargetProfile, validateEtchTargetProfiles } from "./etch-target-profiles.mjs";
+import {
+    getCompositeRuneName,
+    getDiacriticCompatibility,
+    getEtchedRunesUsedSlots,
+    isDiacriticContentId,
+    validAttachedDiacritic,
+    validateDiacriticCompatibility,
+} from "./diacritic-compatibility.mjs";
 
 const MODULE_ID = "olegs-qol";
 const I18N_PREFIX = "OLEGSQOL.Runesmith";
 const RUNESMITH_CLASS_SLUG = "runesmith";
 const warned = new Set();
 const removingApplications = new Set();
+const changingDiacritics = new Set();
+const CUSTOM_TARGET_MAX_LENGTH = 160;
 // The current normalized usage metadata preserves target categories but omits
 // these three printed damage restrictions. Keep the missing machine-readable
 // constraints here, keyed by immutable content IDs rather than display text.
@@ -47,9 +57,10 @@ export function getEtchedRunesMaximum(actor) {
 export function canEtchRunesmithRune(actor, record) {
     const profile = getEtchTargetProfile(record?.contentId);
     return Boolean(isRunesmith(actor) && canUpdate(actor) && !isRunesmithInActiveCombat(actor) &&
-        record?.kind === "rune" && record.level <= (getRunesmithCharacterLevel(actor) ?? 0) &&
+        ["rune", "diacritic"].includes(record?.kind) && record.level <= (getRunesmithCharacterLevel(actor) ?? 0) &&
         getKnownRunesmithContentIds(actor).has(record.contentId) &&
-        profile?.targetKinds?.some((kind) => kind !== "unoccupied-square"));
+        (record.kind !== "diacritic" || getEtchedRunesUsedSlots(readEtched(actor)) < (getEtchedRunesMaximum(actor) ?? 0)) &&
+        (record.kind === "diacritic" || Boolean(profile)));
 }
 
 function readEtched(actor) {
@@ -58,13 +69,28 @@ function readEtched(actor) {
 }
 
 function validApplication(application) {
-    return application && typeof application === "object" && !Array.isArray(application) &&
-        typeof application.applicationId === "string" && typeof application.contentId === "string" &&
-        Number.isInteger(application.sequence) && typeof application.bearerActorUuid === "string" &&
-        ["creature", "item", "strike"].includes(application.targetKind) &&
+    if (!application || typeof application !== "object" || Array.isArray(application) ||
+        typeof application.applicationId !== "string" || typeof application.contentId !== "string" ||
+        !Number.isInteger(application.sequence) || !["creature", "item", "strike", "custom"].includes(application.targetKind)) return false;
+    if (application.targetKind === "custom") {
+        return application.bearerActorUuid === null && application.bearerTokenUuid === null &&
+            application.targetUuid === null && application.strikeId === null && isValidCustomTargetLabel(application.targetLabel);
+    }
+    return typeof application.bearerActorUuid === "string" &&
         (application.targetUuid === null || typeof application.targetUuid === "string") &&
         (application.strikeId === null || typeof application.strikeId === "string");
 }
+
+function normalizeCustomTargetLabel(value) {
+    return typeof value === "string" ? value.trim() : "";
+}
+
+function isValidCustomTargetLabel(value) {
+    const label = normalizeCustomTargetLabel(value);
+    return Boolean(label && label.length <= CUSTOM_TARGET_MAX_LENGTH);
+}
+
+export { getEtchedRunesUsedSlots };
 
 function warnOnce(kind, key, details) {
     const warningKey = `${kind}:${key}`;
@@ -145,10 +171,38 @@ function getPreparedUnarmedStrikes(actor) {
     });
 }
 
-function getApplicationTargets(actor, profile) {
+function getAlliance(actor) {
+    const alliance = actor?.alliance ?? actor?.system?.details?.alliance;
+    return typeof alliance === "string" && alliance.trim() ? alliance.trim().toLowerCase() : null;
+}
+
+function getDisposition(token) {
+    const disposition = token?.disposition ?? token?.document?.disposition;
+    return Number.isInteger(disposition) ? disposition : null;
+}
+
+function isAlliedCreatureTarget(sourceActor, targetActor, targetToken = null) {
+    if (sourceActor?.uuid && sourceActor.uuid === targetActor?.uuid) return true;
+    const sourceAlliance = getAlliance(sourceActor);
+    const targetAlliance = getAlliance(targetActor);
+    if (sourceAlliance && targetAlliance) return sourceAlliance === targetAlliance;
+    const sourceToken = sourceActor?.getActiveTokens?.().find((token) => token?.document ?? token) ?? null;
+    const sourceDisposition = getDisposition(sourceToken);
+    const targetDisposition = getDisposition(targetToken);
+    return sourceDisposition !== null && targetDisposition !== null && sourceDisposition === targetDisposition;
+}
+
+function getApplicationTargets(actor, profile, sourceActor = null, bearerToken = null) {
     const targets = [];
+    if (profile.oppositionTargetOnly) {
+        if (getAlliance(actor) === "opposition") {
+            targets.push({ kind: "creature", uuid: actor.uuid, strikeId: null, name: localize("body"), img: actor.img, reason: localize("target") });
+        }
+        return { targets, unavailable: targets.length ? null : localize("oppositionTargetRequired") };
+    }
+    const alliedCreatureBlocked = Boolean(profile.forbidAlliedCreatureTarget && isAlliedCreatureTarget(sourceActor, actor, bearerToken));
     if (profile.targetKinds.includes("creature")) {
-        targets.push({ kind: "creature", uuid: actor.uuid, strikeId: null, name: localize("body"), img: actor.img, reason: profile.willing ? localize("willingCreatureReminder") : "" });
+        if (!alliedCreatureBlocked) targets.push({ kind: "creature", uuid: actor.uuid, strikeId: null, name: localize("body"), img: actor.img, reason: profile.willing ? localize("willingCreatureReminder") : "" });
     }
     const canInspect = Boolean(actor?.items);
     if (!canInspect && profile.targetKinds.some((kind) => kind !== "creature")) {
@@ -167,6 +221,7 @@ function getApplicationTargets(actor, profile) {
         }
     }
     if (targets.length) return { targets, unavailable: null };
+    if (alliedCreatureBlocked) return { targets, unavailable: localize("cannotEtchAlliedCreature") };
     if (profile.targetKinds.includes("shield")) return { targets, unavailable: localize("noValidShield") };
     if (profile.targetKinds.includes("armor")) return { targets, unavailable: localize("noValidArmor") };
     if (profile.targetKinds.includes("weapon")) return { targets, unavailable: localize("noValidWeapon") };
@@ -180,12 +235,19 @@ function isAlly(source, actor) {
     return alliance === "party";
 }
 
-function bearerCandidates(sourceActor) {
+function bearerCandidates(sourceActor, profile = null) {
     const candidates = new Map();
     const add = (actor, token, source) => {
         if (!actor?.uuid || candidates.has(actor.uuid)) return;
         candidates.set(actor.uuid, { actor, token, source });
     };
+    if (profile?.oppositionTargetOnly) {
+        for (const target of game.user?.targets ?? []) {
+            const actor = target?.actor;
+            if (actor?.uuid && getAlliance(actor) === "opposition") add(actor, target.document ?? target, "target");
+        }
+        return [...candidates.values()];
+    }
     add(sourceActor, null, "self");
     for (const party of sourceActor.parties ?? []) {
         if (!party?.isOfType?.("party")) continue;
@@ -193,12 +255,19 @@ function bearerCandidates(sourceActor) {
     }
     for (const target of game.user?.targets ?? []) {
         const actor = target?.actor;
-        if (!actor || !isAlly(sourceActor, actor)) continue;
+        if (!actor || (!profile?.forbidAlliedCreatureTarget && !isAlly(sourceActor, actor))) continue;
         const existing = candidates.get(actor.uuid);
         if (existing) existing.token = target.document ?? target;
         else add(actor, target.document ?? target, "target");
     }
     return [...candidates.values()];
+}
+
+function isCurrentUserTarget(tokenUuid, actorUuid) {
+    return [...(game.user?.targets ?? [])].some((target) => {
+        const document = target?.document ?? target;
+        return document?.uuid === tokenUuid && target?.actor?.uuid === actorUuid;
+    });
 }
 
 function getDialog() {
@@ -226,23 +295,31 @@ async function resolveUuid(uuid) {
     try { return await fromUuid(uuid); } catch { return null; }
 }
 
-async function validateNewApplication(sourceActor, contentId, bearerActorUuid, bearerTokenUuid, targetKind, targetUuid, strikeId) {
+async function validateNewApplication(sourceActor, contentId, bearerActorUuid, bearerTokenUuid, targetKind, targetUuid, strikeId, targetLabel = null) {
     if (!isRunesmith(sourceActor) || !canUpdate(sourceActor)) return { error: "noPermission" };
     if (isRunesmithInActiveCombat(sourceActor)) return { error: "combatUnavailable" };
     const record = runeRegistry.get(contentId);
     const maximum = getEtchedRunesMaximum(sourceActor);
     if (!record || record.kind !== "rune" || record.level > (getRunesmithCharacterLevel(sourceActor) ?? 0) || !getKnownRunesmithContentIds(sourceActor).has(contentId) || maximum === null) return { error: "createFailed" };
+    if (targetKind === "custom") {
+        const label = normalizeCustomTargetLabel(targetLabel);
+        if (!isValidCustomTargetLabel(label) || bearerActorUuid !== null || bearerTokenUuid !== null || targetUuid !== null || strikeId !== null) return { error: "customTargetRequired" };
+        return { record, maximum, bearer: null, target: { kind: "custom", label }, bearerTokenUuid: null };
+    }
     const bearer = await resolveUuid(bearerActorUuid);
     if (!bearer?.uuid) return { error: "createFailed" };
+    let bearerToken = null;
     if (bearerTokenUuid) {
-        const bearerToken = await resolveUuid(bearerTokenUuid);
+        bearerToken = await resolveUuid(bearerTokenUuid);
         if (bearerToken?.actor?.uuid !== bearer.uuid) return { error: "createFailed" };
     }
-    const permitted = bearerCandidates(sourceActor).some((candidate) => candidate.actor.uuid === bearer.uuid);
-    if (!permitted) return { error: "createFailed" };
     const profile = getEtchTargetProfile(contentId);
     if (!profile || !validateEtchTargetProfiles(runeRegistry.getAll())) { console.warn("Oleg's QoL | Invalid etched rune target profile.", { contentId, usage: record.usage }); return { error: "createFailed" }; }
-    const options = getApplicationTargets(bearer, profile).targets;
+    const permitted = bearerCandidates(sourceActor, profile).some((candidate) => candidate.actor.uuid === bearer.uuid);
+    if (!permitted) return { error: "createFailed" };
+    if (profile.oppositionTargetOnly && (targetKind !== "creature" || !bearerToken?.uuid || !isCurrentUserTarget(bearerToken.uuid, bearer.uuid) || getAlliance(bearer) !== "opposition")) return { error: "oppositionTargetRequired" };
+    if (targetKind === "creature" && profile.forbidAlliedCreatureTarget && isAlliedCreatureTarget(sourceActor, bearer, bearerToken)) return { error: "alliedCreatureForbidden" };
+    const options = getApplicationTargets(bearer, profile, sourceActor, bearerToken).targets;
     const target = options.find((option) => option.kind === targetKind && option.uuid === targetUuid && option.strikeId === strikeId);
     if (!target) return { error: "createFailed" };
     return { record, maximum, bearer, target, bearerTokenUuid: bearerTokenUuid ?? null };
@@ -253,19 +330,20 @@ function nextSequence(applications) {
 }
 
 async function saveApplication(actor, details, replaceId = null, onBeforeUpdate) {
-    const validation = await validateNewApplication(actor, details.contentId, details.bearerActorUuid, details.bearerTokenUuid, details.targetKind, details.targetUuid, details.strikeId);
-    if (validation.error) { ui.notifications.error(localize(`error.${validation.error}`)); return false; }
+    const validation = await validateNewApplication(actor, details.contentId, details.bearerActorUuid, details.bearerTokenUuid, details.targetKind, details.targetUuid, details.strikeId, details.targetLabel);
+    if (validation.error) { ui.notifications.error(localize(["alliedCreatureForbidden", "customTargetRequired", "oppositionTargetRequired"].includes(validation.error) ? validation.error : `error.${validation.error}`)); return false; }
     const current = readEtched(actor);
-    if (current.length > validation.maximum) { ui.notifications.warn(localize("maximumEtchedRunesReached")); return false; }
+    const usedSlots = getEtchedRunesUsedSlots(current);
+    if (usedSlots > validation.maximum) { ui.notifications.warn(localize("maximumEtchedRunesReached")); return false; }
     if (replaceId) {
         const oldest = current.filter(validApplication).sort((left, right) => left.sequence - right.sequence)[0];
-        if (current.length !== validation.maximum || oldest?.applicationId !== replaceId) {
+        if (usedSlots !== validation.maximum || oldest?.applicationId !== replaceId) {
             ui.notifications.error(localize("error.createFailed"));
             return false;
         }
-    } else if (current.length >= validation.maximum) { ui.notifications.warn(localize("maximumEtchedRunesReached")); return false; }
+    } else if (usedSlots >= validation.maximum) { ui.notifications.warn(localize("maximumEtchedRunesReached")); return false; }
     const applications = current.filter((application) => application?.applicationId !== replaceId);
-    applications.push({ applicationId: foundry.utils.randomID(), contentId: details.contentId, sequence: nextSequence(current), bearerActorUuid: validation.bearer.uuid, bearerTokenUuid: validation.bearerTokenUuid, targetKind: details.targetKind, targetUuid: details.targetUuid, strikeId: details.strikeId, options: {} });
+    applications.push({ applicationId: foundry.utils.randomID(), contentId: details.contentId, sequence: nextSequence(current), bearerActorUuid: validation.bearer?.uuid ?? null, bearerTokenUuid: validation.bearerTokenUuid, targetKind: details.targetKind, targetUuid: details.targetKind === "custom" ? null : details.targetUuid, strikeId: details.targetKind === "custom" ? null : details.strikeId, ...(details.targetKind === "custom" ? { targetLabel: validation.target.label } : {}), options: {} });
     const flags = foundry.utils.deepClone(actor.flags?.[MODULE_ID]?.runesmith ?? {});
     flags.applications = { ...(flags.applications && typeof flags.applications === "object" ? flags.applications : {}), etched: applications };
     try { const operationId = foundry.utils.randomID(); await onBeforeUpdate?.(actor, operationId); await actor.update({ [`flags.${MODULE_ID}.runesmith`]: flags }, { olegsQolRunesmithEtchedUpdate: true, olegsQolOperationId: operationId }); return true; }
@@ -274,30 +352,43 @@ async function saveApplication(actor, details, replaceId = null, onBeforeUpdate)
 
 export async function openEtchRunesmithRune({ actor, contentId, onChanged, onBeforeUpdate }) {
     const record = runeRegistry.get(contentId);
-    if (!isRunesmith(actor) || !canUpdate(actor) || !record || record.kind !== "rune" || record.level > (getRunesmithCharacterLevel(actor) ?? 0) || !getKnownRunesmithContentIds(actor).has(contentId)) { ui.notifications.error(localize("error.createFailed")); return; }
+    if (!isRunesmith(actor) || !canUpdate(actor) || !record || !["rune", "diacritic"].includes(record.kind) || record.level > (getRunesmithCharacterLevel(actor) ?? 0) || !getKnownRunesmithContentIds(actor).has(contentId)) { ui.notifications.error(localize("error.createFailed")); return; }
     if (isRunesmithInActiveCombat(actor)) { ui.notifications.warn(localize("combatUnavailable")); return; }
+    if (record.kind === "diacritic") {
+        await openDiacriticEtch({ actor, diacritic: record, onChanged, onBeforeUpdate });
+        return;
+    }
     const profile = getEtchTargetProfile(contentId);
     if (!profile || !validateEtchTargetProfiles(runeRegistry.getAll())) { console.warn("Oleg's QoL | Invalid etched rune target profile.", { contentId, usage: record.usage }); ui.notifications.error(localize("error.createFailed")); return; }
-    const candidates = bearerCandidates(actor).map((candidate, index) => ({ ...candidate, ...getApplicationTargets(candidate.actor, profile), index }));
+    const candidates = bearerCandidates(actor, profile).map((candidate, index) => ({ ...candidate, ...getApplicationTargets(candidate.actor, profile, actor, candidate.token), index }));
     const Dialog = getDialog();
     if (!Dialog) { ui.notifications.error(game.i18n.localize("OLEGSQOL.common.dialogUnavailable")); return; }
     let selectedBearer = null;
     let selectedTarget = null;
+    let customSelected = false;
+    let customLabel = "";
     let dialog;
     const render = async (root) => {
         const current = readEtched(actor);
+        const usedSlots = getEtchedRunesUsedSlots(current);
         const maximum = getEtchedRunesMaximum(actor) ?? 0;
         const bearer = candidates[selectedBearer];
-        const target = bearer?.targets?.[selectedTarget];
+        const standardTarget = bearer?.targets?.[selectedTarget];
+        const target = customSelected ? { kind: "custom", name: customLabel || localize("custom") } : standardTarget;
         const oldest = current.filter(validApplication).sort((left, right) => left.sequence - right.sequence)[0];
         const rows = candidates.map((candidate) => `<label class="olegs-qol-etch__choice ${candidate.targets.length ? "" : "is-disabled"}"><input type="radio" name="bearer" value="${candidate.index}" ${candidate.targets.length ? "" : "disabled"} ${selectedBearer === candidate.index ? "checked" : ""}><img src="${escapeHtml(candidate.actor.img)}" alt=""><span><strong>${escapeHtml(candidate.actor.name)}</strong><small>${escapeHtml(localize(candidate.source))} — ${escapeHtml(candidate.targets.length ? `${candidate.targets.length} ${localize("validTargets")}` : candidate.unavailable ?? localize("noValidApplicationTargets"))}</small></span></label>`).join("");
-        const targets = bearer?.targets?.map((entry, index) => `<label class="olegs-qol-etch__choice"><input type="radio" name="target" value="${index}" ${selectedTarget === index ? "checked" : ""}><img src="${escapeHtml(entry.img)}" alt=""><span><strong>${escapeHtml(entry.name)}</strong><small>${escapeHtml(entry.reason)}</small></span></label>`).join("") ?? "";
-        root.innerHTML = `<div class="olegs-qol-etch"><p><strong>${escapeHtml(record.name)}</strong></p><div class="olegs-qol-etch__columns"><section><h3>${escapeHtml(localize("chooseBearer"))}</h3><div class="olegs-qol-etch__choices">${rows}</div></section><section><h3>${escapeHtml(localize("chooseApplicationTarget"))}</h3><div class="olegs-qol-etch__choices">${targets || `<p>${escapeHtml(localize("noValidApplicationTargets"))}</p>`}</div></section></div><p>${escapeHtml(localize("bearer"))}: ${escapeHtml(bearer?.actor.name ?? "—")}<br>${escapeHtml(localize("target"))}: ${escapeHtml(target?.name ?? "—")}<br>${escapeHtml(localize("etchedRunesCount", { current: current.length, maximum }))}</p>${current.length === maximum && oldest ? `<p class="olegs-qol-etch__warning">${escapeHtml(localize("oldestRuneWillFade"))}</p>` : ""}<p><small>${escapeHtml(localize("etchingTimeReminder"))}</small></p><button type="button" data-olegs-qol-etch-save ${!target || current.length > maximum ? "disabled" : ""}>${escapeHtml(current.length === maximum ? localize("replaceOldestAndEtch") : localize("etch"))}</button></div>`;
-        root.querySelectorAll('input[name="bearer"]').forEach((input) => input.addEventListener("change", () => { selectedBearer = Number(input.value); selectedTarget = null; void render(root); }));
-        root.querySelectorAll('input[name="target"]').forEach((input) => input.addEventListener("change", () => { selectedTarget = Number(input.value); void render(root); }));
+        const standardTargets = bearer?.targets?.map((entry, index) => `<label class="olegs-qol-etch__choice"><input type="radio" name="target" value="${index}" ${!customSelected && selectedTarget === index ? "checked" : ""}><img src="${escapeHtml(entry.img)}" alt=""><span><strong>${escapeHtml(entry.name)}</strong><small>${escapeHtml(entry.reason)}</small></span></label>`).join("") ?? "";
+        const customTarget = `<section class="olegs-qol-etch__custom"><label class="olegs-qol-etch__choice olegs-qol-etch__choice--custom"><input type="radio" name="target" value="custom" ${customSelected ? "checked" : ""}><span class="olegs-qol-etch__choice-text"><strong>${escapeHtml(localize("custom"))}</strong><small>${escapeHtml(localize("customTargetHint"))}</small></span></label>${customSelected ? `<label class="olegs-qol-etch__custom-label"><span>${escapeHtml(localize("customTargetLabel"))}</span><input type="text" data-olegs-qol-custom-target maxlength="${CUSTOM_TARGET_MAX_LENGTH}" value="${escapeHtml(customLabel)}" placeholder="${escapeHtml(localize("customTargetPlaceholder"))}"></label>` : ""}</section>`;
+        root.innerHTML = `<div class="olegs-qol-etch"><p><strong>${escapeHtml(record.name)}</strong></p><div class="olegs-qol-etch__columns"><section><h3>${escapeHtml(localize("chooseBearer"))}</h3><div class="olegs-qol-etch__choices">${rows}</div></section><section><h3>${escapeHtml(localize("chooseApplicationTarget"))}</h3><div class="olegs-qol-etch__choices">${standardTargets || `<p>${escapeHtml(localize("noValidApplicationTargets"))}</p>`}</div></section></div>${customTarget}<p>${escapeHtml(localize("bearer"))}: ${escapeHtml(bearer?.actor.name ?? "—")}<br>${escapeHtml(localize("target"))}: ${escapeHtml(target?.name ?? "—")}<br>${escapeHtml(localize("etchedRunesCount", { current: usedSlots, maximum }))}</p>${usedSlots === maximum && oldest ? `<p class="olegs-qol-etch__warning">${escapeHtml(localize("oldestRuneWillFade"))}</p>` : ""}<p><small>${escapeHtml(localize("etchingTimeReminder"))}</small></p><button type="button" data-olegs-qol-etch-save ${!target || usedSlots > maximum ? "disabled" : ""}>${escapeHtml(usedSlots === maximum ? localize("replaceOldestAndEtch") : localize("etch"))}</button></div>`;
+        if (customSelected && !isValidCustomTargetLabel(customLabel)) root.querySelector("[data-olegs-qol-etch-save]").disabled = true;
+        root.querySelectorAll('input[name="bearer"]').forEach((input) => input.addEventListener("change", () => { selectedBearer = Number(input.value); selectedTarget = null; customSelected = false; void render(root); }));
+        root.querySelectorAll('input[name="target"]').forEach((input) => input.addEventListener("change", () => { if (input.value === "custom") { customSelected = true; selectedTarget = null; } else { customSelected = false; selectedTarget = Number(input.value); } void render(root); }));
+        root.querySelector("[data-olegs-qol-custom-target]")?.addEventListener("input", (event) => { customLabel = event.currentTarget.value; const save = root.querySelector("[data-olegs-qol-etch-save]"); if (save) save.disabled = !isValidCustomTargetLabel(customLabel) || usedSlots > maximum; });
         root.querySelector("[data-olegs-qol-etch-save]")?.addEventListener("click", async () => {
-            const detail = { contentId, bearerActorUuid: bearer.actor.uuid, bearerTokenUuid: bearer.token?.uuid ?? null, targetKind: target.kind, targetUuid: target.uuid, strikeId: target.strikeId };
-            if (await saveApplication(actor, detail, current.length === maximum ? oldest?.applicationId : null, onBeforeUpdate)) { await onChanged?.(actor); await dialog.close(); }
+            const detail = customSelected
+                ? { contentId, bearerActorUuid: null, bearerTokenUuid: null, targetKind: "custom", targetUuid: null, strikeId: null, targetLabel: customLabel }
+                : { contentId, bearerActorUuid: bearer.actor.uuid, bearerTokenUuid: bearer.token?.uuid ?? null, targetKind: target.kind, targetUuid: target.uuid, strikeId: target.strikeId };
+            if (await saveApplication(actor, detail, usedSlots === maximum ? oldest?.applicationId : null, onBeforeUpdate)) { await onChanged?.(actor); await dialog.close(); }
             else { selectedTarget = null; await render(root); }
         });
     };
@@ -310,20 +401,152 @@ async function displayName(uuid, fallback) {
     return document?.name ?? fallback;
 }
 
+async function getEtchedBaseCandidates(actor, diacritic, replacingApplicationId = null) {
+    const applications = readEtched(actor);
+    const candidates = [];
+    for (const application of applications) {
+        if (!validApplication(application)) continue;
+        const baseRune = runeRegistry.get(application.contentId);
+        if (!baseRune) continue;
+        const candidateApplication = application.applicationId === replacingApplicationId
+            ? { ...application, diacritic: null }
+            : application;
+        const compatibilityApplications = application.applicationId === replacingApplicationId
+            ? applications.map((entry) => entry?.applicationId === replacingApplicationId ? candidateApplication : entry)
+            : applications;
+        const compatibility = getDiacriticCompatibility(diacritic, { ...baseRune, ...candidateApplication }, compatibilityApplications);
+        if (!compatibility.compatible) continue;
+        const bearerActor = await resolveUuid(application.bearerActorUuid);
+        candidates.push({
+            application,
+            baseRune,
+            bearer: application.targetKind === "custom" ? localize("custom") : bearerActor?.name ?? localize("missingBearer"),
+            targetKind: application.targetKind,
+        });
+    }
+    return candidates;
+}
+
+function diacriticChoiceContent(diacritic, candidates, titleKey) {
+    const kindLabel = (kind) => ({ creature: localize("body"), item: localize("item"), strike: localize("unarmedAttack") }[kind] ?? localize("target"));
+    const rows = candidates.map((candidate) => `<label class="olegs-qol-etch__choice"><input type="radio" name="base-application" value="${escapeHtml(candidate.application.applicationId)}"><img src="${escapeHtml(candidate.baseRune.img)}" alt=""><span><strong>${escapeHtml(candidate.baseRune.name.split(",", 1)[0])}</strong><small>${escapeHtml(localize("bearer"))}: ${escapeHtml(candidate.bearer)} · ${escapeHtml(kindLabel(candidate.targetKind))}</small></span></label>`).join("");
+    return `<div class="olegs-qol-etch"><p><strong>${escapeHtml(diacritic.name)}</strong></p><h3>${escapeHtml(localize(titleKey))}</h3><div class="olegs-qol-etch__choices">${rows}</div></div>`;
+}
+
+async function updateAttachedDiacritic({ actor, baseApplicationId, diacriticContentId, replacing = false, onChanged, onBeforeUpdate }) {
+    const operationKey = `${actor?.uuid}:${baseApplicationId}`;
+    if (changingDiacritics.has(operationKey)) return false;
+    changingDiacritics.add(operationKey);
+    try {
+        if (!isRunesmith(actor) || !canUpdate(actor) || isRunesmithInActiveCombat(actor)) return false;
+        const diacritic = runeRegistry.get(diacriticContentId);
+        if (!diacritic || diacritic.kind !== "diacritic" || !isDiacriticContentId(diacriticContentId) ||
+            !getKnownRunesmithContentIds(actor).has(diacriticContentId) || diacritic.level > (getRunesmithCharacterLevel(actor) ?? 0)) {
+            ui.notifications.error(localize("error.createFailed"));
+            return false;
+        }
+        const current = readEtched(actor);
+        const index = current.findIndex((application) => application?.applicationId === baseApplicationId);
+        const application = current[index];
+        if (!validApplication(application)) { ui.notifications.error(localize("error.createFailed")); return false; }
+        const baseRune = runeRegistry.get(application.contentId);
+        if (!baseRune) { ui.notifications.warn(localize("missingRuneData")); return false; }
+        if (replacing ? !validAttachedDiacritic(application.diacritic) : validAttachedDiacritic(application.diacritic)) {
+            ui.notifications.warn(localize("incompatibleDiacritic"));
+            return false;
+        }
+        const compatibilityApplications = replacing
+            ? current.map((entry, entryIndex) => entryIndex === index ? { ...entry, diacritic: null } : entry)
+            : current;
+        const compatibility = getDiacriticCompatibility(diacritic, { ...baseRune, ...application, diacritic: null }, compatibilityApplications);
+        if (!compatibility.compatible) { ui.notifications.warn(localize("incompatibleDiacritic")); return false; }
+        if (!replacing && getEtchedRunesUsedSlots(current) >= (getEtchedRunesMaximum(actor) ?? 0)) {
+            ui.notifications.warn(localize("maximumEtchedRunesReached"));
+            return false;
+        }
+        const next = current.map((entry, entryIndex) => entryIndex === index
+            ? { ...entry, diacritic: { applicationId: foundry.utils.randomID(), contentId: diacriticContentId } }
+            : entry);
+        const flags = foundry.utils.deepClone(actor.flags?.[MODULE_ID]?.runesmith ?? {});
+        flags.applications = { ...(flags.applications && typeof flags.applications === "object" ? flags.applications : {}), etched: next };
+        const operationId = foundry.utils.randomID();
+        await onBeforeUpdate?.(actor, operationId);
+        await actor.update({ [`flags.${MODULE_ID}.runesmith`]: flags }, { olegsQolRunesmithEtchedUpdate: true, olegsQolOperationId: operationId });
+        await onChanged?.(actor);
+        return true;
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to update etched rune diacritic.", error);
+        ui.notifications.error(localize("error.createFailed"));
+        return false;
+    } finally {
+        changingDiacritics.delete(operationKey);
+    }
+}
+
+async function openDiacriticEtch({ actor, diacritic, onChanged, onBeforeUpdate }) {
+    if (!validateDiacriticCompatibility(runeRegistry.getAll())) { ui.notifications.error(localize("error.createFailed")); return; }
+    const candidates = await getEtchedBaseCandidates(actor, diacritic);
+    if (!candidates.length) { ui.notifications.warn(localize("noCompatibleEtchedRunes")); return; }
+    const applicationId = await choose(localize("attachDiacritic"), diacriticChoiceContent(diacritic, candidates, "chooseEtchedRune"), localize("attachDiacritic"), (root) => root.querySelector('input[name="base-application"]:checked')?.value ?? null);
+    if (!applicationId) return;
+    await updateAttachedDiacritic({ actor, baseApplicationId: applicationId, diacriticContentId: diacritic.contentId, onChanged, onBeforeUpdate });
+}
+
+export async function replaceEtchedRunesmithDiacritic({ actor, baseApplicationId, onChanged, onBeforeUpdate }) {
+    if (!isRunesmith(actor) || !canUpdate(actor)) { ui.notifications.error(localize("error.noPermission")); return; }
+    const application = readEtched(actor).find((entry) => entry?.applicationId === baseApplicationId);
+    if (!validApplication(application) || !validAttachedDiacritic(application.diacritic)) { ui.notifications.error(localize("error.createFailed")); return; }
+    const currentId = application.diacritic.contentId;
+    const known = getKnownRunesmithContentIds(actor);
+    const level = getRunesmithCharacterLevel(actor) ?? 0;
+    const candidates = (await Promise.all(runeRegistry.getByKind("diacritic").filter((record) => record.contentId !== currentId && known.has(record.contentId) && record.level <= level).map(async (record) => ({ record, candidates: await getEtchedBaseCandidates(actor, record, baseApplicationId) })))).filter((entry) => entry.candidates.some((candidate) => candidate.application.applicationId === baseApplicationId)).map((entry) => entry.record);
+    if (!candidates.length) { ui.notifications.warn(localize("noCompatibleKnownDiacritics")); return; }
+    const content = `<div class="olegs-qol-etch"><h3>${escapeHtml(localize("replaceDiacritic"))}</h3><div class="olegs-qol-etch__choices">${candidates.map((record) => `<label class="olegs-qol-etch__choice"><input type="radio" name="diacritic" value="${escapeHtml(record.contentId)}"><img src="${escapeHtml(record.img)}" alt=""><span><strong>${escapeHtml(record.name)}</strong></span></label>`).join("")}</div></div>`;
+    const contentId = await choose(localize("replaceDiacritic"), content, localize("replaceDiacritic"), (root) => root.querySelector('input[name="diacritic"]:checked')?.value ?? null);
+    if (!contentId) return;
+    await updateAttachedDiacritic({ actor, baseApplicationId, diacriticContentId: contentId, replacing: true, onChanged, onBeforeUpdate });
+}
+
+export async function removeEtchedRunesmithDiacritic({ actor, baseApplicationId, onChanged, onBeforeUpdate }) {
+    const operationKey = `${actor?.uuid}:${baseApplicationId}`;
+    if (changingDiacritics.has(operationKey)) return;
+    changingDiacritics.add(operationKey);
+    try {
+        if (!isRunesmith(actor) || !canUpdate(actor)) { ui.notifications.error(localize("error.noPermission")); return; }
+        const current = readEtched(actor);
+        const index = current.findIndex((entry) => entry?.applicationId === baseApplicationId);
+        if (index < 0 || !current[index]?.diacritic || typeof current[index].diacritic !== "object") { ui.notifications.error(localize("error.removeFailed")); return; }
+        const next = current.map((entry, entryIndex) => entryIndex === index ? (() => { const copy = { ...entry }; delete copy.diacritic; return copy; })() : entry);
+        const flags = foundry.utils.deepClone(actor.flags?.[MODULE_ID]?.runesmith ?? {});
+        flags.applications = { ...(flags.applications && typeof flags.applications === "object" ? flags.applications : {}), etched: next };
+        const operationId = foundry.utils.randomID();
+        await onBeforeUpdate?.(actor, operationId);
+        await actor.update({ [`flags.${MODULE_ID}.runesmith`]: flags }, { olegsQolRunesmithEtchedUpdate: true, olegsQolOperationId: operationId });
+        await onChanged?.(actor);
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to remove etched rune diacritic.", error);
+        ui.notifications.error(localize("error.removeFailed"));
+    } finally {
+        changingDiacritics.delete(operationKey);
+    }
+}
+
 export async function getEtchedRunesmithEntries(actor) {
     const known = getKnownRunesmithContentIds(actor);
     const entries = [];
     for (const application of readEtched(actor).slice().sort((left, right) => (left?.sequence ?? 0) - (right?.sequence ?? 0))) {
         if (!validApplication(application)) { warnOnce("Invalid", application?.applicationId ?? "unknown", { actorUuid: actor?.uuid, application }); entries.push({ applicationId: application?.applicationId ?? foundry.utils.randomID(), unknown: true, name: localize("unknownEtchedRune"), bearer: localize("missingBearer"), target: localize("missingTarget") }); continue; }
         const record = runeRegistry.get(application.contentId);
-        const bearerToken = await resolveUuid(application.bearerTokenUuid);
-        const bearerActor = await resolveUuid(application.bearerActorUuid);
-        const bearer = bearerToken?.name ?? bearerActor?.name ?? localize("missingBearer");
-        if (!bearerToken && !bearerActor) {
+        const isCustomTarget = application.targetKind === "custom";
+        const bearerToken = isCustomTarget ? null : await resolveUuid(application.bearerTokenUuid);
+        const bearerActor = isCustomTarget ? null : await resolveUuid(application.bearerActorUuid);
+        const bearer = isCustomTarget ? localize("custom") : bearerToken?.name ?? bearerActor?.name ?? localize("missingBearer");
+        if (!isCustomTarget && !bearerToken && !bearerActor) {
             warnOnce("Missing bearer", application.applicationId, { actorUuid: actor?.uuid, applicationId: application.applicationId });
         }
         let target = localize("missingTarget");
-        if (application.targetKind === "creature") target = localize("body");
+        if (isCustomTarget) target = application.targetLabel;
+        else if (application.targetKind === "creature") target = localize("body");
         else if (application.targetKind === "strike") {
             target = getPreparedUnarmedStrikes(bearerActor).find((strike) =>
                 strike.id === application.strikeId
@@ -331,10 +554,35 @@ export async function getEtchedRunesmithEntries(actor) {
         } else {
             target = await displayName(application.targetUuid, localize("missingTarget"));
         }
-        if (target === localize("missingTarget")) {
+        if (!isCustomTarget && target === localize("missingTarget")) {
             warnOnce("Missing target", application.applicationId, { actorUuid: actor?.uuid, applicationId: application.applicationId });
         }
-        entries.push({ ...application, record, img: record?.img, name: record?.name ?? localize("unknownEtchedRune"), traitsText: record?.traits?.join(", ") ?? "", bearer, target, unknown: !record, noLongerKnown: record && !known.has(application.contentId), descriptionId: `olegs-qol-etched-description-${application.applicationId}` });
+        const attached = validAttachedDiacritic(application.diacritic) ? runeRegistry.get(application.diacritic.contentId) : null;
+        if (application.diacritic && !attached) {
+            warnOnce("Missing diacritic", application.applicationId, { actorUuid: actor?.uuid, applicationId: application.applicationId, diacritic: application.diacritic });
+        }
+        entries.push({
+            ...application,
+            record,
+            baseRune: record,
+            baseApplicationId: application.applicationId,
+            diacritic: application.diacritic && typeof application.diacritic === "object"
+                ? { ...application.diacritic, contentId: typeof application.diacritic.contentId === "string" ? application.diacritic.contentId : "", record: attached ?? { name: localize("missingRuneData"), img: "" }, sendCardAria: localize("sendRuneToChatName", { name: attached?.name ?? localize("missingRuneData") }) }
+                : null,
+            canReplaceDiacritic: Boolean(attached),
+            img: attached ? `modules/${MODULE_ID}/assets/icons/runesmith-rune-diacritic.png` : record?.img,
+            compositeName: attached ? getCompositeRuneName(record, attached) ?? localize("missingRuneData") : record?.name ?? localize("unknownEtchedRune"),
+            name: attached ? getCompositeRuneName(record, attached) ?? localize("missingRuneData") : record?.name ?? localize("unknownEtchedRune"),
+            sendCardAria: attached || application.diacritic
+                ? localize("sendCompositeRuneToChat", { name: attached ? getCompositeRuneName(record, attached) ?? localize("missingRuneData") : localize("missingRuneData") })
+                : localize("sendRuneToChatName", { name: record?.name ?? localize("unknownEtchedRune") }),
+            traitsText: record?.traits?.join(", ") ?? "",
+            bearer,
+            target,
+            unknown: !record,
+            noLongerKnown: record && !known.has(application.contentId),
+            descriptionId: `olegs-qol-etched-description-${application.applicationId}`,
+        });
     }
     return entries;
 }

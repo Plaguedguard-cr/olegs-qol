@@ -13,6 +13,12 @@ function localize(key, replacements = {}) {
     return game.i18n.format(`${I18N_PREFIX}.${key}`, replacements);
 }
 
+function escapeHtml(value) {
+    return String(value ?? "").replace(/[&<>'"]/g, (character) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;",
+    })[character]);
+}
+
 function getApplicationElement(application) {
     if (application.element instanceof HTMLElement) return application.element;
     if (application.element?.[0] instanceof HTMLElement) {
@@ -148,6 +154,43 @@ export async function sendRunesmithRuneCardToChat({ actor, record, event }) {
     }
 }
 
+async function getEnrichedRuneDescription(record, actor) {
+    const document = await fromUuid(record.uuid);
+    const rawDescription = document?.system?.description?.value;
+    if (document?.documentName !== "Item" || typeof rawDescription !== "string") {
+        throw new Error(`Compendium Item ${record.uuid} was not found.`);
+    }
+    return {
+        document,
+        description: await TextEditor.enrichHTML(rawDescription, {
+            relativeTo: document,
+            rollData: actor?.getRollData?.() ?? document.getRollData?.() ?? {},
+        }),
+    };
+}
+
+export async function sendRunesmithCompositeRuneCardToChat({ actor, baseRune, diacritic, compositeName }) {
+    if (!baseRune?.uuid || !diacritic?.uuid || !compositeName) {
+        console.error("Oleg's QoL | Failed to send composite Runesmith rune card: incomplete rune data.", { baseRune, diacritic, compositeName });
+        ui.notifications.error(localize("error.compositeCardFailed"));
+        return;
+    }
+    try {
+        const [base, attached] = await Promise.all([
+            getEnrichedRuneDescription(baseRune, actor),
+            getEnrichedRuneDescription(diacritic, actor),
+        ]);
+        const content = `<article class="olegs-qol-runesmith-composite-card"><header><img src="${escapeHtml(baseRune.img)}" alt=""><h2>${escapeHtml(compositeName)}</h2></header><section><h3>${escapeHtml(base.document.name)}</h3>${base.description}</section><section class="olegs-qol-runesmith-composite-card__diacritic"><header><img src="${escapeHtml(diacritic.img)}" alt=""><div><strong>${escapeHtml(localize("diacriticLabel"))}: ${escapeHtml(attached.document.name)}</strong><span>${escapeHtml(localize("diacriticType"))}</span></div></header>${attached.description}</section></article>`;
+        await ChatMessage.create({
+            speaker: ChatMessage.getSpeaker({ actor }),
+            content,
+        });
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to send composite Runesmith rune card to chat.", { baseRune, diacritic, error });
+        ui.notifications.error(localize("error.compositeCardFailed"));
+    }
+}
+
 function groupRecords(records, selectedContentIds, actorLevel, repertoireMaximum) {
     const current = selectedContentIds.size;
     const limitReached = current >= repertoireMaximum;
@@ -180,6 +223,9 @@ function groupRecords(records, selectedContentIds, actorLevel, repertoireMaximum
                 level: record.level,
             }),
             openSheetAria: localize("openRuneSheetAria", {
+                name: record.name,
+            }),
+            sendCardAria: localize("sendRuneToChatName", {
                 name: record.name,
             }),
             repertoireLimitReached: localize("repertoireLimitReached", {

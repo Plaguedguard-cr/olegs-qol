@@ -101,7 +101,8 @@
       "removeFailed": "The etched rune could not be removed.",
       "combatUnavailable": "Etching is unavailable during combat.",
       "addRunicEntryFailed": "Runic Entry could not be added.",
-      "removeRunicEntryFailed": "Runic Entry could not be removed."
+      "removeRunicEntryFailed": "Runic Entry could not be removed.",
+      "compositeCardFailed": "Failed to create rune chat card."
     },
     "knownRunes": "Known Runes",
     "hideEmptyLevels": "Hide empty levels",
@@ -133,6 +134,12 @@
     "noValidUnarmedAttack": "No valid unarmed attack",
     "noValidApplicationTargets": "No valid application targets",
     "unableToInspectInventory": "Unable to inspect inventory",
+    "custom": "Custom",
+    "customTargetHint": "Record a target by name without linking an actor or item.",
+    "customTargetLabel": "Custom target",
+    "customTargetPlaceholder": "Enter target name",
+    "customTargetRequired": "Enter a custom target name of up to 160 characters.",
+    "oppositionTargetRequired": "Target one currently targeted opposition token.",
     "willingCreatureReminder": "Willing creature: confirm consent manually",
     "etchingTimeReminder": "Etching is performed during daily preparations or by spending 10 minutes in exploration mode",
     "combatUnavailable": "Etching is unavailable during combat",
@@ -152,7 +159,29 @@
     "trace": "Trace",
     "etch": "Etch",
     "invoke": "Invoke",
-    "remove": "Remove"
+    "remove": "Remove",
+    "attachDiacritic": "Attach Diacritic",
+    "chooseEtchedRune": "Choose Etched Rune",
+    "replaceDiacritic": "Replace Diacritic",
+    "removeDiacritic": "Remove Diacritic",
+    "noCompatibleEtchedRunes": "No compatible etched runes",
+    "noCompatibleKnownDiacritics": "No compatible known diacritics",
+    "incompatibleDiacritic": "Incompatible diacritic.",
+    "missingRuneData": "Missing rune data",
+    "diacriticLabel": "Diacritic",
+    "diacriticType": "Diacritic Rune",
+    "cannotEtchAlliedCreature": "Cannot etch this rune on an allied creature.",
+    "passiveEffects": {
+      "ledriaName": "Effect: Ledria, Rune of Appeal",
+      "rehgogName": "Effect: Rehgog, Rune of Bestial Might",
+      "holtrikName": "Effect: Holtrik, Rune of Dwarven Ramparts",
+      "ledriaDescription": "You gain a +{value} status bonus to Deception, Diplomacy, and Performance checks.",
+      "rehgogDescription": "You gain scent as an imprecise sense with a range of 30 feet.",
+      "holtrikDescription": "<p>Holtrik is etched on {shieldName}.</p><p>While you have this shield raised, you gain a +1 status bonus to AC.</p>",
+      "syncFailed": "The passive rune effect could not be synchronized. It will be reconciled when an active GM is available."
+    },
+    "sendRuneToChatName": "Send {name} to chat",
+    "sendCompositeRuneToChat": "Send {name} to chat"
   },
   "skillNotebook": {
     "title": "Skill Notebook",

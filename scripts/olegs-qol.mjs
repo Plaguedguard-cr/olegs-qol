@@ -7,16 +7,24 @@ import {
     getRunicRepertoireMaximum,
     getRunesmithCharacterLevel,
     openRunesmithRepertoire,
+    sendRunesmithCompositeRuneCardToChat,
     sendRunesmithRuneCardToChat,
 } from "./runesmith/repertoire-app.mjs";
 import {
     canEtchRunesmithRune,
     getEtchedRunesMaximum,
+    getEtchedRunesUsedSlots,
     getEtchedRunesmithEntries,
     isRunesmithInActiveCombat,
     openEtchRunesmithRune,
+    removeEtchedRunesmithDiacritic,
     removeEtchedRunesmithApplication,
+    replaceEtchedRunesmithDiacritic,
 } from "./runesmith/etched-runes.mjs";
+import {
+    reconcilePassiveRuneEffects,
+    synchronizePassiveRuneEffects,
+} from "./runesmith/passive-rune-effects.mjs";
 import {
     executeAuthorityAsGM,
     initializeSocketLibAuthority,
@@ -365,10 +373,109 @@ initializeSocketLibAuthority({
         ["applySharedStratagem", applySharedStratagemEffect],
         ["consumeSharedStratagem", consumeSharedStratagemEffects],
         ["openStrategicAssessment", openStrategicAssessmentForGm],
+        ["synchronizePassiveRuneEffects", synchronizePassiveRuneEffectsAuthority],
     ],
     getLocale: getModuleLanguage,
     localize: localizeModule,
 });
+
+async function synchronizePassiveRuneEffectsAuthority({
+    sourceActorUuid,
+    applicationId = null,
+}) {
+    if (typeof sourceActorUuid !== "string" || !sourceActorUuid ||
+        (applicationId !== null && (typeof applicationId !== "string" || !applicationId))) {
+        return { ok: false, code: "invalid-passive-rune-request" };
+    }
+    let sourceActor = null;
+    try {
+        sourceActor = await fromUuid(sourceActorUuid);
+    } catch {
+        return { ok: false, code: "actor-not-found" };
+    }
+    if (sourceActor?.documentName !== "Actor" || !getRunesmithPrimaryClass(sourceActor)) {
+        return { ok: false, code: "invalid-passive-rune-source" };
+    }
+    return synchronizePassiveRuneEffects({
+        sourceActor,
+        applicationId,
+        localize: localizeModule,
+        force: true,
+    });
+}
+
+async function requestPassiveRuneEffectsSynchronization(actor, applicationId = null) {
+    if (!getRunesmithPrimaryClass(actor)) return { ok: false, code: "invalid-source" };
+    try {
+        const direct = await synchronizePassiveRuneEffects({
+            sourceActor: actor,
+            applicationId,
+            localize: localizeModule,
+        });
+        if (direct.ok) return direct;
+        if (direct.code !== "authority-required") {
+            ui.notifications.error(localizeModule("Runesmith.passiveEffects.syncFailed"));
+            return direct;
+        }
+        const remote = await executeAuthorityAsGM(
+            "synchronizePassiveRuneEffects",
+            { sourceActorUuid: actor.uuid, applicationId },
+            { notify: false }
+        );
+        if (!remote?.ok) ui.notifications.error(localizeModule("Runesmith.passiveEffects.syncFailed"));
+        return remote;
+    } catch (error) {
+        console.error(`${MODULE_TITLE} | Failed to synchronize passive rune Effects.`, error);
+        ui.notifications.error(localizeModule("Runesmith.passiveEffects.syncFailed"));
+        return { ok: false, code: "sync-failed" };
+    }
+}
+
+function hasEtchedApplicationChange(changes) {
+    return foundry.utils.hasProperty(changes, `flags.${MODULE_ID}.runesmith.applications.etched`);
+}
+
+function hasRunesmithLevelChange(changes) {
+    return foundry.utils.hasProperty(changes, "system.details.level.value") ||
+        foundry.utils.hasProperty(changes, "system.details.level");
+}
+
+function handlePassiveRuneEffectsActorUpdate(actor, changes, _options, userId) {
+    if (!getRunesmithPrimaryClass(actor) || (!hasEtchedApplicationChange(changes) && !hasRunesmithLevelChange(changes))) return;
+    if (userId !== game.user?.id) return;
+    if (!game.user?.isGM && !actor.isOwner) return;
+    requestPassiveRuneEffectsSynchronization(actor).catch((error) => {
+        console.error(`${MODULE_TITLE} | Passive rune Effect update hook failed.`, error);
+    });
+}
+
+function getRunesmithSourcesReferencingItem(item) {
+    if (!item?.uuid) return [];
+    return [...(game.actors ?? [])].filter((actor) =>
+        getRunesmithPrimaryClass(actor) &&
+        (actor.flags?.[MODULE_ID]?.runesmith?.applications?.etched ?? []).some((application) =>
+            application?.targetKind === "item" && application.targetUuid === item.uuid
+        )
+    );
+}
+
+function handlePassiveRuneEffectsItemChange(item, _changes, optionsOrUserId, maybeUserId) {
+    const userId = maybeUserId ?? optionsOrUserId;
+    const activeGM = game.user?.isGM && game.users?.activeGM === game.user;
+    if (!activeGM && userId !== game.user?.id) return;
+    const initiatingUser = game.users?.get(userId) ?? null;
+    for (const sourceActor of getRunesmithSourcesReferencingItem(item)) {
+        const initiatorOwnsSource = Boolean(initiatingUser && sourceActor.testUserPermission?.(
+            initiatingUser,
+            CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER
+        ));
+        if (activeGM && userId !== game.user?.id && initiatorOwnsSource) continue;
+        if (!activeGM && !sourceActor.isOwner) continue;
+        requestPassiveRuneEffectsSynchronization(sourceActor).catch((error) => {
+            console.error(`${MODULE_TITLE} | Passive rune Effect item hook failed.`, error);
+        });
+    }
+}
 
 function getApplicationElement(html) {
     if (html instanceof HTMLElement) return html;
@@ -603,6 +710,9 @@ async function getKnownRunicEntryGroups(actor) {
             openSheetAria: localizeModule("Runesmith.openRuneSheetAria", {
                 name: record.name,
             }),
+            sendCardAria: localizeModule("Runesmith.sendRuneToChatName", {
+                name: record.name,
+            }),
             unavailableTitle: localizeModule(
                 "Runesmith.runeUnavailableCurrentLevel"
             ),
@@ -612,9 +722,7 @@ async function getKnownRunicEntryGroups(actor) {
             canEtch: canEtchRunesmithRune(actor, record),
             etchUnavailableTitle: isRunesmithInActiveCombat(actor)
                 ? localizeModule("Runesmith.combatUnavailable")
-                : record.kind === "diacritic"
-                    ? localizeModule("Runesmith.diacriticBaseRune")
-                    : localizeModule("Runesmith.runeUnavailableCurrentLevel"),
+                : localizeModule("Runesmith.runeUnavailableCurrentLevel"),
             descriptionId: `olegs-qol-rune-description-${record.documentId}`,
         });
     }
@@ -798,7 +906,10 @@ function bindRunicEntryRuneInteractions(root, actor, groups, etchedEntries = [])
     const recordsByDescriptionKey = new Map(
         groups.flatMap((group) =>
             group.records.map((record) => [record.contentId, record])
-        ).concat(etchedEntries.filter((entry) => entry.record).map((entry) => [entry.applicationId, entry.record]))
+        ).concat(etchedEntries.filter((entry) => entry.record).map((entry) => [
+            entry.applicationId,
+            { baseRune: entry.record, diacritic: entry.diacritic?.record ?? null },
+        ]))
     );
     const descriptionsByKey = new Map(
         [...root.querySelectorAll("[data-olegs-qol-rune-description]")].map(
@@ -830,7 +941,9 @@ function bindRunicEntryRuneInteractions(root, actor, groups, etchedEntries = [])
             event.stopPropagation();
             const contentId = button.dataset.olegsQolContentId;
             const descriptionKey = button.dataset.olegsQolDescriptionKey ?? contentId;
-            const record = recordsByDescriptionKey.get(descriptionKey);
+            const source = recordsByDescriptionKey.get(descriptionKey);
+            const record = source?.baseRune ?? source;
+            const diacritic = source?.diacritic ?? null;
             const description = descriptionsByKey.get(descriptionKey);
             if (!record || !description || loadingDescriptions.has(descriptionKey)) {
                 return;
@@ -868,9 +981,22 @@ function bindRunicEntryRuneInteractions(root, actor, groups, etchedEntries = [])
                             {},
                     }
                 );
-                enrichedDescriptions.set(descriptionKey, enrichedDescription);
+                let combinedDescription = enrichedDescription;
+                if (diacritic) {
+                    const diacriticDocument = await fromUuid(diacritic.uuid);
+                    const rawDiacriticDescription = diacriticDocument?.system?.description?.value;
+                    if (diacriticDocument?.documentName !== "Item" || typeof rawDiacriticDescription !== "string") {
+                        throw new Error(`Compendium Item ${diacritic.uuid} has no description.`);
+                    }
+                    const enrichedDiacriticDescription = await TextEditor.enrichHTML(rawDiacriticDescription, {
+                        relativeTo: diacriticDocument,
+                        rollData: actor?.getRollData?.() ?? diacriticDocument.getRollData?.() ?? {},
+                    });
+                    combinedDescription += `<section class="olegs-qol-runic-entry__diacritic-description"><header><img src="${escapeHtml(diacritic.img)}" alt=""><strong>${escapeHtml(localizeModule("Runesmith.diacriticLabel"))}: ${escapeHtml(diacritic.name)}</strong><span>${escapeHtml(localizeModule("Runesmith.diacriticType"))}</span></header><div>${enrichedDiacriticDescription}</div></section>`;
+                }
+                enrichedDescriptions.set(descriptionKey, combinedDescription);
                 if (!root.contains(description)) return;
-                description.innerHTML = enrichedDescription;
+                description.innerHTML = combinedDescription;
                 setDescriptionExpanded(button, description, true);
             } catch (error) {
                 console.error(
@@ -893,8 +1019,19 @@ function bindRunicEntryRuneInteractions(root, actor, groups, etchedEntries = [])
         button.addEventListener("click", (event) => {
             event.preventDefault();
             event.stopPropagation();
-            const record = runeRegistry.get(button.dataset.olegsQolContentId);
-            if (record) {
+            const etchedEntry = button.dataset.olegsQolEtchedApplicationId
+                ? etchedEntries.find((entry) => entry.applicationId === button.dataset.olegsQolEtchedApplicationId)
+                : null;
+            if (etchedEntry?.diacritic) {
+                void sendRunesmithCompositeRuneCardToChat({
+                    actor,
+                    baseRune: etchedEntry.baseRune,
+                    diacritic: etchedEntry.diacritic.record,
+                    compositeName: etchedEntry.compositeName,
+                });
+            } else {
+                const record = runeRegistry.get(button.dataset.olegsQolContentId);
+                if (!record) return;
                 void sendRunesmithRuneCardToChat({ actor, record, event });
             }
         });
@@ -917,6 +1054,22 @@ function bindRunicEntryRuneInteractions(root, actor, groups, etchedEntries = [])
             button.disabled = true;
             try {
                 await removeEtchedRunesmithApplication({ actor, applicationId: button.dataset.olegsQolApplicationId, onChanged: refreshRunicEntryForActor, onBeforeUpdate: captureRunicEntrySheetState });
+            } finally {
+                if (button.isConnected) button.disabled = false;
+            }
+        });
+    });
+    root.querySelectorAll("[data-olegs-qol-remove-diacritic], [data-olegs-qol-replace-diacritic]").forEach((button) => {
+        if (button.dataset.olegsQolBound === "true") return;
+        button.dataset.olegsQolBound = "true";
+        button.addEventListener("click", async (event) => {
+            event.preventDefault();
+            if (button.disabled) return;
+            button.disabled = true;
+            try {
+                const options = { actor, baseApplicationId: button.dataset.olegsQolApplicationId, onChanged: refreshRunicEntryForActor, onBeforeUpdate: captureRunicEntrySheetState };
+                if (button.matches("[data-olegs-qol-remove-diacritic]")) await removeEtchedRunesmithDiacritic(options);
+                else await replaceEtchedRunesmithDiacritic(options);
             } finally {
                 if (button.isConnected) button.disabled = false;
             }
@@ -987,7 +1140,7 @@ async function injectRunicEntry(sheet, html) {
             etchedRunes,
             hasEtchedRunes: etchedRunes.length > 0,
             etchedRunesCount: localizeModule("Runesmith.etchedRunesCount", {
-                current: etchedRunes.length,
+                current: getEtchedRunesUsedSlots(sheet.actor.flags?.[MODULE_ID]?.runesmith?.applications?.etched),
                 maximum: etchedMaximum,
             }),
         });
@@ -3875,9 +4028,11 @@ Hooks.once("init", () => {
         "updateItem",
         handleSkillNotebookAutomatedLoreUpdated
     );
+    Hooks.on("updateItem", handlePassiveRuneEffectsItemChange);
     Hooks.on("deleteItem", handleTemporaryConditionTrackerDeleted);
     Hooks.on("deleteItem", handleGuidingShotItemDeleted);
     Hooks.on("deleteItem", handleSharedStratagemItemDeleted);
+    Hooks.on("deleteItem", handlePassiveRuneEffectsItemChange);
     Hooks.on(
         "deleteItem",
         handleSkillNotebookAutomatedLoreDeleted
@@ -3899,6 +4054,7 @@ Hooks.once("init", () => {
         "updateActor",
         handleSkillNotebookAutomatedActorUpdate
     );
+    Hooks.on("updateActor", handlePassiveRuneEffectsActorUpdate);
     Hooks.on("canvasReady", rebuildGuidingShotActivationRegistry);
     Hooks.on("canvasReady", rebuildSharedStratagemActivationRegistry);
 });
@@ -3942,6 +4098,11 @@ Hooks.once("ready", async () => {
         await removeLegacyWhispersWorldMacro();
         await rebuildGuidingShotActivationRegistry();
         await rebuildSharedStratagemActivationRegistry();
+        try {
+            await reconcilePassiveRuneEffects({ localize: localizeModule });
+        } catch (error) {
+            console.error(`${MODULE_TITLE} | Passive rune Effect reconciliation failed.`, error);
+        }
     }
 
     if (game.system.version !== "8.3.0") {
