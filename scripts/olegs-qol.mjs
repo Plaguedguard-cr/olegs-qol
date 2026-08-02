@@ -134,6 +134,7 @@ const GUIDING_SHOT_MACRO_NAME = "Guiding Shot";
 const GUIDING_SHOT_MACRO_ID = "GuidShotMacro001";
 const GUIDING_SHOT_EFFECT_ID = "GuidShotEffect01";
 const GUIDING_SHOT_BONUS_EFFECT_ID = "GuidShotBonus001";
+const PLUUNA_STEALTH_PENALTY_EFFECT_ID = "PluunaStealth001";
 const GUIDING_SHOT_ICON = `modules/${MODULE_ID}/assets/guiding-shot.svg`;
 const COMBAT_ACTIONS_MACRO_NAME = "Combat Actions";
 const COMBAT_ACTIONS_MACRO_ID = "ActionPf2eMenu01";
@@ -13208,6 +13209,7 @@ async function ensureEffectCompendium() {
         getGuidingShotEffectSource(),
         getGuidingShotBonusEffectSource(),
         getSharedStratagemEffectSource(),
+        getPluunaStealthPenaltyEffectSource(),
     ];
     const index = await pack.getIndex();
     const missingSources = sources.filter(
@@ -13490,6 +13492,44 @@ function getSharedStratagemEffectSource() {
             [MODULE_ID]: {
                 sharedStratagemTemplate: {
                     feature: SHARED_STRATAGEM_FEATURE_ID,
+                },
+            },
+        },
+    };
+}
+
+function getPluunaStealthPenaltyEffectSource() {
+    return {
+        _id: PLUUNA_STEALTH_PENALTY_EFFECT_ID,
+        name: "Effect: Pluuna Stealth Penalty",
+        type: "effect",
+        img: "systems/pf2e/icons/abilities/blue-rune-ancient.webp",
+        system: {
+            description: {
+                value: "<p>@Localize[OLEGSQOL.Runesmith.passiveEffects.pluunaAuraPenaltyDescription]</p>",
+                gm: "",
+            },
+            rules: [{
+                key: "FlatModifier",
+                selector: ["stealth"],
+                slug: "pluuna-stealth-penalty",
+                type: "item",
+                value: -1,
+            }],
+            slug: "effect-pluuna-stealth-penalty",
+            level: { value: 1 },
+            traits: { value: [], otherTags: [] },
+            duration: { value: -1, unit: "unlimited", expiry: null, sustained: false },
+            tokenIcon: { show: true },
+            unidentified: false,
+            fromSpell: false,
+            badge: null,
+            context: null,
+        },
+        flags: {
+            [MODULE_ID]: {
+                pluunaStealthPenaltyTemplate: {
+                    feature: "runesmith.rune.pluuna",
                 },
             },
         },

@@ -140,7 +140,7 @@ function getPossibleDamageTypes(source) {
     return types;
 }
 
-function matchesDamageRequirement(profile, source) {
+export function matchesEtchDamageRequirement(profile, source) {
     const required = profile.damageTypesAny;
     if (!required) return true;
     const types = getPossibleDamageTypes(source);
@@ -152,7 +152,7 @@ function isPhysicalItem(item) {
         ["armor", "shield", "weapon", "equipment", "consumable", "treasure", "backpack", "book"].includes(item?.type);
 }
 
-function getPreparedUnarmedStrikes(actor) {
+export function getPreparedUnarmedStrikes(actor) {
     const actions = Array.isArray(actor?.system?.actions) ? actor.system.actions : [];
     return actions.flatMap((strike, index) => {
         if (strike?.type && strike.type !== "strike") return [];
@@ -162,12 +162,22 @@ function getPreparedUnarmedStrikes(actor) {
         const unarmed = strike.category === "unarmed" || item?.category === "unarmed" || item?.system?.category === "unarmed" ||
             Array.from(traits).some((trait) => (typeof trait === "string" ? trait : trait?.slug) === "unarmed");
         if (!unarmed) return [];
-        const identifier = item?.uuid ?? item?.id ?? strike.slug;
-        if (typeof identifier !== "string" || !identifier) {
-            console.warn("Oleg's QoL | Prepared unarmed strike has no stable identifier.", { actorUuid: actor?.uuid, index, strike });
+        const rollOptions = typeof item?.getRollOptions === "function" ? item.getRollOptions("item") : [];
+        const itemIdOption = typeof item?.id === "string" && item.id ? `item:id:${item.id}` : null;
+        if (!itemIdOption || !rollOptions.includes(itemIdOption)) {
+            console.warn("Oleg's QoL | Prepared unarmed strike has no exact item roll option.", { actorUuid: actor?.uuid, index, strike });
             return [];
         }
-        return [{ id: identifier, name: strike.label ?? item?.name ?? strike.name ?? strike.slug, img: item?.img ?? strike.img ?? actor.img, itemUuid: item?.uuid ?? null, traits, strike }];
+        const identifier = item?.uuid ?? itemIdOption;
+        return [{
+            id: identifier,
+            name: strike.label ?? item?.name ?? strike.name ?? strike.slug,
+            img: item?.img ?? strike.img ?? actor.img,
+            itemUuid: item?.uuid ?? null,
+            predicate: itemIdOption,
+            traits,
+            strike,
+        }];
     });
 }
 
@@ -213,11 +223,11 @@ function getApplicationTargets(actor, profile, sourceActor = null, bearerToken =
             (profile.targetKinds.includes("armor") && item.type === "armor") ||
             (profile.targetKinds.includes("shield") && item.type === "shield") ||
             (profile.targetKinds.includes("weapon") && item.type === "weapon");
-        if (matches && matchesDamageRequirement(profile, item)) targets.push({ kind: "item", uuid: item.uuid, strikeId: null, name: item.name, img: item.img, reason: localize("item") });
+        if (matches && matchesEtchDamageRequirement(profile, item)) targets.push({ kind: "item", uuid: item.uuid, strikeId: null, name: item.name, img: item.img, reason: localize("item") });
     }
     if (profile.targetKinds.includes("unarmed")) {
         for (const strike of getPreparedUnarmedStrikes(actor)) {
-            if (matchesDamageRequirement(profile, strike.strike)) targets.push({ kind: "strike", uuid: strike.itemUuid, strikeId: strike.id, name: strike.name, img: strike.img, reason: localize("unarmedAttack") });
+            if (matchesEtchDamageRequirement(profile, strike.strike)) targets.push({ kind: "strike", uuid: strike.itemUuid, strikeId: strike.id, name: strike.name, img: strike.img, reason: localize("unarmedAttack") });
         }
     }
     if (targets.length) return { targets, unavailable: null };
@@ -379,7 +389,7 @@ export async function openEtchRunesmithRune({ actor, contentId, onChanged, onBef
         const rows = candidates.map((candidate) => `<label class="olegs-qol-etch__choice ${candidate.targets.length ? "" : "is-disabled"}"><input type="radio" name="bearer" value="${candidate.index}" ${candidate.targets.length ? "" : "disabled"} ${selectedBearer === candidate.index ? "checked" : ""}><img src="${escapeHtml(candidate.actor.img)}" alt=""><span><strong>${escapeHtml(candidate.actor.name)}</strong><small>${escapeHtml(localize(candidate.source))} — ${escapeHtml(candidate.targets.length ? `${candidate.targets.length} ${localize("validTargets")}` : candidate.unavailable ?? localize("noValidApplicationTargets"))}</small></span></label>`).join("");
         const standardTargets = bearer?.targets?.map((entry, index) => `<label class="olegs-qol-etch__choice"><input type="radio" name="target" value="${index}" ${!customSelected && selectedTarget === index ? "checked" : ""}><img src="${escapeHtml(entry.img)}" alt=""><span><strong>${escapeHtml(entry.name)}</strong><small>${escapeHtml(entry.reason)}</small></span></label>`).join("") ?? "";
         const customTarget = `<section class="olegs-qol-etch__custom"><label class="olegs-qol-etch__choice olegs-qol-etch__choice--custom"><input type="radio" name="target" value="custom" ${customSelected ? "checked" : ""}><span class="olegs-qol-etch__choice-text"><strong>${escapeHtml(localize("custom"))}</strong><small>${escapeHtml(localize("customTargetHint"))}</small></span></label>${customSelected ? `<label class="olegs-qol-etch__custom-label"><span>${escapeHtml(localize("customTargetLabel"))}</span><input type="text" data-olegs-qol-custom-target maxlength="${CUSTOM_TARGET_MAX_LENGTH}" value="${escapeHtml(customLabel)}" placeholder="${escapeHtml(localize("customTargetPlaceholder"))}"></label>` : ""}</section>`;
-        root.innerHTML = `<div class="olegs-qol-etch"><p><strong>${escapeHtml(record.name)}</strong></p><div class="olegs-qol-etch__columns"><section><h3>${escapeHtml(localize("chooseBearer"))}</h3><div class="olegs-qol-etch__choices">${rows}</div></section><section><h3>${escapeHtml(localize("chooseApplicationTarget"))}</h3><div class="olegs-qol-etch__choices">${standardTargets || `<p>${escapeHtml(localize("noValidApplicationTargets"))}</p>`}</div></section></div>${customTarget}<p>${escapeHtml(localize("bearer"))}: ${escapeHtml(bearer?.actor.name ?? "—")}<br>${escapeHtml(localize("target"))}: ${escapeHtml(target?.name ?? "—")}<br>${escapeHtml(localize("etchedRunesCount", { current: usedSlots, maximum }))}</p>${usedSlots === maximum && oldest ? `<p class="olegs-qol-etch__warning">${escapeHtml(localize("oldestRuneWillFade"))}</p>` : ""}<p><small>${escapeHtml(localize("etchingTimeReminder"))}</small></p><button type="button" data-olegs-qol-etch-save ${!target || usedSlots > maximum ? "disabled" : ""}>${escapeHtml(usedSlots === maximum ? localize("replaceOldestAndEtch") : localize("etch"))}</button></div>`;
+        root.innerHTML = `<div class="olegs-qol-etch"><p><strong>${escapeHtml(record.name)}</strong></p><div class="olegs-qol-etch__columns"><section><h3>${escapeHtml(localize("chooseBearer"))}</h3><div class="olegs-qol-etch__choices">${rows}</div></section><section><h3>${escapeHtml(localize("chooseApplicationTarget"))}</h3><div class="olegs-qol-etch__choices">${standardTargets || `<p>${escapeHtml(localize("noValidApplicationTargets"))}</p>`}</div></section></div>${customTarget}<p>${escapeHtml(localize("bearer"))}: ${escapeHtml(bearer?.actor.name ?? "—")}<br>${escapeHtml(localize("target"))}: ${escapeHtml(target?.name ?? "—")}<br>${escapeHtml(localize("etchedRunesCount", { current: usedSlots, maximum }))}</p>${usedSlots === maximum && oldest ? `<p class="olegs-qol-etch__warning">${escapeHtml(localize("oldestRuneWillFade"))}</p>` : ""}<p><small>${escapeHtml(localize("etchingTimeReminder"))}</small></p><button type="button" class="olegs-qol-etch__submit" data-olegs-qol-etch-save ${!target || usedSlots > maximum ? "disabled" : ""}>${escapeHtml(usedSlots === maximum ? localize("replaceOldestAndEtch") : localize("etch"))}</button></div>`;
         if (customSelected && !isValidCustomTargetLabel(customLabel)) root.querySelector("[data-olegs-qol-etch-save]").disabled = true;
         root.querySelectorAll('input[name="bearer"]').forEach((input) => input.addEventListener("change", () => { selectedBearer = Number(input.value); selectedTarget = null; customSelected = false; void render(root); }));
         root.querySelectorAll('input[name="target"]').forEach((input) => input.addEventListener("change", () => { if (input.value === "custom") { customSelected = true; selectedTarget = null; } else { customSelected = false; selectedTarget = Number(input.value); } void render(root); }));
@@ -549,7 +559,7 @@ export async function getEtchedRunesmithEntries(actor) {
         else if (application.targetKind === "creature") target = localize("body");
         else if (application.targetKind === "strike") {
             target = getPreparedUnarmedStrikes(bearerActor).find((strike) =>
-                strike.id === application.strikeId
+                strike.id === application.strikeId && strike.itemUuid === application.targetUuid
             )?.name ?? localize("missingTarget");
         } else {
             target = await displayName(application.targetUuid, localize("missingTarget"));

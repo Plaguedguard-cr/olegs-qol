@@ -883,6 +883,49 @@
     width: 100%;
     min-width: 0;
 }
+
+.olegs-qol-etch .olegs-qol-etch__submit {
+    width: 100%;
+    min-height: 2.25rem;
+    border: 1px solid #4d171b;
+    border-radius: 4px;
+    background: var(--color-pf-primary, #7a3131);
+    color: var(--color-text-light-highlight, #fff);
+    font-weight: 700;
+    text-shadow: 0 1px 1px #321012;
+    box-shadow: 0 2px 4px rgb(0 0 0 / 28%);
+    cursor: pointer;
+    transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease, transform 120ms ease;
+}
+
+.olegs-qol-etch .olegs-qol-etch__submit:hover:not(:disabled) {
+    border-color: #3b0d11;
+    background: color-mix(in srgb, var(--color-pf-primary, #7a3131) 82%, #fff);
+    box-shadow: 0 3px 6px rgb(0 0 0 / 34%);
+}
+
+.olegs-qol-etch .olegs-qol-etch__submit:active:not(:disabled) {
+    border-color: #321012;
+    box-shadow: 0 1px 2px rgb(0 0 0 / 32%) inset;
+    transform: translateY(1px);
+}
+
+.olegs-qol-etch .olegs-qol-etch__submit:focus-visible {
+    outline: 3px solid var(--color-warm-1, #e7c66b);
+    outline-offset: 2px;
+}
+
+.olegs-qol-etch .olegs-qol-etch__submit:disabled,
+.olegs-qol-etch .olegs-qol-etch__submit:disabled:hover,
+.olegs-qol-etch .olegs-qol-etch__submit:disabled:active {
+    border-color: #625d55;
+    background: #827b70;
+    color: #e2ddd3;
+    box-shadow: none;
+    cursor: not-allowed;
+    text-shadow: none;
+    transform: none;
+}
 .olegs-qol-runic-entry__etched-detail { display: block; color: var(--text-dark); font: 500 var(--font-size-11)/1.35 var(--sans-serif); overflow-wrap: anywhere; }
 .olegs-qol-runic-entry__etched-warning { display: block; color: var(--color-pf-secondary); font-weight: 700; overflow-wrap: anywhere; }
 

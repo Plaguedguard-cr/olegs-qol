@@ -1,12 +1,21 @@
 import { runeRegistry } from "./rune-registry.mjs";
 import { getRunesmithCharacterLevel } from "./repertoire-app.mjs";
+import { getPreparedUnarmedStrikes, matchesEtchDamageRequirement } from "./etched-runes.mjs";
+import { getEtchTargetProfile } from "./etch-target-profiles.mjs";
 
 const MODULE_ID = "olegs-qol";
 const FLAG_KEY = "passiveRuneEffect";
+const PLUUNA_STEALTH_PENALTY_EFFECT_ID = "PluunaStealth001";
+const PLUUNA_STEALTH_PENALTY_EFFECT_UUID = `Compendium.${MODULE_ID}.effects.Item.${PLUUNA_STEALTH_PENALTY_EFFECT_ID}`;
+// Retained only to reconcile the invalid embedded Aura Effects created by the
+// previous implementation. New Pluuna applications never create this role.
+const PLUUNA_AURA_EFFECT_ROLE = "pluuna-aura-effect";
 const SUPPORTED_CONTENT_IDS = new Set([
     "runesmith.rune.ledria",
     "runesmith.rune.rehgog",
     "runesmith.rune.holtrik",
+    "runesmith.rune.esvadir",
+    "runesmith.rune.pluuna",
 ]);
 
 function isObject(value) {
@@ -25,6 +34,16 @@ function getPassiveFlags(effect) {
 function isPassiveEffect(effect) {
     const flags = getPassiveFlags(effect);
     return effect?.type === "effect" && isObject(flags) && typeof flags.applicationId === "string";
+}
+
+function passiveEffectRole(effectOrFlags) {
+    const flags = effectOrFlags?.applicationId ? effectOrFlags : getPassiveFlags(effectOrFlags);
+    return flags?.role === PLUUNA_AURA_EFFECT_ROLE ? PLUUNA_AURA_EFFECT_ROLE : "main";
+}
+
+function passiveEffectKey(effectOrFlags) {
+    const flags = effectOrFlags?.applicationId ? effectOrFlags : getPassiveFlags(effectOrFlags);
+    return flags ? `${flags.applicationId}:${passiveEffectRole(flags)}` : null;
 }
 
 function isSupportedApplication(application) {
@@ -54,17 +73,34 @@ async function resolveCarrier(application) {
     if (!isSupportedApplication(application) || application.targetKind === "custom") return null;
 
     if (application.targetKind === "creature") {
+        if (![
+            "runesmith.rune.ledria",
+            "runesmith.rune.rehgog",
+            "runesmith.rune.pluuna",
+        ].includes(application.contentId)) return null;
         const actor = await resolveUuid(application.targetUuid);
         return actor?.documentName === "Actor" ? { actor, item: null } : null;
     }
 
-    if (application.targetKind !== "item") return null;
-    const item = await resolveUuid(application.targetUuid);
-    const actor = item?.actor ?? null;
-    if (item?.documentName !== "Item" || actor?.documentName !== "Actor") return null;
+    if (application.targetKind === "item") {
+        const item = await resolveUuid(application.targetUuid);
+        const actor = item?.actor ?? null;
+        if (item?.documentName !== "Item" || actor?.documentName !== "Actor") return null;
+        if (application.contentId === "runesmith.rune.holtrik" && item.type !== "shield") return null;
+        if (application.contentId === "runesmith.rune.esvadir" &&
+            (item.type !== "weapon" || !matchesEtchDamageRequirement(getEtchTargetProfile(application.contentId), item))) return null;
+        if (application.contentId === "runesmith.rune.pluuna" && item.type !== "armor") return null;
+        return { actor, item, strike: null };
+    }
 
-    if (application.contentId === "runesmith.rune.holtrik" && item.type !== "shield") return null;
-    return { actor, item };
+    if (application.contentId !== "runesmith.rune.esvadir" || application.targetKind !== "strike") return null;
+    const actor = await resolveUuid(application.bearerActorUuid);
+    if (actor?.documentName !== "Actor") return null;
+    const strike = getPreparedUnarmedStrikes(actor).find((candidate) =>
+        candidate.id === application.strikeId && candidate.itemUuid === application.targetUuid
+    );
+    if (!strike || !matchesEtchDamageRequirement(getEtchTargetProfile(application.contentId), strike.strike)) return null;
+    return { actor, item: null, strike };
 }
 
 function effectNameKey(contentId) {
@@ -72,10 +108,26 @@ function effectNameKey(contentId) {
         "runesmith.rune.ledria": "Runesmith.passiveEffects.ledriaName",
         "runesmith.rune.rehgog": "Runesmith.passiveEffects.rehgogName",
         "runesmith.rune.holtrik": "Runesmith.passiveEffects.holtrikName",
+        "runesmith.rune.esvadir": "Runesmith.passiveEffects.esvadirName",
+        "runesmith.rune.pluuna": "Runesmith.passiveEffects.pluunaName",
     }[contentId] ?? null;
 }
 
-function buildRules(application, sourceActor) {
+function esvadirStrike(carrier) {
+    return carrier.item ?? carrier.strike?.strike?.item ?? null;
+}
+
+function esvadirPersistentBleed(carrier) {
+    const dice = Number(esvadirStrike(carrier)?.system?.damage?.dice);
+    return Number.isInteger(dice) && dice > 0 ? dice * 2 : null;
+}
+
+function esvadirPredicate(carrier) {
+    if (carrier.item?.id) return `item:id:${carrier.item.id}`;
+    return carrier.strike?.predicate ?? null;
+}
+
+function buildRules(application, sourceActor, carrier) {
     switch (application.contentId) {
         case "runesmith.rune.ledria":
             return ["deception", "diplomacy", "performance"].map((selector) => ({
@@ -101,6 +153,37 @@ function buildRules(application, sourceActor) {
                 value: 1,
                 predicate: ["self:shield:raised"],
             }];
+        case "runesmith.rune.esvadir": {
+            const value = esvadirPersistentBleed(carrier);
+            const predicate = esvadirPredicate(carrier);
+            return value && predicate ? [{
+                key: "FlatModifier",
+                selector: ["strike-damage"],
+                slug: "esvadir-rune-of-whetstones",
+                type: "untyped",
+                value,
+                damageType: "bleed",
+                damageCategory: "persistent",
+                predicate: [predicate],
+            }] : [];
+        }
+        case "runesmith.rune.pluuna":
+            return [{
+                key: "TokenLight",
+                value: { bright: 20, dim: 40 },
+            }, {
+                key: "Aura",
+                slug: "pluuna-rune-of-illumination",
+                radius: 20,
+                traits: [],
+                effects: [{
+                    uuid: PLUUNA_STEALTH_PENALTY_EFFECT_UUID,
+                    affects: "all",
+                    events: ["enter"],
+                    removeOnExit: true,
+                    includesSelf: true,
+                }],
+            }];
         default:
             return [];
     }
@@ -118,6 +201,13 @@ function buildDescription(application, sourceActor, carrier, localize) {
             return localize("Runesmith.passiveEffects.holtrikDescription", {
                 shieldName: carrier.item?.name ?? "",
             });
+        case "runesmith.rune.esvadir":
+            return localize("Runesmith.passiveEffects.esvadirDescription", {
+                strikeName: esvadirStrike(carrier)?.name ?? carrier.strike?.name ?? "",
+                value: esvadirPersistentBleed(carrier) ?? 0,
+            });
+        case "runesmith.rune.pluuna":
+            return localize("Runesmith.passiveEffects.pluunaDescription");
         default:
             return "";
     }
@@ -130,6 +220,7 @@ function buildEffectSource({ sourceActor, application, carrier, record, localize
         contentId: application.contentId,
         sourceActorUuid: sourceActor.uuid,
         ...(carrier.item ? { itemId: carrier.item.id } : {}),
+        ...(carrier.strike ? { strikeId: application.strikeId } : {}),
     };
     return {
         name: localize(nameKey),
@@ -140,7 +231,7 @@ function buildEffectSource({ sourceActor, application, carrier, record, localize
                 value: buildDescription(application, sourceActor, carrier, localize),
                 gm: "",
             },
-            rules: buildRules(application, sourceActor),
+            rules: buildRules(application, sourceActor, carrier),
             slug: `effect-${application.contentId.replaceAll(".", "-")}`,
             level: { value: 1 },
             traits: { value: [], otherTags: [] },
@@ -153,6 +244,10 @@ function buildEffectSource({ sourceActor, application, carrier, record, localize
         },
         flags: { [MODULE_ID]: { [FLAG_KEY]: flags } },
     };
+}
+
+function buildEffectSources({ sourceActor, application, carrier, record, localize }) {
+    return [buildEffectSource({ sourceActor, application, carrier, record, localize })];
 }
 
 function comparableEffect(effectOrSource) {
@@ -199,37 +294,44 @@ async function buildSynchronizationPlan(sourceActor, applicationId, localize) {
     const applications = readApplications(sourceActor).filter((application) =>
         isSupportedApplication(application) && (!applicationId || application.applicationId === applicationId)
     );
-    const desired = new Map();
-    for (const application of applications) {
-        const carrier = await resolveCarrier(application);
-        const record = runeRegistry.get(application.contentId);
-        if (!carrier || !record) continue;
-        desired.set(application.applicationId, {
-            actor: carrier.actor,
-            source: buildEffectSource({ sourceActor, application, carrier, record, localize }),
-        });
-    }
-
     const current = getAllPassiveEffects().filter(({ effect }) => {
         const flags = getPassiveFlags(effect);
         const belongsToSource = flags.sourceActorUuid === sourceActor.uuid ||
             (!flags.sourceActorUuid && knownApplicationIds.has(flags.applicationId));
         return belongsToSource && (!applicationId || flags.applicationId === applicationId);
     });
+    const desired = new Map();
+    for (const application of applications) {
+        const carrier = await resolveCarrier(application);
+        const record = runeRegistry.get(application.contentId);
+        if (!carrier || !record) continue;
+        for (const source of buildEffectSources({
+            sourceActor,
+            application,
+            carrier,
+            record,
+            localize,
+        })) {
+            desired.set(`${application.applicationId}:${passiveEffectRole(source.flags?.[MODULE_ID]?.[FLAG_KEY])}`, {
+                actor: carrier.actor,
+                source,
+            });
+        }
+    }
     const operations = [];
     const seen = new Set();
     for (const { actor, effect } of current) {
-        const applicationKey = getPassiveFlags(effect).applicationId;
-        const target = desired.get(applicationKey);
-        if (!target || target.actor.uuid !== actor.uuid || seen.has(applicationKey)) {
+        const effectKey = passiveEffectKey(effect);
+        const target = desired.get(effectKey);
+        if (!target || target.actor.uuid !== actor.uuid || seen.has(effectKey)) {
             planOperation(operations, "delete", actor, effect);
             continue;
         }
-        seen.add(applicationKey);
+        seen.add(effectKey);
         if (!effectMatches(effect, target.source)) planOperation(operations, "update", actor, effect, target.source);
     }
-    for (const [applicationKey, target] of desired) {
-        if (!seen.has(applicationKey)) planOperation(operations, "create", target.actor, null, target.source);
+    for (const [effectKey, target] of desired) {
+        if (!seen.has(effectKey)) planOperation(operations, "create", target.actor, null, target.source);
     }
     return operations;
 }
@@ -244,13 +346,13 @@ async function executePlan(operations) {
         const group = grouped.get(operation.actor) ?? { creates: [], updates: [], deletes: [] };
         grouped.set(operation.actor, group);
         if (operation.type === "create") group.creates.push(operation.source);
-        else if (operation.type === "update") group.updates.push({ _id: operation.effect.id, ...operation.source });
+        else if (operation.type === "update") group.updates.push({ ...operation.source, _id: operation.effect.id });
         else group.deletes.push(operation.effect.id);
     }
     for (const [actor, group] of grouped) {
         if (group.deletes.length) await actor.deleteEmbeddedDocuments("Item", group.deletes);
-        if (group.updates.length) await actor.updateEmbeddedDocuments("Item", group.updates);
         if (group.creates.length) await actor.createEmbeddedDocuments("Item", group.creates);
+        if (group.updates.length) await actor.updateEmbeddedDocuments("Item", group.updates);
     }
 }
 

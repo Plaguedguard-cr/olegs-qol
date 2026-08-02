@@ -178,6 +178,11 @@
       "ledriaDescription": "You gain a +{value} status bonus to Deception, Diplomacy, and Performance checks.",
       "rehgogDescription": "You gain scent as an imprecise sense with a range of 30 feet.",
       "holtrikDescription": "<p>Holtrik is etched on {shieldName}.</p><p>While you have this shield raised, you gain a +1 status bonus to AC.</p>",
+      "esvadirName": "Effect: Esvadir, Rune of Whetstones",
+      "pluunaName": "Effect: Pluuna, Rune of Illumination",
+      "esvadirDescription": "<p>Esvadir is etched on {strikeName}.</p><p>Strikes with this attack deal {value} persistent bleed damage.</p>",
+      "pluunaDescription": "<p>The rune sheds bright light for 20 feet and dim light for an additional 20 feet.</p><p>Creatures within the 20-foot aura take a −1 item penalty to Stealth checks.</p>",
+      "pluunaAuraPenaltyDescription": "While you are within Pluuna's 20-foot aura, you take a −1 item penalty to Stealth checks.",
       "syncFailed": "The passive rune effect could not be synchronized. It will be reconciled when an active GM is available."
     },
     "sendRuneToChatName": "Send {name} to chat",
