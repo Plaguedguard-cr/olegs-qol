@@ -136,6 +136,7 @@ const GUIDING_SHOT_MACRO_ID = "GuidShotMacro001";
 const GUIDING_SHOT_EFFECT_ID = "GuidShotEffect01";
 const GUIDING_SHOT_BONUS_EFFECT_ID = "GuidShotBonus001";
 const PLUUNA_STEALTH_PENALTY_EFFECT_ID = "PluunaStealth001";
+const YUDICI_AC_BONUS_EFFECT_ID = "YudiciACBonus001";
 const GUIDING_SHOT_ICON = `modules/${MODULE_ID}/assets/guiding-shot.svg`;
 const COMBAT_ACTIONS_MACRO_NAME = "Combat Actions";
 const COMBAT_ACTIONS_MACRO_ID = "ActionPf2eMenu01";
@@ -13227,6 +13228,7 @@ async function ensureEffectCompendium() {
         getGuidingShotBonusEffectSource(),
         getSharedStratagemEffectSource(),
         getPluunaStealthPenaltyEffectSource(),
+        getYudiciAcBonusEffectSource(),
     ];
     const index = await pack.getIndex();
     const missingSources = sources.filter(
@@ -13547,6 +13549,44 @@ function getPluunaStealthPenaltyEffectSource() {
             [MODULE_ID]: {
                 pluunaStealthPenaltyTemplate: {
                     feature: "runesmith.rune.pluuna",
+                },
+            },
+        },
+    };
+}
+
+function getYudiciAcBonusEffectSource() {
+    return {
+        _id: YUDICI_AC_BONUS_EFFECT_ID,
+        name: "Effect: Yudici AC Bonus",
+        type: "effect",
+        img: "systems/pf2e/icons/abilities/blue-rune-ancient.webp",
+        system: {
+            description: {
+                value: "<p>@Localize[OLEGSQOL.Runesmith.passiveEffects.yudiciAuraBonusDescription]</p>",
+                gm: "",
+            },
+            rules: [{
+                key: "FlatModifier",
+                selector: ["ac"],
+                slug: "yudici-ac-bonus",
+                type: "circumstance",
+                value: 1,
+            }],
+            slug: "effect-yudici-ac-bonus",
+            level: { value: 1 },
+            traits: { value: [], otherTags: [] },
+            duration: { value: -1, unit: "unlimited", expiry: null, sustained: false },
+            tokenIcon: { show: true },
+            unidentified: false,
+            fromSpell: false,
+            badge: null,
+            context: null,
+        },
+        flags: {
+            [MODULE_ID]: {
+                yudiciAcBonusTemplate: {
+                    feature: "runesmith.rune.yudici",
                 },
             },
         },

@@ -7,6 +7,8 @@ const MODULE_ID = "olegs-qol";
 const FLAG_KEY = "passiveRuneEffect";
 const PLUUNA_STEALTH_PENALTY_EFFECT_ID = "PluunaStealth001";
 const PLUUNA_STEALTH_PENALTY_EFFECT_UUID = `Compendium.${MODULE_ID}.effects.Item.${PLUUNA_STEALTH_PENALTY_EFFECT_ID}`;
+const YUDICI_AC_BONUS_EFFECT_ID = "YudiciACBonus001";
+const YUDICI_AC_BONUS_EFFECT_UUID = `Compendium.${MODULE_ID}.effects.Item.${YUDICI_AC_BONUS_EFFECT_ID}`;
 // Retained only to reconcile the invalid embedded Aura Effects created by the
 // previous implementation. New Pluuna applications never create this role.
 const PLUUNA_AURA_EFFECT_ROLE = "pluuna-aura-effect";
@@ -18,6 +20,8 @@ const SUPPORTED_CONTENT_IDS = new Set([
     "runesmith.rune.pluuna",
     "runesmith.rune.sertum",
     "runesmith.rune.tilus",
+    "runesmith.rune.ichelsu",
+    "runesmith.rune.yudici",
 ]);
 
 function isObject(value) {
@@ -149,6 +153,7 @@ async function resolveCarrier(application) {
             "runesmith.rune.pluuna",
             "runesmith.rune.sertum",
             "runesmith.rune.tilus",
+            "runesmith.rune.ichelsu",
         ].includes(application.contentId)) return null;
         const actor = await resolveUuid(application.targetUuid);
         return actor?.documentName === "Actor" ? { actor, item: null } : null;
@@ -159,6 +164,7 @@ async function resolveCarrier(application) {
         const actor = item?.actor ?? null;
         if (item?.documentName !== "Item" || actor?.documentName !== "Actor") return null;
         if (application.contentId === "runesmith.rune.holtrik" && item.type !== "shield") return null;
+        if (application.contentId === "runesmith.rune.yudici" && item.type !== "shield") return null;
         if (application.contentId === "runesmith.rune.esvadir" &&
             (item.type !== "weapon" || !matchesEtchDamageRequirement(getEtchTargetProfile(application.contentId), item))) return null;
         if (application.contentId === "runesmith.rune.pluuna" && item.type !== "armor") return null;
@@ -184,6 +190,8 @@ function effectNameKey(contentId) {
         "runesmith.rune.pluuna": "Runesmith.passiveEffects.pluunaName",
         "runesmith.rune.sertum": "Runesmith.passiveEffects.sertumName",
         "runesmith.rune.tilus": "Runesmith.passiveEffects.tilusName",
+        "runesmith.rune.ichelsu": "Runesmith.passiveEffects.ichelsuName",
+        "runesmith.rune.yudici": "Runesmith.passiveEffects.yudiciName",
     }[contentId] ?? null;
 }
 
@@ -298,6 +306,38 @@ function buildRules(application, sourceActor, carrier) {
                 value,
             }))];
         }
+        case "runesmith.rune.ichelsu":
+            return [{
+                key: "Sense",
+                selector: "see-invisibility",
+            }, {
+                key: "FlatModifier",
+                selector: ["perception", "will"],
+                slug: "ichelsu-rune-of-observation-illusions",
+                type: "status",
+                value: 2,
+                predicate: ["illusion"],
+            }, {
+                key: "ActiveEffectLike",
+                mode: "override",
+                path: "system.attributes.flanking.flankable",
+                value: false,
+            }];
+        case "runesmith.rune.yudici":
+            return [{
+                key: "Aura",
+                slug: "yudici-rune-of-remonstrance",
+                radius: 10,
+                traits: [],
+                predicate: ["self:shield:raised"],
+                effects: [{
+                    uuid: YUDICI_AC_BONUS_EFFECT_UUID,
+                    affects: "allies",
+                    events: ["enter"],
+                    removeOnExit: true,
+                    includesSelf: false,
+                }],
+            }];
         default:
             return [];
     }
@@ -339,6 +379,12 @@ function buildDescription(application, sourceActor, carrier, localize) {
             });
             return lore.length ? `${description}<p>${localize("Runesmith.passiveEffects.selectedLore", { lore: lore.map((entry) => escapeHtml(entry.label)).join(", ") })}</p>` : description;
         }
+        case "runesmith.rune.ichelsu":
+            return localize("Runesmith.passiveEffects.ichelsuDescription");
+        case "runesmith.rune.yudici":
+            return localize("Runesmith.passiveEffects.yudiciDescription", {
+                shieldName: carrier.item?.name ?? "",
+            });
         default:
             return "";
     }
