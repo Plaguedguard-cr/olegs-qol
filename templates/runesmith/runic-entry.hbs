@@ -73,7 +73,7 @@
                         {{#if unavailable}}<span class="olegs-qol-runic-entry__rune-lock" role="img" title="{{unavailableTitle}}" aria-label="{{unavailableAria}}"><i class="fa-solid fa-lock" aria-hidden="true"></i></span>{{/if}}
                         <div class="olegs-qol-runic-entry__row-actions" aria-label="{{../../i18n.runeActions}}">
                             {{#unless isDiacritic}}
-                            <button type="button" class="blue olegs-qol-runic-entry__row-action" disabled>{{../../i18n.trace}}</button>
+                            <button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-trace-rune data-olegs-qol-content-id="{{contentId}}" {{#unless canTrace}}disabled{{/unless}}>{{../../i18n.trace}}</button>
                             <button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-etch-rune data-olegs-qol-content-id="{{contentId}}" title="{{etchUnavailableTitle}}" aria-label="{{../../i18n.etch}}" {{#unless canEtch}}disabled{{/unless}}>{{../../i18n.etch}}</button>
                             <button type="button" class="blue olegs-qol-runic-entry__row-action" disabled>{{../../i18n.invoke}}</button>
                             {{/unless}}
@@ -122,8 +122,29 @@
     </section>
 
     <section class="olegs-qol-runic-entry__section" data-rune-state="traced" aria-labelledby="olegs-qol-traced-runes-title">
-        <header class="olegs-qol-runic-entry__section-header"><h4 id="olegs-qol-traced-runes-title">{{i18n.tracedRunes}}</h4></header>
-        <p class="olegs-qol-runic-entry__empty-state">{{i18n.noTracedRunes}}</p>
+        <header class="olegs-qol-runic-entry__section-header"><h4 id="olegs-qol-traced-runes-title">{{tracedRunesCount}}</h4></header>
+        {{#if hasTracedRunes}}
+        <ol class="olegs-qol-runic-entry__rune-list">
+            {{#each tracedRunes}}
+            <li class="olegs-qol-runic-entry__rune-row {{#if unknown}}olegs-qol-runic-entry__rune-row--unavailable{{/if}}">
+                {{#if record}}<button type="button" class="olegs-qol-runic-entry__rune-icon olegs-qol-runesmith-card-icon" data-olegs-qol-send-rune-card data-olegs-qol-traced-application-id="{{applicationId}}" data-olegs-qol-content-id="{{contentId}}" title="{{sendCardAria}}" aria-label="{{sendCardAria}}"><img src="{{img}}" alt="" aria-hidden="true"><i class="fa-solid fa-comment olegs-qol-runesmith-card-indicator" aria-hidden="true"></i></button>{{/if}}
+                <div class="olegs-qol-runic-entry__rune-main">
+                    {{#if record}}<button type="button" class="olegs-qol-runic-entry__rune-name" data-olegs-qol-toggle-rune-description data-olegs-qol-content-id="{{contentId}}" data-olegs-qol-description-key="{{applicationId}}" aria-expanded="false" aria-controls="{{descriptionId}}" title="{{../i18n.showRuneDescription}}" aria-label="{{../i18n.showRuneDescription}}"><i class="fa-solid fa-chevron-right olegs-qol-runic-entry__description-indicator" aria-hidden="true"></i>{{name}}</button>{{else}}<strong>{{name}}</strong>{{/if}}
+                    <span class="olegs-qol-runic-entry__etched-detail">{{../i18n.target}}: {{target}}</span>
+                    {{#if diacritic}}
+                    <div class="olegs-qol-runic-entry__diacritic">
+                        <span class="olegs-qol-runic-entry__diacritic-icon"><img src="modules/olegs-qol/assets/icons/runesmith-diacritic-traced.png" alt="" aria-hidden="true"></span>
+                        <span>{{diacritic.record.name}}</span>
+                        <div class="olegs-qol-runic-entry__diacritic-actions"><button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-replace-traced-diacritic data-olegs-qol-application-id="{{applicationId}}">{{../i18n.replaceDiacritic}}</button><button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-remove-traced-diacritic data-olegs-qol-application-id="{{applicationId}}">{{../i18n.removeDiacritic}}</button></div>
+                    </div>
+                    {{/if}}
+                </div>
+                <div class="olegs-qol-runic-entry__row-actions" aria-label="{{../i18n.runeActions}}">{{#if canAttachDiacritic}}<button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-attach-traced-diacritic data-olegs-qol-application-id="{{applicationId}}">{{../i18n.attachDiacritic}}</button>{{/if}}<button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-remove-traced data-olegs-qol-application-id="{{applicationId}}" title="{{../i18n.removeTracedRune}}" aria-label="{{../i18n.removeTracedRune}}">{{../i18n.remove}}</button></div>
+                {{#if record}}<div id="{{descriptionId}}" class="olegs-qol-runic-entry__rune-description" data-olegs-qol-rune-description="{{applicationId}}" hidden></div>{{/if}}
+            </li>
+            {{/each}}
+        </ol>
+        {{else}}<p class="olegs-qol-runic-entry__empty-state">{{i18n.noTracedRunes}}</p>{{/if}}
     </section>
 </section>
 {{/if}}

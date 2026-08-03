@@ -815,8 +815,6 @@
 .olegs-qol-etch__choices {
     display: grid;
     gap: 0.35rem;
-    max-height: 22rem;
-    overflow: auto;
 }
 
 .olegs-qol-etch__columns {
@@ -970,6 +968,7 @@
 }
 .olegs-qol-runic-entry__diacritic-icon { width: 1.35rem; height: 1.35rem; padding: 0; border: 0; background: transparent; }
 .olegs-qol-runic-entry__diacritic-icon img { width: 100%; height: 100%; object-fit: cover; }
+.olegs-qol-runic-entry__diacritic > span:nth-child(2) { min-width: 0; overflow-wrap: anywhere; }
 .olegs-qol-runic-entry__diacritic-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); justify-content: end; }
 .olegs-qol-runic-entry__diacritic-description { margin-top: var(--space-4); padding: var(--space-4) var(--space-6); border-left: 4px solid var(--color-pf-primary, #7a3131); border-radius: 2px; background: color-mix(in srgb, var(--bg) 80%, var(--color-pf-primary, #7a3131)); }
 .olegs-qol-runic-entry__diacritic-description header { display: grid; grid-template-columns: 1.5rem minmax(0, 1fr); gap: var(--space-3); align-items: center; margin-bottom: var(--space-3); }

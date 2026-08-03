@@ -69,6 +69,15 @@ function readEtched(actor) {
     return Array.isArray(etched) ? etched : [];
 }
 
+function readTraced(actor) {
+    const traced = actor?.flags?.[MODULE_ID]?.runesmith?.applications?.traced;
+    return Array.isArray(traced) ? traced : [];
+}
+
+function readApplications(actor, state) {
+    return state === "traced" ? readTraced(actor) : readEtched(actor);
+}
+
 function validApplication(application) {
     if (!application || typeof application !== "object" || Array.isArray(application) ||
         typeof application.applicationId !== "string" || typeof application.contentId !== "string" ||
@@ -427,6 +436,21 @@ function getDialog() {
     return foundry.appv1?.api?.Dialog ?? globalThis.Dialog ?? null;
 }
 
+function fitRunesmithApplicationDialog(dialog, root) {
+    requestAnimationFrame(() => {
+        if (!root?.isConnected || typeof dialog?.setPosition !== "function") return;
+        const app = root.closest(".app");
+        const content = root.closest(".window-content");
+        const viewportHeight = globalThis.innerHeight ?? document.documentElement?.clientHeight ?? 0;
+        if (!app || !content || viewportHeight <= 0) return;
+
+        const chromeHeight = app.offsetHeight - content.offsetHeight;
+        const maximumHeight = Math.max(0, viewportHeight - 32);
+        const contentHeight = content.scrollHeight;
+        dialog.setPosition({ height: Math.min(maximumHeight, Math.ceil(chromeHeight + contentHeight)) });
+    });
+}
+
 function choose(title, content, confirmLabel, read) {
     const Dialog = getDialog();
     if (!Dialog) {
@@ -448,17 +472,17 @@ async function resolveUuid(uuid) {
     try { return await fromUuid(uuid); } catch { return null; }
 }
 
-async function validateNewApplication(sourceActor, contentId, bearerActorUuid, bearerTokenUuid, targetKind, targetUuid, strikeId, targetLabel = null, configurationOptions = {}) {
+async function validateNewApplication(sourceActor, contentId, bearerActorUuid, bearerTokenUuid, targetKind, targetUuid, strikeId, targetLabel = null, configurationOptions = {}, applicationState = "etched") {
     if (!isRunesmith(sourceActor) || !canUpdate(sourceActor)) return { error: "noPermission" };
-    if (isRunesmithInActiveCombat(sourceActor)) return { error: "combatUnavailable" };
+    if (applicationState === "etched" && isRunesmithInActiveCombat(sourceActor)) return { error: "combatUnavailable" };
     const record = runeRegistry.get(contentId);
-    const maximum = getEtchedRunesMaximum(sourceActor);
-    if (!record || record.kind !== "rune" || record.level > (getRunesmithCharacterLevel(sourceActor) ?? 0) || !getKnownRunesmithContentIds(sourceActor).has(contentId) || maximum === null) return { error: "createFailed" };
+    const maximum = applicationState === "etched" ? getEtchedRunesMaximum(sourceActor) : null;
+    if (!record || record.kind !== "rune" || record.level > (getRunesmithCharacterLevel(sourceActor) ?? 0) || !getKnownRunesmithContentIds(sourceActor).has(contentId) || (applicationState === "etched" && maximum === null)) return { error: "createFailed" };
     if (targetKind === "custom") {
         const label = normalizeCustomTargetLabel(targetLabel);
         if (!isValidCustomTargetLabel(label) || bearerActorUuid !== null || bearerTokenUuid !== null || targetUuid !== null || strikeId !== null) return { error: "customTargetRequired" };
         const normalizedOptions = normalizePassiveConfiguration(contentId, configurationOptions, sourceActor);
-        if (PASSIVE_CONFIGURATION_IDS.has(contentId) && !normalizedOptions) return { error: "configurationRequired" };
+        if (applicationState === "etched" && PASSIVE_CONFIGURATION_IDS.has(contentId) && !normalizedOptions) return { error: "configurationRequired" };
         return { record, maximum, bearer: null, target: { kind: "custom", label }, bearerTokenUuid: null, options: normalizedOptions ?? {} };
     }
     const bearer = await resolveUuid(bearerActorUuid);
@@ -478,7 +502,7 @@ async function validateNewApplication(sourceActor, contentId, bearerActorUuid, b
     const target = targetOptions.find((option) => option.kind === targetKind && option.uuid === targetUuid && option.strikeId === strikeId);
     if (!target) return { error: "createFailed" };
     const normalizedOptions = normalizePassiveConfiguration(contentId, configurationOptions, sourceActor, bearer);
-    if (PASSIVE_CONFIGURATION_IDS.has(contentId) && !normalizedOptions) return { error: "configurationRequired" };
+    if (applicationState === "etched" && PASSIVE_CONFIGURATION_IDS.has(contentId) && !normalizedOptions) return { error: "configurationRequired" };
     return { record, maximum, bearer, target, bearerTokenUuid: bearerTokenUuid ?? null, options: normalizedOptions ?? {} };
 }
 
@@ -486,32 +510,34 @@ function nextSequence(applications) {
     return applications.reduce((maximum, application) => Math.max(maximum, Number.isInteger(application?.sequence) ? application.sequence : 0), 0) + 1;
 }
 
-async function saveApplication(actor, details, replaceId = null, onBeforeUpdate) {
-    const validation = await validateNewApplication(actor, details.contentId, details.bearerActorUuid, details.bearerTokenUuid, details.targetKind, details.targetUuid, details.strikeId, details.targetLabel, details.options);
+async function saveApplication(actor, details, replaceId = null, onBeforeUpdate, applicationState = "etched") {
+    const validation = await validateNewApplication(actor, details.contentId, details.bearerActorUuid, details.bearerTokenUuid, details.targetKind, details.targetUuid, details.strikeId, details.targetLabel, details.options, applicationState);
     if (validation.error) { ui.notifications.error(localize(["alliedCreatureForbidden", "customTargetRequired", "oppositionTargetRequired", "configurationRequired"].includes(validation.error) ? validation.error : `error.${validation.error}`)); return false; }
-    const current = readEtched(actor);
+    const current = readApplications(actor, applicationState);
     const usedSlots = getEtchedRunesUsedSlots(current);
-    if (usedSlots > validation.maximum) { ui.notifications.warn(localize("maximumEtchedRunesReached")); return false; }
+    if (applicationState === "etched" && usedSlots > validation.maximum) { ui.notifications.warn(localize("maximumEtchedRunesReached")); return false; }
     if (replaceId) {
         const oldest = current.filter(validApplication).sort((left, right) => left.sequence - right.sequence)[0];
         if (usedSlots !== validation.maximum || oldest?.applicationId !== replaceId) {
             ui.notifications.error(localize("error.createFailed"));
             return false;
         }
-    } else if (usedSlots >= validation.maximum) { ui.notifications.warn(localize("maximumEtchedRunesReached")); return false; }
+    } else if (applicationState === "etched" && usedSlots >= validation.maximum) { ui.notifications.warn(localize("maximumEtchedRunesReached")); return false; }
     const applications = current.filter((application) => application?.applicationId !== replaceId);
     applications.push({ applicationId: foundry.utils.randomID(), contentId: details.contentId, sequence: nextSequence(current), bearerActorUuid: validation.bearer?.uuid ?? null, bearerTokenUuid: validation.bearerTokenUuid, targetKind: details.targetKind, targetUuid: details.targetKind === "custom" ? null : details.targetUuid, strikeId: details.targetKind === "custom" ? null : details.strikeId, ...(details.targetKind === "custom" ? { targetLabel: validation.target.label } : {}), options: validation.options });
     const flags = foundry.utils.deepClone(actor.flags?.[MODULE_ID]?.runesmith ?? {});
-    flags.applications = { ...(flags.applications && typeof flags.applications === "object" ? flags.applications : {}), etched: applications };
-    try { const operationId = foundry.utils.randomID(); await onBeforeUpdate?.(actor, operationId); await actor.update({ [`flags.${MODULE_ID}.runesmith`]: flags }, { olegsQolRunesmithEtchedUpdate: true, olegsQolOperationId: operationId }); return true; }
-    catch (error) { console.error("Oleg's QoL | Failed to save etched rune.", error); ui.notifications.error(localize("error.createFailed")); return false; }
+    flags.applications = { ...(flags.applications && typeof flags.applications === "object" ? flags.applications : {}), [applicationState]: applications };
+    try { const operationId = foundry.utils.randomID(); await onBeforeUpdate?.(actor, operationId); await actor.update({ [`flags.${MODULE_ID}.runesmith`]: flags }, { olegsQolRunesmithApplicationUpdate: applicationState, olegsQolOperationId: operationId }); return true; }
+    catch (error) { console.error(`Oleg's QoL | Failed to save ${applicationState} rune.`, error); ui.notifications.error(localize("error.createFailed")); return false; }
 }
 
-export async function openEtchRunesmithRune({ actor, contentId, onChanged, onBeforeUpdate }) {
+async function openRunesmithRuneApplication({ actor, contentId, onChanged, onBeforeUpdate, applicationState = "etched" }) {
+    const tracing = applicationState === "traced";
     const record = runeRegistry.get(contentId);
     if (!isRunesmith(actor) || !canUpdate(actor) || !record || !["rune", "diacritic"].includes(record.kind) || record.level > (getRunesmithCharacterLevel(actor) ?? 0) || !getKnownRunesmithContentIds(actor).has(contentId)) { ui.notifications.error(localize("error.createFailed")); return; }
-    if (isRunesmithInActiveCombat(actor)) { ui.notifications.warn(localize("combatUnavailable")); return; }
+    if (!tracing && isRunesmithInActiveCombat(actor)) { ui.notifications.warn(localize("combatUnavailable")); return; }
     if (record.kind === "diacritic") {
+        if (tracing) { ui.notifications.error(localize("error.createFailed")); return; }
         await openDiacriticEtch({ actor, diacritic: record, onChanged, onBeforeUpdate });
         return;
     }
@@ -527,26 +553,31 @@ export async function openEtchRunesmithRune({ actor, contentId, onChanged, onBef
     let passiveOptions = {};
     let dialog;
     const render = async (root) => {
-        const current = readEtched(actor);
+        const current = readApplications(actor, applicationState);
         const usedSlots = getEtchedRunesUsedSlots(current);
-        const maximum = getEtchedRunesMaximum(actor) ?? 0;
+        const maximum = tracing ? null : getEtchedRunesMaximum(actor) ?? 0;
         const bearer = candidates[selectedBearer];
         const standardTarget = bearer?.targets?.[selectedTarget];
         const target = customSelected ? { kind: "custom", name: customLabel || localize("custom") } : standardTarget;
-        const configurationVisible = PASSIVE_CONFIGURATION_IDS.has(contentId) && Boolean(bearer || customSelected);
+        const configurationVisible = !tracing && PASSIVE_CONFIGURATION_IDS.has(contentId) && Boolean(bearer || customSelected);
         const configuration = getPassiveConfiguration(contentId, passiveOptions, bearer?.actor ?? null);
-        const configurationComplete = !PASSIVE_CONFIGURATION_IDS.has(contentId) || isPassiveConfigurationComplete(contentId, passiveOptions);
+        const configurationComplete = tracing || !PASSIVE_CONFIGURATION_IDS.has(contentId) || isPassiveConfigurationComplete(contentId, passiveOptions);
         const oldest = current.filter(validApplication).sort((left, right) => left.sequence - right.sequence)[0];
         const rows = candidates.map((candidate) => `<label class="olegs-qol-etch__choice ${candidate.targets.length ? "" : "is-disabled"}"><input type="radio" name="bearer" value="${candidate.index}" ${candidate.targets.length ? "" : "disabled"} ${selectedBearer === candidate.index ? "checked" : ""}><img src="${escapeHtml(candidate.actor.img)}" alt=""><span><strong>${escapeHtml(candidate.actor.name)}</strong><small>${escapeHtml(localize(candidate.source))} — ${escapeHtml(candidate.targets.length ? `${candidate.targets.length} ${localize("validTargets")}` : candidate.unavailable ?? localize("noValidApplicationTargets"))}</small></span></label>`).join("");
         const standardTargets = bearer?.targets?.map((entry, index) => `<label class="olegs-qol-etch__choice"><input type="radio" name="target" value="${index}" ${!customSelected && selectedTarget === index ? "checked" : ""}><img src="${escapeHtml(entry.img)}" alt=""><span><strong>${escapeHtml(entry.name)}</strong><small>${escapeHtml(entry.reason)}</small></span></label>`).join("") ?? "";
         const customTarget = `<section class="olegs-qol-etch__custom"><label class="olegs-qol-etch__choice olegs-qol-etch__choice--custom"><input type="radio" name="target" value="custom" ${customSelected ? "checked" : ""}><span class="olegs-qol-etch__choice-text"><strong>${escapeHtml(localize("custom"))}</strong><small>${escapeHtml(localize("customTargetHint"))}</small></span></label>${customSelected ? `<label class="olegs-qol-etch__custom-label"><span>${escapeHtml(localize("customTargetLabel"))}</span><input type="text" data-olegs-qol-custom-target maxlength="${CUSTOM_TARGET_MAX_LENGTH}" value="${escapeHtml(customLabel)}" placeholder="${escapeHtml(localize("customTargetPlaceholder"))}"></label>` : ""}</section>`;
-        root.innerHTML = `<div class="olegs-qol-etch"><p><strong>${escapeHtml(record.name)}</strong></p><div class="olegs-qol-etch__columns"><section><h3>${escapeHtml(localize("chooseBearer"))}</h3><div class="olegs-qol-etch__choices">${rows}</div></section><section><h3>${escapeHtml(localize("chooseApplicationTarget"))}</h3><div class="olegs-qol-etch__choices">${standardTargets || `<p>${escapeHtml(localize("noValidApplicationTargets"))}</p>`}</div></section></div>${customTarget}${configurationVisible ? passiveConfigurationHtml(contentId, actor, bearer?.actor ?? null, passiveOptions) : ""}<p>${escapeHtml(localize("bearer"))}: ${escapeHtml(bearer?.actor.name ?? "—")}<br>${escapeHtml(localize("target"))}: ${escapeHtml(target?.name ?? "—")}<br>${escapeHtml(localize("etchedRunesCount", { current: usedSlots, maximum }))}</p>${usedSlots === maximum && oldest ? `<p class="olegs-qol-etch__warning">${escapeHtml(localize("oldestRuneWillFade"))}</p>` : ""}<p><small>${escapeHtml(localize("etchingTimeReminder"))}</small></p><button type="button" class="olegs-qol-etch__submit" data-olegs-qol-etch-save ${!target || !configurationComplete || usedSlots > maximum ? "disabled" : ""}>${escapeHtml(usedSlots === maximum ? localize("replaceOldestAndEtch") : localize("etch"))}</button></div>`;
+        const summary = `<p>${escapeHtml(localize("bearer"))}: ${escapeHtml(bearer?.actor.name ?? "—")}<br>${escapeHtml(localize("target"))}: ${escapeHtml(target?.name ?? "—")}${tracing ? "" : `<br>${escapeHtml(localize("etchedRunesCount", { current: usedSlots, maximum }))}`}</p>`;
+        const etchDetails = !tracing && usedSlots === maximum && oldest ? `<p class="olegs-qol-etch__warning">${escapeHtml(localize("oldestRuneWillFade"))}</p>` : "";
+        const etchReminder = tracing ? "" : `<p><small>${escapeHtml(localize("etchingTimeReminder"))}</small></p>`;
+        const submitDisabled = !target || !configurationComplete || (!tracing && usedSlots > maximum);
+        const submitLabel = tracing ? localize("trace") : usedSlots === maximum ? localize("replaceOldestAndEtch") : localize("etch");
+        root.innerHTML = `<div class="olegs-qol-etch"><p><strong>${escapeHtml(record.name)}</strong></p><div class="olegs-qol-etch__columns"><section><h3>${escapeHtml(localize("chooseBearer"))}</h3><div class="olegs-qol-etch__choices">${rows}</div></section><section><h3>${escapeHtml(localize("chooseApplicationTarget"))}</h3><div class="olegs-qol-etch__choices">${standardTargets || `<p>${escapeHtml(localize("noValidApplicationTargets"))}</p>`}</div></section></div>${customTarget}${configurationVisible ? passiveConfigurationHtml(contentId, actor, bearer?.actor ?? null, passiveOptions) : ""}${summary}${etchDetails}${etchReminder}<button type="button" class="olegs-qol-etch__submit" data-olegs-qol-etch-save ${submitDisabled ? "disabled" : ""}>${escapeHtml(submitLabel)}</button></div>`;
         if (customSelected && !isValidCustomTargetLabel(customLabel)) root.querySelector("[data-olegs-qol-etch-save]").disabled = true;
         root.querySelectorAll('input[name="bearer"]').forEach((input) => input.addEventListener("change", () => { selectedBearer = Number(input.value); selectedTarget = null; customSelected = false; if (PASSIVE_CONFIGURATION_IDS.has(contentId)) passiveOptions = { passive: { ...(configuration ?? {}), loreTargets: normalizeLoreTargets(configuration?.loreTargets, candidates[selectedBearer]?.actor ?? null) } }; void render(root); }));
         root.querySelectorAll('input[name="target"]').forEach((input) => input.addEventListener("change", () => { if (input.value === "custom") { customSelected = true; selectedTarget = null; } else { customSelected = false; selectedTarget = Number(input.value); } void render(root); }));
         const refreshSubmitState = () => {
             const save = root.querySelector("[data-olegs-qol-etch-save]");
-            if (save) save.disabled = !target || !isValidCustomTargetLabel(customSelected ? customLabel : "valid") || !isPassiveConfigurationComplete(contentId, passiveOptions) || usedSlots > maximum;
+            if (save) save.disabled = !target || !isValidCustomTargetLabel(customSelected ? customLabel : "valid") || !configurationComplete || (!tracing && usedSlots > maximum);
         };
         root.querySelector("[data-olegs-qol-custom-target]")?.addEventListener("input", (event) => { customLabel = event.currentTarget.value; refreshSubmitState(); });
         root.querySelector("[data-olegs-qol-tilus-language]")?.addEventListener("change", (event) => { const currentConfiguration = getPassiveConfiguration(contentId, passiveOptions, bearer?.actor ?? null) ?? {}; passiveOptions = { passive: { ...currentConfiguration, languageSlug: event.currentTarget.value, loreTargets: normalizeLoreTargets(currentConfiguration.loreTargets, bearer?.actor ?? null) } }; refreshSubmitState(); });
@@ -557,12 +588,21 @@ export async function openEtchRunesmithRune({ actor, contentId, onChanged, onBef
             const detail = customSelected
                 ? { contentId, bearerActorUuid: null, bearerTokenUuid: null, targetKind: "custom", targetUuid: null, strikeId: null, targetLabel: customLabel, options: passiveOptions }
                 : { contentId, bearerActorUuid: bearer.actor.uuid, bearerTokenUuid: bearer.token?.uuid ?? null, targetKind: target.kind, targetUuid: target.uuid, strikeId: target.strikeId, options: passiveOptions };
-            if (await saveApplication(actor, detail, usedSlots === maximum ? oldest?.applicationId : null, onBeforeUpdate)) { await onChanged?.(actor); await dialog.close(); }
+            if (await saveApplication(actor, detail, !tracing && usedSlots === maximum ? oldest?.applicationId : null, onBeforeUpdate, applicationState)) { await onChanged?.(actor); await dialog.close(); }
             else { selectedTarget = null; await render(root); }
         });
+        fitRunesmithApplicationDialog(dialog, root);
     };
-    dialog = new Dialog({ title: localize("confirmEtching"), content: '<div class="olegs-qol-etch-root"></div>', buttons: { cancel: { label: game.i18n.localize("OLEGSQOL.common.cancel") } }, render: (html) => { void render(html?.[0]?.querySelector(".olegs-qol-etch-root") ?? html.querySelector(".olegs-qol-etch-root")); } });
+    dialog = new Dialog({ title: localize(tracing ? "confirmTrace" : "confirmEtching"), content: '<div class="olegs-qol-etch-root"></div>', buttons: { cancel: { label: game.i18n.localize("OLEGSQOL.common.cancel") } }, render: (html) => { void render(html?.[0]?.querySelector(".olegs-qol-etch-root") ?? html.querySelector(".olegs-qol-etch-root")); } });
     dialog.render(true);
+}
+
+export async function openEtchRunesmithRune(options) {
+    return openRunesmithRuneApplication({ ...options, applicationState: "etched" });
+}
+
+export async function openTraceRunesmithRune(options) {
+    return openRunesmithRuneApplication({ ...options, applicationState: "traced" });
 }
 
 export async function configureEtchedRunesmithApplication({ actor, applicationId, onChanged, onBeforeUpdate }) {
@@ -665,8 +705,8 @@ async function displayName(uuid, fallback) {
     return document?.name ?? fallback;
 }
 
-async function getEtchedBaseCandidates(actor, diacritic, replacingApplicationId = null) {
-    const applications = readEtched(actor);
+async function getEtchedBaseCandidates(actor, diacritic, replacingApplicationId = null, applicationState = "etched") {
+    const applications = readApplications(actor, applicationState);
     const candidates = [];
     for (const application of applications) {
         if (!validApplication(application)) continue;
@@ -697,19 +737,19 @@ function diacriticChoiceContent(diacritic, candidates, titleKey) {
     return `<div class="olegs-qol-etch"><p><strong>${escapeHtml(diacritic.name)}</strong></p><h3>${escapeHtml(localize(titleKey))}</h3><div class="olegs-qol-etch__choices">${rows}</div></div>`;
 }
 
-async function updateAttachedDiacritic({ actor, baseApplicationId, diacriticContentId, replacing = false, onChanged, onBeforeUpdate }) {
-    const operationKey = `${actor?.uuid}:${baseApplicationId}`;
+async function updateAttachedDiacritic({ actor, baseApplicationId, diacriticContentId, replacing = false, onChanged, onBeforeUpdate, applicationState = "etched" }) {
+    const operationKey = `${actor?.uuid}:${applicationState}:${baseApplicationId}`;
     if (changingDiacritics.has(operationKey)) return false;
     changingDiacritics.add(operationKey);
     try {
-        if (!isRunesmith(actor) || !canUpdate(actor) || isRunesmithInActiveCombat(actor)) return false;
+        if (!isRunesmith(actor) || !canUpdate(actor) || (applicationState === "etched" && isRunesmithInActiveCombat(actor))) return false;
         const diacritic = runeRegistry.get(diacriticContentId);
         if (!diacritic || diacritic.kind !== "diacritic" || !isDiacriticContentId(diacriticContentId) ||
             !getKnownRunesmithContentIds(actor).has(diacriticContentId) || diacritic.level > (getRunesmithCharacterLevel(actor) ?? 0)) {
             ui.notifications.error(localize("error.createFailed"));
             return false;
         }
-        const current = readEtched(actor);
+        const current = readApplications(actor, applicationState);
         const index = current.findIndex((application) => application?.applicationId === baseApplicationId);
         const application = current[index];
         if (!validApplication(application)) { ui.notifications.error(localize("error.createFailed")); return false; }
@@ -724,7 +764,7 @@ async function updateAttachedDiacritic({ actor, baseApplicationId, diacriticCont
             : current;
         const compatibility = getDiacriticCompatibility(diacritic, { ...baseRune, ...application, diacritic: null }, compatibilityApplications);
         if (!compatibility.compatible) { ui.notifications.warn(localize("incompatibleDiacritic")); return false; }
-        if (!replacing && getEtchedRunesUsedSlots(current) >= (getEtchedRunesMaximum(actor) ?? 0)) {
+        if (applicationState === "etched" && !replacing && getEtchedRunesUsedSlots(current) >= (getEtchedRunesMaximum(actor) ?? 0)) {
             ui.notifications.warn(localize("maximumEtchedRunesReached"));
             return false;
         }
@@ -732,14 +772,14 @@ async function updateAttachedDiacritic({ actor, baseApplicationId, diacriticCont
             ? { ...entry, diacritic: { applicationId: foundry.utils.randomID(), contentId: diacriticContentId } }
             : entry);
         const flags = foundry.utils.deepClone(actor.flags?.[MODULE_ID]?.runesmith ?? {});
-        flags.applications = { ...(flags.applications && typeof flags.applications === "object" ? flags.applications : {}), etched: next };
+        flags.applications = { ...(flags.applications && typeof flags.applications === "object" ? flags.applications : {}), [applicationState]: next };
         const operationId = foundry.utils.randomID();
         await onBeforeUpdate?.(actor, operationId);
-        await actor.update({ [`flags.${MODULE_ID}.runesmith`]: flags }, { olegsQolRunesmithEtchedUpdate: true, olegsQolOperationId: operationId });
+        await actor.update({ [`flags.${MODULE_ID}.runesmith`]: flags }, { olegsQolRunesmithApplicationUpdate: applicationState, olegsQolOperationId: operationId });
         await onChanged?.(actor);
         return true;
     } catch (error) {
-        console.error("Oleg's QoL | Failed to update etched rune diacritic.", error);
+        console.error(`Oleg's QoL | Failed to update ${applicationState} rune diacritic.`, error);
         ui.notifications.error(localize("error.createFailed"));
         return false;
     } finally {
@@ -754,6 +794,57 @@ async function openDiacriticEtch({ actor, diacritic, onChanged, onBeforeUpdate }
     const applicationId = await choose(localize("attachDiacritic"), diacriticChoiceContent(diacritic, candidates, "chooseEtchedRune"), localize("attachDiacritic"), (root) => root.querySelector('input[name="base-application"]:checked')?.value ?? null);
     if (!applicationId) return;
     await updateAttachedDiacritic({ actor, baseApplicationId: applicationId, diacriticContentId: diacritic.contentId, onChanged, onBeforeUpdate });
+}
+
+async function chooseTracedRunesmithDiacritic({ actor, baseApplicationId, onChanged, onBeforeUpdate, replacing = false }) {
+    if (!isRunesmith(actor) || !canUpdate(actor)) { ui.notifications.error(localize("error.noPermission")); return; }
+    const application = readTraced(actor).find((entry) => entry?.applicationId === baseApplicationId);
+    if (!validApplication(application) || (replacing ? !validAttachedDiacritic(application.diacritic) : validAttachedDiacritic(application.diacritic))) { ui.notifications.error(localize("error.createFailed")); return; }
+    if (!validateDiacriticCompatibility(runeRegistry.getAll())) { ui.notifications.error(localize("error.createFailed")); return; }
+    const known = getKnownRunesmithContentIds(actor);
+    const level = getRunesmithCharacterLevel(actor) ?? 0;
+    const currentId = replacing ? application.diacritic.contentId : null;
+    const candidates = (await Promise.all(runeRegistry.getByKind("diacritic")
+        .filter((record) => record.contentId !== currentId && known.has(record.contentId) && record.level <= level)
+        .map(async (record) => ({ record, candidates: await getEtchedBaseCandidates(actor, record, replacing ? baseApplicationId : null, "traced") }))))
+        .filter((entry) => entry.candidates.some((candidate) => candidate.application.applicationId === baseApplicationId))
+        .map((entry) => entry.record);
+    if (!candidates.length) { ui.notifications.warn(localize("noCompatibleKnownDiacritics")); return; }
+    const actionKey = replacing ? "replaceDiacritic" : "attachDiacritic";
+    const content = `<div class="olegs-qol-etch"><h3>${escapeHtml(localize(actionKey))}</h3><div class="olegs-qol-etch__choices">${candidates.map((record) => `<label class="olegs-qol-etch__choice"><input type="radio" name="diacritic" value="${escapeHtml(record.contentId)}"><img src="${escapeHtml(record.img)}" alt=""><span><strong>${escapeHtml(record.name)}</strong></span></label>`).join("")}</div></div>`;
+    const contentId = await choose(localize(actionKey), content, localize(actionKey), (root) => root.querySelector('input[name="diacritic"]:checked')?.value ?? null);
+    if (!contentId) return;
+    await updateAttachedDiacritic({ actor, baseApplicationId, diacriticContentId: contentId, replacing, onChanged, onBeforeUpdate, applicationState: "traced" });
+}
+
+export async function attachTracedRunesmithDiacritic(options) {
+    return chooseTracedRunesmithDiacritic({ ...options, replacing: false });
+}
+
+export async function replaceTracedRunesmithDiacritic(options) {
+    return chooseTracedRunesmithDiacritic({ ...options, replacing: true });
+}
+
+export async function removeTracedRunesmithDiacritic({ actor, baseApplicationId, onChanged, onBeforeUpdate }) {
+    const operationKey = `${actor?.uuid}:traced:${baseApplicationId}`;
+    if (changingDiacritics.has(operationKey)) return;
+    changingDiacritics.add(operationKey);
+    try {
+        if (!isRunesmith(actor) || !canUpdate(actor)) { ui.notifications.error(localize("error.noPermission")); return; }
+        const current = readTraced(actor);
+        const index = current.findIndex((entry) => entry?.applicationId === baseApplicationId);
+        if (index < 0 || !validAttachedDiacritic(current[index]?.diacritic)) { ui.notifications.error(localize("error.removeTracedFailed")); return; }
+        const next = current.map((entry, entryIndex) => entryIndex === index ? (() => { const copy = { ...entry }; delete copy.diacritic; return copy; })() : entry);
+        const flags = foundry.utils.deepClone(actor.flags?.[MODULE_ID]?.runesmith ?? {});
+        flags.applications = { ...(flags.applications && typeof flags.applications === "object" ? flags.applications : {}), traced: next };
+        const operationId = foundry.utils.randomID();
+        await onBeforeUpdate?.(actor, operationId);
+        await actor.update({ [`flags.${MODULE_ID}.runesmith`]: flags }, { olegsQolRunesmithApplicationUpdate: "traced", olegsQolOperationId: operationId });
+        await onChanged?.(actor);
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to remove traced rune diacritic.", error);
+        ui.notifications.error(localize("error.removeTracedFailed"));
+    } finally { changingDiacritics.delete(operationKey); }
 }
 
 export async function replaceEtchedRunesmithDiacritic({ actor, baseApplicationId, onChanged, onBeforeUpdate }) {
@@ -851,6 +942,66 @@ export async function getEtchedRunesmithEntries(actor) {
         });
     }
     return entries;
+}
+
+export async function getTracedRunesmithEntries(actor) {
+    const entries = [];
+    for (const application of readTraced(actor).slice().sort((left, right) => (left?.sequence ?? 0) - (right?.sequence ?? 0))) {
+        if (!validApplication(application)) {
+            warnOnce("Invalid", application?.applicationId ?? "unknown", { actorUuid: actor?.uuid, application });
+            entries.push({ applicationId: application?.applicationId ?? foundry.utils.randomID(), unknown: true, name: localize("unknownTracedRune"), target: localize("missingTarget"), descriptionId: `olegs-qol-traced-description-${application?.applicationId ?? foundry.utils.randomID()}` });
+            continue;
+        }
+        const record = runeRegistry.get(application.contentId);
+        const bearerActor = application.targetKind === "custom" ? null : await resolveUuid(application.bearerActorUuid);
+        let target = localize("missingTarget");
+        if (application.targetKind === "custom") target = application.targetLabel;
+        else if (application.targetKind === "creature") target = localize("body");
+        else if (application.targetKind === "strike") {
+            target = getPreparedUnarmedStrikes(bearerActor).find((strike) => strike.id === application.strikeId && strike.itemUuid === application.targetUuid)?.name ?? localize("missingTarget");
+        } else target = await displayName(application.targetUuid, localize("missingTarget"));
+        const attached = validAttachedDiacritic(application.diacritic) ? runeRegistry.get(application.diacritic.contentId) : null;
+        if (application.diacritic && !attached) warnOnce("Missing diacritic", application.applicationId, { actorUuid: actor?.uuid, applicationId: application.applicationId, diacritic: application.diacritic });
+        entries.push({
+            ...application,
+            record,
+            baseRune: record,
+            baseApplicationId: application.applicationId,
+            diacritic: application.diacritic && typeof application.diacritic === "object"
+                ? { ...application.diacritic, contentId: typeof application.diacritic.contentId === "string" ? application.diacritic.contentId : "", record: attached ?? { name: localize("missingRuneData"), img: "" }, sendCardAria: localize("sendRuneToChatName", { name: attached?.name ?? localize("missingRuneData") }) }
+                : null,
+            img: attached ? `modules/${MODULE_ID}/assets/icons/runesmith-rune-diacritic-traced.png` : `modules/${MODULE_ID}/assets/icons/runesmith-rune-traced.png`,
+            compositeName: attached ? getCompositeRuneName(record, attached) ?? localize("missingRuneData") : record?.name ?? localize("unknownTracedRune"),
+            name: attached ? getCompositeRuneName(record, attached) ?? localize("missingRuneData") : record?.name ?? localize("unknownTracedRune"),
+            sendCardAria: attached || application.diacritic
+                ? localize("sendCompositeRuneToChat", { name: attached ? getCompositeRuneName(record, attached) ?? localize("missingRuneData") : localize("missingRuneData") })
+                : localize("sendRuneToChatName", { name: record?.name ?? localize("unknownTracedRune") }),
+            target,
+            unknown: !record,
+            canAttachDiacritic: Boolean(record && !validAttachedDiacritic(application.diacritic)),
+            descriptionId: `olegs-qol-traced-description-${application.applicationId}`,
+        });
+    }
+    return entries;
+}
+
+export async function removeTracedRunesmithApplication({ actor, applicationId, onChanged, onBeforeUpdate }) {
+    if (removingApplications.has(applicationId)) return;
+    if (actor?.type !== "character" || !isRunesmith(actor) || !canUpdate(actor)) { ui.notifications.error(localize("error.noPermission")); return; }
+    const latest = readTraced(actor);
+    if (!latest.some((entry) => entry?.applicationId === applicationId)) { ui.notifications.error(localize("error.removeTracedFailed")); return; }
+    removingApplications.add(applicationId);
+    const flags = foundry.utils.deepClone(actor.flags?.[MODULE_ID]?.runesmith ?? {});
+    flags.applications = { ...(flags.applications && typeof flags.applications === "object" ? flags.applications : {}), traced: latest.filter((entry) => entry?.applicationId !== applicationId) };
+    try {
+        const operationId = foundry.utils.randomID();
+        await onBeforeUpdate?.(actor, operationId);
+        await actor.update({ [`flags.${MODULE_ID}.runesmith`]: flags }, { olegsQolRunesmithApplicationUpdate: "traced", olegsQolOperationId: operationId });
+        await onChanged?.(actor);
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to remove traced rune.", error);
+        ui.notifications.error(localize("error.removeTracedFailed"));
+    } finally { removingApplications.delete(applicationId); }
 }
 
 export async function removeEtchedRunesmithApplication({ actor, applicationId, onChanged, onBeforeUpdate }) {

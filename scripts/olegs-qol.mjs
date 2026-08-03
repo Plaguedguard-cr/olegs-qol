@@ -12,14 +12,20 @@ import {
 } from "./runesmith/repertoire-app.mjs";
 import {
     canEtchRunesmithRune,
+    attachTracedRunesmithDiacritic,
     configureEtchedRunesmithApplication,
     getEtchedRunesMaximum,
     getEtchedRunesUsedSlots,
     getEtchedRunesmithEntries,
+    getTracedRunesmithEntries,
     isRunesmithInActiveCombat,
     openEtchRunesmithRune,
+    openTraceRunesmithRune,
     removeEtchedRunesmithDiacritic,
     removeEtchedRunesmithApplication,
+    removeTracedRunesmithApplication,
+    removeTracedRunesmithDiacritic,
+    replaceTracedRunesmithDiacritic,
     replaceEtchedRunesmithDiacritic,
 } from "./runesmith/etched-runes.mjs";
 import {
@@ -724,6 +730,7 @@ async function getKnownRunicEntryGroups(actor) {
                 level: record.level,
             }),
             canEtch: canEtchRunesmithRune(actor, record),
+            canTrace: record.kind === "rune" && !unavailable && Boolean(game.user?.isGM || actor?.isOwner),
             etchUnavailableTitle: isRunesmithInActiveCombat(actor)
                 ? localizeModule("Runesmith.combatUnavailable")
                 : localizeModule("Runesmith.runeUnavailableCurrentLevel"),
@@ -906,11 +913,14 @@ function refreshRunicEntryCombatState() {
     }
 }
 
-function bindRunicEntryRuneInteractions(root, actor, groups, etchedEntries = []) {
+function bindRunicEntryRuneInteractions(root, actor, groups, etchedEntries = [], tracedEntries = []) {
     const recordsByDescriptionKey = new Map(
         groups.flatMap((group) =>
             group.records.map((record) => [record.contentId, record])
         ).concat(etchedEntries.filter((entry) => entry.record).map((entry) => [
+            entry.applicationId,
+            { baseRune: entry.record, diacritic: entry.diacritic?.record ?? null },
+        ])).concat(tracedEntries.filter((entry) => entry.record).map((entry) => [
             entry.applicationId,
             { baseRune: entry.record, diacritic: entry.diacritic?.record ?? null },
         ]))
@@ -1023,15 +1033,17 @@ function bindRunicEntryRuneInteractions(root, actor, groups, etchedEntries = [])
         button.addEventListener("click", (event) => {
             event.preventDefault();
             event.stopPropagation();
-            const etchedEntry = button.dataset.olegsQolEtchedApplicationId
+            const applicationId = button.dataset.olegsQolEtchedApplicationId ?? button.dataset.olegsQolTracedApplicationId;
+            const applicationEntry = applicationId
                 ? etchedEntries.find((entry) => entry.applicationId === button.dataset.olegsQolEtchedApplicationId)
+                    ?? tracedEntries.find((entry) => entry.applicationId === button.dataset.olegsQolTracedApplicationId)
                 : null;
-            if (etchedEntry?.diacritic) {
+            if (applicationEntry?.diacritic) {
                 void sendRunesmithCompositeRuneCardToChat({
                     actor,
-                    baseRune: etchedEntry.baseRune,
-                    diacritic: etchedEntry.diacritic.record,
-                    compositeName: etchedEntry.compositeName,
+                    baseRune: applicationEntry.baseRune,
+                    diacritic: applicationEntry.diacritic.record,
+                    compositeName: applicationEntry.compositeName,
                 });
             } else {
                 const record = runeRegistry.get(button.dataset.olegsQolContentId);
@@ -1049,6 +1061,14 @@ function bindRunicEntryRuneInteractions(root, actor, groups, etchedEntries = [])
             void openEtchRunesmithRune({ actor, contentId: button.dataset.olegsQolContentId, onChanged: refreshRunicEntryForActor, onBeforeUpdate: captureRunicEntrySheetState });
         });
     });
+    root.querySelectorAll("[data-olegs-qol-trace-rune]").forEach((button) => {
+        if (button.dataset.olegsQolBound === "true") return;
+        button.dataset.olegsQolBound = "true";
+        button.addEventListener("click", (event) => {
+            event.preventDefault();
+            void openTraceRunesmithRune({ actor, contentId: button.dataset.olegsQolContentId, onChanged: refreshRunicEntryForActor, onBeforeUpdate: captureRunicEntrySheetState });
+        });
+    });
     root.querySelectorAll("[data-olegs-qol-remove-etched]").forEach((button) => {
         if (button.dataset.olegsQolBound === "true") return;
         button.dataset.olegsQolBound = "true";
@@ -1058,6 +1078,37 @@ function bindRunicEntryRuneInteractions(root, actor, groups, etchedEntries = [])
             button.disabled = true;
             try {
                 await removeEtchedRunesmithApplication({ actor, applicationId: button.dataset.olegsQolApplicationId, onChanged: refreshRunicEntryForActor, onBeforeUpdate: captureRunicEntrySheetState });
+            } finally {
+                if (button.isConnected) button.disabled = false;
+            }
+        });
+    });
+    root.querySelectorAll("[data-olegs-qol-remove-traced]").forEach((button) => {
+        if (button.dataset.olegsQolBound === "true") return;
+        button.dataset.olegsQolBound = "true";
+        button.addEventListener("click", async (event) => {
+            event.preventDefault();
+            if (button.disabled) return;
+            button.disabled = true;
+            try {
+                await removeTracedRunesmithApplication({ actor, applicationId: button.dataset.olegsQolApplicationId, onChanged: refreshRunicEntryForActor, onBeforeUpdate: captureRunicEntrySheetState });
+            } finally {
+                if (button.isConnected) button.disabled = false;
+            }
+        });
+    });
+    root.querySelectorAll("[data-olegs-qol-attach-traced-diacritic], [data-olegs-qol-remove-traced-diacritic], [data-olegs-qol-replace-traced-diacritic]").forEach((button) => {
+        if (button.dataset.olegsQolBound === "true") return;
+        button.dataset.olegsQolBound = "true";
+        button.addEventListener("click", async (event) => {
+            event.preventDefault();
+            if (button.disabled) return;
+            button.disabled = true;
+            try {
+                const options = { actor, baseApplicationId: button.dataset.olegsQolApplicationId, onChanged: refreshRunicEntryForActor, onBeforeUpdate: captureRunicEntrySheetState };
+                if (button.matches("[data-olegs-qol-attach-traced-diacritic]")) await attachTracedRunesmithDiacritic(options);
+                else if (button.matches("[data-olegs-qol-replace-traced-diacritic]")) await replaceTracedRunesmithDiacritic(options);
+                else await removeTracedRunesmithDiacritic(options);
             } finally {
                 if (button.isConnected) button.disabled = false;
             }
@@ -1131,11 +1182,13 @@ async function injectRunicEntry(sheet, html) {
 
     let knownRunes = null;
     let etchedRunes = [];
+    let tracedRunes = [];
     let hideEmptyRunicLevels = false;
     if (entryEnabled) {
         hideEmptyRunicLevels = getHideEmptyRunicLevels();
         knownRunes = await getKnownRunicEntryGroups(sheet.actor);
         etchedRunes = await getEtchedRunesmithEntries(sheet.actor);
+        tracedRunes = await getTracedRunesmithEntries(sheet.actor);
         const etchedMaximum = getEtchedRunesMaximum(sheet.actor) ?? 0;
         Object.assign(context, {
             classDC: getRunicEntryClassDC(sheet.actor),
@@ -1160,6 +1213,11 @@ async function injectRunicEntry(sheet, html) {
             etchedRunesCount: localizeModule("Runesmith.etchedRunesCount", {
                 current: getEtchedRunesUsedSlots(sheet.actor.flags?.[MODULE_ID]?.runesmith?.applications?.etched),
                 maximum: etchedMaximum,
+            }),
+            tracedRunes,
+            hasTracedRunes: tracedRunes.length > 0,
+            tracedRunesCount: localizeModule("Runesmith.tracedRunesCount", {
+                current: tracedRunes.length,
             }),
         });
     }
@@ -1207,7 +1265,8 @@ async function injectRunicEntry(sheet, html) {
             inserted,
             sheet.actor,
             knownRunes.groups,
-            etchedRunes
+            etchedRunes,
+            tracedRunes
         );
     }
     bindRunicEntryVisibilityControls(inserted, sheet, sheet.actor);
