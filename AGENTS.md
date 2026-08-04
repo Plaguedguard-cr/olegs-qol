@@ -208,11 +208,19 @@ After every JavaScript change:
 7. Confirm hooks and socket listeners remain registered exactly once.
 
 8. Do not claim successful PF2e 8.4.0 compatibility before live Foundry testing.
-Не пытайся импортировать runtime-модули Foundry через обычный Node.js для проверки загрузки.
 
-Для JavaScript/MJS используй только:
-- `node --check <file>` для синтаксической проверки;
-- существующие статические проверки проекта;
-- живой тест внутри Foundry для runtime-поведения.
+## Foundry Runtime Module Checks
 
-Ошибка отсутствующего глобального `foundry`, `game`, `Hooks` или других Foundry globals при запуске через Node не является полезной проверкой и не должна повторяться.
+Do not import Foundry VTT runtime modules with ordinary Node.js as a loading or smoke test.
+
+Files that depend on Foundry globals such as `foundry`, `game`, `Hooks`, `canvas`, `ui`, or `CONFIG` are expected to fail when executed outside Foundry. Such imports may also stall while loading dependency chains and do not provide a useful validation result.
+
+For JavaScript and MJS files:
+
+- Use `node --check <file>` for syntax validation.
+- Use the project’s existing static checks and test commands where applicable.
+- Validate runtime behavior through a live test inside Foundry VTT.
+- Do not repeat a Node.js runtime import after it fails because a Foundry global is unavailable.
+- Do not create extensive mocks of the Foundry environment unless the task explicitly requires dedicated automated tests.
+
+An error caused only by a missing Foundry global is an expected environment limitation, not evidence of a syntax error or broken module.
