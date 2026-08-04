@@ -42,6 +42,10 @@
     "packMissing": "The {pack} compendium could not be found. Reinstall the module.",
     "packRestoreFailed": "The {pack} compendium is incomplete and could not be restored automatically."
   },
+  "pf2eCompatibility": {
+    "older": "Oleg's QoL targets PF2e 8.4.x. An older version is installed: {version}.",
+    "newer": "Oleg's QoL has been tested with PF2e 8.4.x. Compatibility with version {version} has not yet been verified."
+  },
   "checkResult": {
     "publicText": "Well, sir, you are quite the fool!"
   },

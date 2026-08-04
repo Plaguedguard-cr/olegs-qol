@@ -224,3 +224,10 @@ For JavaScript and MJS files:
 - Do not create extensive mocks of the Foundry environment unless the task explicitly requires dedicated automated tests.
 
 An error caused only by a missing Foundry global is an expected environment limitation, not evidence of a syntax error or broken module.
+
+## Foundry V15 Preparation
+
+- The target runtime remains Foundry VTT 14 until explicitly changed.
+- Prefer current namespaced Foundry V14 APIs over deprecated globals; do not add Application V1 dependencies.
+- Do not claim Foundry V15 compatibility without a live test on an actual V15 build and a compatible PF2e release.
+- Compatibility warnings from PF2e, core, or other modules are out of scope unless Oleg's QoL appears in the stack.

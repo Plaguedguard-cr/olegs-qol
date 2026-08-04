@@ -38,6 +38,12 @@ function escapeHtml(value) {
     })[character]);
 }
 
+function getApplicationElement(value) {
+    if (value instanceof HTMLElement) return value;
+    if (value?.[0] instanceof HTMLElement) return value[0];
+    return null;
+}
+
 function isRunesmith(actor) {
     const primaryClass = actor?.type === "character" ? actor.class : null;
     return primaryClass?.type === "class" && primaryClass.actor === actor &&
@@ -467,7 +473,7 @@ function choose(title, content, confirmLabel, read) {
         let completed = false;
         const finish = (value) => { if (!completed) { completed = true; resolve(value); } };
         new Dialog({ title, content, buttons: {
-            confirm: { label: confirmLabel, callback: (html) => finish(read(html?.[0] ?? html)) },
+            confirm: { label: confirmLabel, callback: (html) => finish(read(getApplicationElement(html))) },
             cancel: { label: game.i18n.localize("OLEGSQOL.common.cancel"), callback: () => finish(null) },
         }, default: "confirm", close: () => finish(null) }).render(true);
     });
@@ -635,7 +641,7 @@ async function openRunesmithRuneApplication({ actor, contentId, onChanged, onBef
         });
         fitRunesmithApplicationDialog(dialog, root);
     };
-    dialog = new Dialog({ title: localize(tracing ? "confirmTrace" : "confirmEtching"), content: '<div class="olegs-qol-etch-root"></div>', buttons: { cancel: { label: game.i18n.localize("OLEGSQOL.common.cancel") } }, render: (html) => { void render(html?.[0]?.querySelector(".olegs-qol-etch-root") ?? html.querySelector(".olegs-qol-etch-root")); } });
+    dialog = new Dialog({ title: localize(tracing ? "confirmTrace" : "confirmEtching"), content: '<div class="olegs-qol-etch-root"></div>', buttons: { cancel: { label: game.i18n.localize("OLEGSQOL.common.cancel") } }, render: (html) => { const root = getApplicationElement(html); void render(root?.matches(".olegs-qol-etch-root") ? root : root?.querySelector(".olegs-qol-etch-root")); } });
     dialog.render(true);
 }
 
@@ -1206,7 +1212,7 @@ function openTraceTargetChoice(record, candidates, onSelect, onClose) {
         buttons: { cancel: { label: game.i18n.localize("OLEGSQOL.common.cancel") } },
         close: finish,
         render: (html) => {
-            const root = html?.[0] ?? html;
+            const root = getApplicationElement(html);
             root?.querySelectorAll?.('input[name="trace-target"]').forEach((input) => input.addEventListener("change", async () => {
                 const candidate = candidates[Number(input.value)];
                 if (!candidate) return;
@@ -1442,7 +1448,7 @@ export async function configureEtchedRunesmithApplication({ actor, applicationId
             }
         });
     };
-    dialog = new Dialog({ title: localize("configureEtchedRune"), content: '<div class="olegs-qol-etch-root"></div>', buttons: { cancel: { label: game.i18n.localize("OLEGSQOL.common.cancel") } }, render: (html) => render(html?.[0]?.querySelector(".olegs-qol-etch-root") ?? html.querySelector(".olegs-qol-etch-root")) });
+    dialog = new Dialog({ title: localize("configureEtchedRune"), content: '<div class="olegs-qol-etch-root"></div>', buttons: { cancel: { label: game.i18n.localize("OLEGSQOL.common.cancel") } }, render: (html) => { const root = getApplicationElement(html); render(root?.matches(".olegs-qol-etch-root") ? root : root?.querySelector(".olegs-qol-etch-root")); } });
     dialog.render(true);
 }
 

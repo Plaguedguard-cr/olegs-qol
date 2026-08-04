@@ -54,6 +54,7 @@ const I18N_PREFIX = "OLEGSQOL";
 const SUPPORTED_FOUNDRY_LANGUAGES = Object.freeze(["ru", "en"]);
 const DEFAULT_FOUNDRY_LANGUAGE = "en";
 const MODULE_VERSION = "0.0.40";
+const PF2E_SUPPORTED_VERSION = Object.freeze([8, 4, 0]);
 const RUNESMITH_CLASS_SLUG = "runesmith";
 const RUNIC_ENTRY_DEBUG_PREFIX = "[Oleg's QoL][Runic Entry Debug]";
 const RUNESMITH_HIDE_EMPTY_LEVELS_SETTING = "hideEmptyRunicLevels";
@@ -340,6 +341,26 @@ function localizeModule(key, replacements = {}) {
         ? game.i18n.format(localizationKey, replacements)
         : game.i18n.localize(localizationKey);
     return localized;
+}
+
+function getPf2eVersionCompatibilityWarningKey(version) {
+    const match = String(version ?? "").match(/^(\d+)\.(\d+)(?:\.(\d+))?/);
+    if (!match) return "pf2eCompatibility.newer";
+
+    const installed = match.slice(1).map((component) => Number(component ?? 0));
+    const [supportedMajor, supportedMinor, supportedPatch] =
+        PF2E_SUPPORTED_VERSION;
+    const [installedMajor, installedMinor] = installed;
+
+    if (installedMajor === supportedMajor && installedMinor === supportedMinor) {
+        return null;
+    }
+
+    const comparison = installed.reduce((result, component, index) => {
+        if (result !== 0) return result;
+        return component - [supportedMajor, supportedMinor, supportedPatch][index];
+    }, 0);
+    return comparison < 0 ? "pf2eCompatibility.older" : "pf2eCompatibility.newer";
 }
 
 async function localizeChatForFoundryLanguage(
@@ -1484,7 +1505,10 @@ async function injectRunicEntry(sheet, html, hookName = "unknown") {
 
     let rendered;
     try {
-        rendered = await renderTemplate(RUNIC_ENTRY_TEMPLATE, context);
+        rendered = await foundry.applications.handlebars.renderTemplate(
+            RUNIC_ENTRY_TEMPLATE,
+            context
+        );
     } catch (error) {
         debugRunicEntryError("Runic Entry template rendering failed.", error, {
             hookName,
@@ -1622,11 +1646,7 @@ function filterDevModeMenuVisibility(app, html) {
     }
 
     const root =
-        app.element instanceof HTMLElement
-            ? app.element
-            : html instanceof HTMLElement
-              ? html
-              : html?.[0];
+        getApplicationElement(app?.element) ?? getApplicationElement(html);
     const alignedSettings = [
         {
             key: "automaticSharedStratagem",
@@ -1985,7 +2005,7 @@ class SkillNotebookApplication extends FormApplicationBase {
 
     activateListeners(html) {
         super.activateListeners(html);
-        const root = html?.[0] ?? html;
+        const root = getApplicationElement(html);
         if (!root) return;
 
         root.addEventListener("submit", (event) => event.preventDefault());
@@ -3044,7 +3064,7 @@ class SkillNotebookAutomatedApplication extends FormApplicationBase {
 
     activateListeners(html) {
         super.activateListeners(html);
-        const root = html?.[0] ?? html;
+        const root = getApplicationElement(html);
         if (!root) return;
 
         root.addEventListener("submit", (event) => event.preventDefault());
@@ -3458,7 +3478,7 @@ class SkillNotebookAutomatedApplication extends FormApplicationBase {
 
     setResetControlsDisabled(disabled) {
         const element = this.element;
-        const root = element?.[0] ?? element;
+        const root = getApplicationElement(element);
         root?.querySelectorAll(
             "button, input, select, textarea"
         ).forEach((control) => {
@@ -4507,9 +4527,14 @@ Hooks.once("ready", async () => {
         }
     }
 
-    if (game.system.version !== "8.3.0") {
+    const pf2eVersionWarningKey = getPf2eVersionCompatibilityWarningKey(
+        game.system.version
+    );
+    if (pf2eVersionWarningKey) {
         console.warn(
-            `${MODULE_TITLE} | Модуль собран для PF2e 8.3.0, а запущена версия ${game.system.version}.`
+            `${MODULE_TITLE} | ${localizeModule(pf2eVersionWarningKey, {
+                version: game.system.version,
+            })}`
         );
     }
 
@@ -5910,10 +5935,7 @@ function chooseGuidingShotStrike(strikes, language) {
                     icon: '<i class="fa-solid fa-check"></i>',
                     label: localizeModule("guidingShot.common.choose", {}, language),
                     callback: (html) => {
-                        const root =
-                            html instanceof HTMLElement
-                                ? html
-                                : html?.[0];
+                        const root = getApplicationElement(html);
                         const index = Number(
                             root?.querySelector(
                                 '[name="guiding-shot-weapon"]'
@@ -5989,10 +6011,7 @@ function chooseGuidingShotMapVariant(variants, language) {
                     icon: '<i class="fa-solid fa-dice-d20"></i>',
                     label: localizeModule("guidingShot.common.roll", {}, language),
                     callback: (html) => {
-                        const root =
-                            html instanceof HTMLElement
-                                ? html
-                                : html?.[0];
+                        const root = getApplicationElement(html);
                         const index = Number(
                             root?.querySelector(
                                 '[name="guiding-shot-map"]'
@@ -7950,7 +7969,7 @@ function showStrategicAssessmentDialog({
         finalized = true;
         if (mode !== "random") return;
 
-        const root = html?.[0] ?? html;
+        const root = getApplicationElement(html);
         const selectedKeys = Array.from(
             root?.querySelectorAll?.(
                 'input[name="strategic-assessment-category"]:checked'
@@ -8041,9 +8060,8 @@ function showStrategicAssessmentDialog({
         },
         default: "cancel",
         render: (html) => {
-            const root = html?.[0] ?? html;
-            const dialogRoot =
-                dialog.element?.[0] ?? dialog.element ?? null;
+            const root = getApplicationElement(html);
+            const dialogRoot = getApplicationElement(dialog.element);
             const windowElement =
                 root?.closest?.(".window-app") ??
                 root?.closest?.(".app") ??
@@ -8361,7 +8379,7 @@ function chooseSharedStratagemAlly(allies, language) {
                         language
                     ),
                     callback: (html) => {
-                        const root = html?.[0] ?? html;
+                        const root = getApplicationElement(html);
                         const value = root
                             ?.querySelector?.(
                                 '[name="shared-stratagem-ally"]'
@@ -9381,7 +9399,7 @@ function chooseTelekineticManeuverAction() {
             content: localizeModule("telekinetic.action.prompt"),
             buttons,
             render: (html) => {
-                const root = html?.[0] ?? html;
+                const root = getApplicationElement(html);
                 const windowElement =
                     root?.closest?.(".window-app") ??
                     root?.closest?.(".app") ??
@@ -14738,7 +14756,7 @@ function promptForBloodsprayConfiguration(actor = null) {
                         language
                     ),
                     callback: ($html) => {
-                        const root = $html?.[0] ?? $html;
+                        const root = getApplicationElement($html);
                         const form = root?.querySelector?.("form");
                         const formData = form ? new FormData(form) : null;
                         finish({
