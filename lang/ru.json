@@ -112,6 +112,12 @@
     "etchedRunesCount": "Выгравированные руны: {current} / {maximum}",
     "tracedRunes": "Начертанные руны",
     "tracedRunesCount": "Начертанные руны: {current}",
+    "combatEnd": {
+      "title": "Завершение боя: Traced Runes",
+      "body": "Бой завершён. Очистить traced-руны, нанесённые персонажем {name}, и связанные с ними эффекты?",
+      "clear": "Очистить",
+      "keep": "Оставить"
+    },
     "level1": "1 уровень",
     "level5": "5 уровень",
     "level9": "9 уровень",
@@ -154,6 +160,8 @@
     "traceFailed": "Не удалось создать начертанную руну.",
     "traceEffectFailed": "Не удалось создать Effect-заглушку начертанной руны.",
     "traceEffectRollbackFailed": "Не удалось создать Effect-заглушку начертанной руны и откатить её применение.",
+      "tracedExpiryCombat": "Исчезнет в конце хода {name} в раунде {round} (инициатива {initiative}).",
+    "tracedExpiryManual": "Срок отслеживается вручную.",
     "tracedBodyEnemy": "Тело (Враг)",
     "tracedBodyNamed": "Тело ({name})",
     "tracedTargetEnemy": "{target} (Враг)",

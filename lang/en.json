@@ -112,6 +112,12 @@
     "etchedRunesCount": "Etched Runes: {current} / {maximum}",
     "tracedRunes": "Traced Runes",
     "tracedRunesCount": "Traced Runes: {current}",
+    "combatEnd": {
+      "title": "Combat Ended: Traced Runes",
+      "body": "Combat has ended. Clear the traced runes created by {name} and their linked effects?",
+      "clear": "Clear",
+      "keep": "Keep"
+    },
     "level1": "Level 1",
     "level5": "Level 5",
     "level9": "Level 9",
@@ -154,6 +160,8 @@
     "traceFailed": "The traced rune could not be created.",
     "traceEffectFailed": "The traced rune placeholder Effect could not be created.",
     "traceEffectRollbackFailed": "The traced rune placeholder Effect failed and the traced application could not be rolled back.",
+      "tracedExpiryCombat": "Expires at the end of {name}'s turn in round {round} (initiative {initiative}).",
+    "tracedExpiryManual": "Duration is tracked manually.",
     "tracedBodyEnemy": "Body (Enemy)",
     "tracedBodyNamed": "Body ({name})",
     "tracedTargetEnemy": "{target} (Enemy)",

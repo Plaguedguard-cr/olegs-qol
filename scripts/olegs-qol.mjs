@@ -23,6 +23,11 @@ import {
     openTraceRunesmithRune,
     prepareTracedRuneAuthority,
     applyTracedRuneAuthority,
+    clearTracedRunesmithCombatAuthority,
+    keepTracedRunesmithCombatAuthority,
+    getTracedRuneCombatTurnKey,
+    processTracedRunesmithCombatTurnAuthority as processTracedRunesmithCombatTurnAuthorityImpl,
+    reconcileTracedRunesmithPlaceholdersAuthority as reconcileTracedRunesmithPlaceholdersAuthorityImpl,
     synchronizeTracedRunePlaceholderAuthority,
     removeTracedRunePlaceholderAuthority,
     removeEtchedRunesmithDiacritic,
@@ -50,6 +55,7 @@ const SUPPORTED_FOUNDRY_LANGUAGES = Object.freeze(["ru", "en"]);
 const DEFAULT_FOUNDRY_LANGUAGE = "en";
 const MODULE_VERSION = "0.0.40";
 const RUNESMITH_CLASS_SLUG = "runesmith";
+const RUNIC_ENTRY_DEBUG_PREFIX = "[Oleg's QoL][Runic Entry Debug]";
 const RUNESMITH_HIDE_EMPTY_LEVELS_SETTING = "hideEmptyRunicLevels";
 const RUNESMITH_LEVELS = Object.freeze([1, 5, 9, 13, 17]);
 const RUNIC_ENTRY_TEMPLATE =
@@ -57,8 +63,28 @@ const RUNIC_ENTRY_TEMPLATE =
 const runicEntryWarnings = new Set();
 const runicEntrySheets = new Map();
 const runicEntryUpdateStates = new Map();
+const tracedRuneCombatSnapshots = new Map();
+const tracedRuneCombatEndDialogs = new Set();
 const DEV_MODE_MENU_KEY = "settingsMenu";
 const DEV_MODE_MENU_ID = `${MODULE_ID}.${DEV_MODE_MENU_KEY}`;
+
+function debugRunicEntry(message, details = {}) {
+    console.info(RUNIC_ENTRY_DEBUG_PREFIX, message, details);
+}
+
+function debugRunicEntryError(message, error, details = {}) {
+    console.error(RUNIC_ENTRY_DEBUG_PREFIX, message, {
+        ...details,
+        error,
+        stack: error?.stack,
+    });
+}
+
+debugRunicEntry("Module entry script evaluated.", {
+    moduleId: MODULE_ID,
+    moduleVersion: MODULE_VERSION,
+    entryUrl: import.meta.url,
+});
 const FEATURE_ID = "bloodspray-curse";
 const BLOODSPRAY_SPELL_NAMES = [
     "Bloodspray Curse",
@@ -373,6 +399,25 @@ const normalizeModuleLanguage = normalizeFoundryLanguage;
 const getModuleLanguage = getFoundryLanguage;
 const getMessageModuleLanguage = getMessageFoundryLanguage;
 
+function isActiveGameMasterUser(userId) {
+    const user = game.users?.get(userId);
+    return Boolean(user?.isGM && user.active && game.users?.activeGM?.id === user.id);
+}
+
+async function processTracedRunesmithCombatTurnAuthority({ requestingUserId, ...payload }) {
+    if (!isActiveGameMasterUser(requestingUserId)) return { ok: false, code: "not-active-gm" };
+    const combat = game.combats?.get(payload.combatId);
+    if (!combat?.combatants?.get?.(payload.sourceCombatantId)) {
+        return { ok: false, code: "invalid-combat-turn" };
+    }
+    return processTracedRunesmithCombatTurnAuthorityImpl(payload);
+}
+
+async function reconcileTracedRunesmithPlaceholdersAuthority({ requestingUserId, ...payload }) {
+    if (!isActiveGameMasterUser(requestingUserId)) return { ok: false, code: "not-active-gm" };
+    return reconcileTracedRunesmithPlaceholdersAuthorityImpl(payload);
+}
+
 initializeSocketLibAuthority({
     moduleId: MODULE_ID,
     handlers: [
@@ -391,6 +436,10 @@ initializeSocketLibAuthority({
         ["applyTracedRune", applyTracedRuneAuthority],
         ["synchronizeTracedRunePlaceholder", synchronizeTracedRunePlaceholderAuthority],
         ["removeTracedRunePlaceholder", removeTracedRunePlaceholderAuthority],
+        ["processTracedRuneCombatTurn", processTracedRunesmithCombatTurnAuthority],
+        ["reconcileTracedRunePlaceholders", reconcileTracedRunesmithPlaceholdersAuthority],
+        ["clearTracedRunesAfterCombat", clearTracedRunesmithCombatAuthority],
+        ["keepTracedRunesAfterCombat", keepTracedRunesmithCombatAuthority],
     ],
     getLocale: getModuleLanguage,
     localize: localizeModule,
@@ -518,21 +567,175 @@ function getRunesmithPrimaryClass(actor) {
         : null;
 }
 
+function getTracedCombatSnapshot(combat) {
+    return {
+        round: Number.isInteger(combat?.round) ? combat.round : null,
+        turn: Number.isInteger(combat?.turn) ? combat.turn : null,
+        combatantId: combat?.combatant?.id ?? null,
+    };
+}
+
+function isForwardTracedCombatTransition(previous, current) {
+    if (!previous?.combatantId || !Number.isInteger(previous.round) || !Number.isInteger(previous.turn) ||
+        !Number.isInteger(current?.round) || !Number.isInteger(current?.turn)) return false;
+    if (current.round > previous.round) return true;
+    return current.round === previous.round && current.turn > previous.turn;
+}
+
+function isTracedCombatLifecycle(application, combatId) {
+    return application?.lifecycle?.mode === "combat" && application.lifecycle.combatId === combatId;
+}
+
+function getTracedCombatApplications(actor, combatId) {
+    const traced = actor?.flags?.[MODULE_ID]?.runesmith?.applications?.traced;
+    return Array.isArray(traced) ? traced.filter((application) => isTracedCombatLifecycle(application, combatId)) : [];
+}
+
+function captureTracedRuneCombatSnapshot(combat) {
+    if (combat?.id) tracedRuneCombatSnapshots.set(combat.id, getTracedCombatSnapshot(combat));
+}
+
+async function requestTracedRuneCombatReconciliation(combatId = null) {
+    if (!game.user?.isGM || game.users?.activeGM !== game.user) return;
+    const result = await executeAuthorityAsGM(
+        "reconcileTracedRunePlaceholders",
+        combatId ? { combatId } : {},
+        { notify: false }
+    );
+    if (!result?.ok) console.warn(`${MODULE_TITLE} | Traced rune placeholder reconciliation was rejected.`, result);
+}
+
+async function handleTracedRuneCombatUpdate(combat, changes) {
+    const previous = tracedRuneCombatSnapshots.get(combat?.id) ?? null;
+    const current = getTracedCombatSnapshot(combat);
+    if (combat?.id) tracedRuneCombatSnapshots.set(combat.id, current);
+    const advanced = Object.hasOwn(changes ?? {}, "turn") || Object.hasOwn(changes ?? {}, "round");
+    if (advanced && isForwardTracedCombatTransition(previous, current) && game.user?.isGM && game.users?.activeGM === game.user) {
+        const turnKey = getTracedRuneCombatTurnKey(combat.id, previous.round, previous.combatantId);
+        if (turnKey) {
+            const result = await executeAuthorityAsGM("processTracedRuneCombatTurn", {
+                combatId: combat.id,
+                sourceCombatantId: previous.combatantId,
+                turnKey,
+            }, { notify: false });
+            if (!result?.ok && result?.code !== "invalid-combat-turn") {
+                console.warn(`${MODULE_TITLE} | Traced rune combat expiry was rejected.`, result);
+            }
+        }
+    }
+    await requestTracedRuneCombatReconciliation(combat?.id);
+    if (changes?.active === false || changes?.started === false) {
+        presentTracedRuneCombatEndDialogs(combat?.id);
+    }
+}
+
+function handleTracedRuneCombatantUpdate(combatant) {
+    void requestTracedRuneCombatReconciliation(combatant?.combat?.id);
+}
+
+function selectTracedRuneCombatOwner(actor) {
+    const ownerLevel = CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER;
+    return [...(game.users ?? [])]
+        .filter((user) => user.active && !user.isGM && actor?.testUserPermission?.(user, ownerLevel))
+        .sort((left, right) => left.id.localeCompare(right.id))[0] ?? null;
+}
+
+function presentTracedRuneCombatEndDialogs(combatId) {
+    if (typeof combatId !== "string" || !combatId) return;
+    for (const actor of game.actors ?? []) {
+        if (!getRunesmithPrimaryClass(actor)) continue;
+        const applications = getTracedCombatApplications(actor, combatId);
+        if (!applications.length) continue;
+        const owner = selectTracedRuneCombatOwner(actor);
+        if (owner?.id !== game.user?.id) continue;
+        const dialogKey = `${combatId}:${actor.uuid}`;
+        if (tracedRuneCombatEndDialogs.has(dialogKey)) continue;
+        tracedRuneCombatEndDialogs.add(dialogKey);
+        openTracedRuneCombatEndDialog(actor, combatId, applications.map((application) => application.applicationId));
+    }
+}
+
+function openTracedRuneCombatEndDialog(actor, combatId, applicationIds) {
+    const Dialog = globalThis.Dialog;
+    if (!Dialog) return;
+    let decided = false;
+    const resolve = async (operation) => {
+        if (decided) return;
+        decided = true;
+        const result = await executeAuthorityAsGM(operation, {
+            sourceActorUuid: actor.uuid,
+            combatId,
+            applicationIds,
+        }, { notify: false });
+        if (!result?.ok) console.warn(`${MODULE_TITLE} | Traced rune combat cleanup was rejected.`, result);
+    };
+    new Dialog({
+        title: localizeModule("Runesmith.combatEnd.title"),
+        content: `<p>${foundry.utils.escapeHTML(localizeModule("Runesmith.combatEnd.body", { name: actor.name }))}</p>`,
+        buttons: {
+            clear: {
+                label: localizeModule("Runesmith.combatEnd.clear"),
+                callback: () => { void resolve("clearTracedRunesAfterCombat"); },
+            },
+            keep: {
+                label: localizeModule("Runesmith.combatEnd.keep"),
+                callback: () => { void resolve("keepTracedRunesAfterCombat"); },
+            },
+        },
+        default: "keep",
+        close: () => { void resolve("keepTracedRunesAfterCombat"); },
+    }).render(true);
+}
+
+function handleTracedRuneCombatDeleted(combat) {
+    tracedRuneCombatSnapshots.delete(combat?.id);
+    presentTracedRuneCombatEndDialogs(combat?.id);
+}
+
 function getRunicEntryInsertionPoint(root) {
-    const knownSpellsPanel = root.querySelector(
+    const spellcastingSelector = '[data-group="primary"][data-tab="spellcasting"]';
+    const rootMatchesSpellcasting = Boolean(root.matches?.(spellcastingSelector));
+    const descendantSpellcasting = root.querySelector(spellcastingSelector);
+    const spellcastingTab = rootMatchesSpellcasting
+        ? root
+        : descendantSpellcasting;
+    const knownSpellsPanel = spellcastingTab?.querySelector(
+        ':scope > [data-panels] > [data-group="spell-collections"][data-tab="known-spells"]'
+    ) ?? root.querySelector(
         '[data-group="primary"][data-tab="spellcasting"] [data-panels] > [data-group="spell-collections"][data-tab="known-spells"]'
     );
-    if (!knownSpellsPanel) return null;
+    if (!knownSpellsPanel) {
+        debugRunicEntry("Insertion point lookup completed.", {
+            rootMatchesSpellcasting,
+            foundSpellcastingDescendant: Boolean(descendantSpellcasting),
+            insertionPoint: null,
+        });
+        return null;
+    }
 
     const addSpellcastingEntry = knownSpellsPanel.querySelector(
         'button[data-action="spellcasting-create"]'
     );
-    if (!addSpellcastingEntry) return null;
+    if (!addSpellcastingEntry) {
+        debugRunicEntry("Insertion point lookup completed.", {
+            rootMatchesSpellcasting,
+            foundSpellcastingDescendant: Boolean(descendantSpellcasting),
+            insertionPoint: "known-spells-panel-without-create-button",
+        });
+        return null;
+    }
 
     const spellcastingEntryList = knownSpellsPanel.querySelector(
         ':scope > ol.spellcastingEntry-list[data-foundry-list]'
     );
 
+    debugRunicEntry("Insertion point lookup completed.", {
+        rootMatchesSpellcasting,
+        foundSpellcastingDescendant: Boolean(descendantSpellcasting),
+        insertionPoint: spellcastingEntryList
+            ? "known-spells-list"
+            : "spellcasting-create-button",
+    });
     return { knownSpellsPanel, addSpellcastingEntry, spellcastingEntryList };
 }
 
@@ -1154,25 +1357,74 @@ function bindRunicEntryRuneInteractions(root, actor, groups, etchedEntries = [],
     });
 }
 
-async function injectRunicEntry(sheet, html) {
+async function injectRunicEntry(sheet, html, hookName = "unknown") {
     const root = getApplicationElement(html);
-    if (!root) return;
-    if (sheet?.constructor?.name !== "CharacterSheetPF2e") return;
+    const actor = sheet?.actor ?? null;
+    const primaryClass = actor?.class ?? null;
+    const isRunesmith = Boolean(getRunesmithPrimaryClass(actor));
+    debugRunicEntry("Render callback entered.", {
+        hookName,
+        actorUuid: actor?.uuid ?? null,
+        actorType: actor?.type ?? null,
+        classSlug: primaryClass?.slug ?? null,
+        isRunesmith,
+    });
+    if (!root) {
+        debugRunicEntry("Runic Entry insertion skipped.", {
+            hookName,
+            reason: "dom-root-unavailable",
+        });
+        return;
+    }
+    const spellcastingSelector = '[data-group="primary"][data-tab="spellcasting"]';
+    const rootMatchesSpellcasting = root.matches(spellcastingSelector);
+    const descendantSpellcasting = root.querySelector(spellcastingSelector);
+    debugRunicEntry("DOM root received.", {
+        hookName,
+        tagName: root.tagName,
+        classes: [...root.classList],
+        dataTab: root.dataset.tab ?? null,
+        rootMatchesSpellcasting,
+        foundSpellcastingDescendant: Boolean(descendantSpellcasting),
+    });
+    if (sheet?.constructor?.name !== "CharacterSheetPF2e") {
+        debugRunicEntry("Runic Entry insertion skipped.", {
+            hookName,
+            reason: "unexpected-sheet-class",
+            sheetClass: sheet?.constructor?.name ?? null,
+        });
+        return;
+    }
 
+    const existingBeforeCleanup = root.querySelectorAll(
+        ".olegs-qol-add-runic-entry, .olegs-qol-runic-entry"
+    ).length;
     root
         .querySelectorAll(
             ".olegs-qol-add-runic-entry, .olegs-qol-runic-entry"
         )
         .forEach((element) => element.remove());
 
-    if (!getRunesmithPrimaryClass(sheet.actor)) {
+    if (!isRunesmith) {
         runicEntrySheets.delete(sheet.actor?.uuid);
+        debugRunicEntry("Runic Entry insertion skipped.", {
+            hookName,
+            reason: "actor-is-not-runesmith",
+            existingRootCountBeforeCleanup: existingBeforeCleanup,
+        });
         return;
     }
     runicEntrySheets.set(sheet.actor.uuid, sheet);
 
     const insertionPoint = getRunicEntryInsertionPoint(root);
-    if (!insertionPoint) return;
+    if (!insertionPoint) {
+        debugRunicEntry("Runic Entry insertion skipped.", {
+            hookName,
+            reason: "insertion-point-unavailable",
+            existingRootCountBeforeCleanup: existingBeforeCleanup,
+        });
+        return;
+    }
 
     const { knownSpellsPanel, addSpellcastingEntry, spellcastingEntryList } = insertionPoint;
     knownSpellsPanel
@@ -1234,7 +1486,10 @@ async function injectRunicEntry(sheet, html) {
     try {
         rendered = await renderTemplate(RUNIC_ENTRY_TEMPLATE, context);
     } catch (error) {
-        console.error(`${MODULE_TITLE} | Failed to render Runic Entry.`, error);
+        debugRunicEntryError("Runic Entry template rendering failed.", error, {
+            hookName,
+            actorUuid: actor?.uuid ?? null,
+        });
         return;
     }
 
@@ -1242,6 +1497,10 @@ async function injectRunicEntry(sheet, html) {
         !root.contains(knownSpellsPanel) ||
         !knownSpellsPanel.contains(addSpellcastingEntry)
     ) {
+        debugRunicEntry("Runic Entry insertion skipped.", {
+            hookName,
+            reason: "insertion-point-detached-before-insert",
+        });
         return;
     }
 
@@ -1260,11 +1519,44 @@ async function injectRunicEntry(sheet, html) {
         !(elements[0].classList.contains("olegs-qol-add-runic-entry") ||
             elements[0].classList.contains("olegs-qol-runic-entry"))
     ) {
+        debugRunicEntry("Runic Entry insertion skipped.", {
+            hookName,
+            reason: "rendered-template-root-invalid",
+            rootCount: elements.length,
+            rootClasses: elements[0] ? [...elements[0].classList] : [],
+        });
         return;
     }
 
+    debugRunicEntry("Inserting Runic Entry.", {
+        hookName,
+        existingRootCountBeforeCleanup: existingBeforeCleanup,
+        insertionTarget: spellcastingEntryList
+            ? "known-spells-list"
+            : "spellcasting-create-button",
+    });
     (spellcastingEntryList ?? addSpellcastingEntry).before(fragment);
     const inserted = elements[0];
+    debugRunicEntry("Runic Entry inserted.", {
+        hookName,
+        rootCountAfterInsert: root.querySelectorAll(
+            ".olegs-qol-add-runic-entry, .olegs-qol-runic-entry"
+        ).length,
+    });
+    requestAnimationFrame(() => {
+        const stillPresent = root.contains(inserted);
+        const styles = stillPresent ? getComputedStyle(inserted) : null;
+        debugRunicEntry("Runic Entry post-insert frame check.", {
+            hookName,
+            stillPresent,
+            rootCount: root.querySelectorAll(
+                ".olegs-qol-add-runic-entry, .olegs-qol-runic-entry"
+            ).length,
+            hidden: inserted.hidden,
+            display: styles?.display ?? null,
+            visibility: styles?.visibility ?? null,
+        });
+    });
     if (entryEnabled) {
         applyRunicEntryEmptyLevelVisibility(inserted, hideEmptyRunicLevels);
         bindRunicEntryEmptyLevelToggle(inserted);
@@ -1287,6 +1579,19 @@ async function injectRunicEntry(sheet, html) {
             );
         }
     }
+}
+
+function registerRunicEntrySheetHook() {
+    const hookName = "renderCharacterSheetPF2e";
+    debugRunicEntry("Registering Runic Entry sheet hook.", { hookName });
+    Hooks.on(hookName, (sheet, html) =>
+        injectRunicEntry(sheet, html, hookName).catch((error) => {
+            debugRunicEntryError("Runic Entry render callback failed.", error, {
+                hookName,
+                actorUuid: sheet?.actor?.uuid ?? null,
+            });
+        })
+    );
 }
 
 function isExactGamemaster(user = game.user) {
@@ -4088,7 +4393,8 @@ Hooks.once("init", () => {
     });
 
     Hooks.on("renderSettingsConfig", filterDevModeMenuVisibility);
-    Hooks.on("renderCharacterSheetPF2e", injectRunicEntry);
+    debugRunicEntry("Runic Entry sheet-hook registration invoked from init.");
+    registerRunicEntrySheetHook();
     Hooks.on("deleteActor", closeRunesmithRepertoireForActor);
     Hooks.on("shutdown", closeAllRunesmithRepertoireApplications);
     Hooks.on("preCreateChatMessage", stampOlegsQolChatLanguage);
@@ -4125,6 +4431,13 @@ Hooks.once("init", () => {
     );
     Hooks.on("updateCombat", handleGuidingShotCombatUpdate);
     Hooks.on("updateCombat", handleSharedStratagemCombatUpdate);
+    Hooks.on("preUpdateCombat", captureTracedRuneCombatSnapshot);
+    Hooks.on("createCombat", captureTracedRuneCombatSnapshot);
+    Hooks.on("updateCombat", handleTracedRuneCombatUpdate);
+    Hooks.on("deleteCombat", handleTracedRuneCombatDeleted);
+    Hooks.on("createCombatant", handleTracedRuneCombatantUpdate);
+    Hooks.on("updateCombatant", handleTracedRuneCombatantUpdate);
+    Hooks.on("deleteCombatant", handleTracedRuneCombatantUpdate);
     Hooks.on("deleteCombatant", handleGuidingShotCombatantDeleted);
     Hooks.on("deleteCombatant", handleSharedStratagemCombatantDeleted);
     Hooks.on("deleteCombat", handleGuidingShotCombatDeleted);
@@ -4143,6 +4456,7 @@ Hooks.once("init", () => {
     Hooks.on("updateActor", handlePassiveRuneEffectsActorUpdate);
     Hooks.on("canvasReady", rebuildGuidingShotActivationRegistry);
     Hooks.on("canvasReady", rebuildSharedStratagemActivationRegistry);
+    Hooks.on("canvasReady", () => { void requestTracedRuneCombatReconciliation(); });
 });
 
 Hooks.once("ready", async () => {
@@ -4184,6 +4498,8 @@ Hooks.once("ready", async () => {
         await removeLegacyWhispersWorldMacro();
         await rebuildGuidingShotActivationRegistry();
         await rebuildSharedStratagemActivationRegistry();
+        for (const combat of game.combats ?? []) captureTracedRuneCombatSnapshot(combat);
+        await requestTracedRuneCombatReconciliation();
         try {
             await reconcilePassiveRuneEffects({ localize: localizeModule });
         } catch (error) {

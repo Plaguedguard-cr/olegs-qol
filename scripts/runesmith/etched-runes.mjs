@@ -18,6 +18,7 @@ const warned = new Set();
 const removingApplications = new Set();
 const changingDiacritics = new Set();
 const activeTraceOperations = new Set();
+const tracedRunePlaceholderSynchronizations = new Map();
 const CUSTOM_TARGET_MAX_LENGTH = 160;
 const PASSIVE_CONFIGURATION_IDS = new Set(["runesmith.rune.sertum", "runesmith.rune.tilus"]);
 const TRACED_RUNE_PLACEHOLDER_TYPE = "traced-rune-placeholder";
@@ -499,12 +500,16 @@ async function validateNewApplication(sourceActor, contentId, bearerActorUuid, b
     }
     const profile = getEtchTargetProfile(contentId);
     if (!profile || !validateEtchTargetProfiles(runeRegistry.getAll())) { console.warn("Oleg's QoL | Invalid etched rune target profile.", { contentId, usage: record.usage }); return { error: "createFailed" }; }
-    const permitted = bearerCandidates(sourceActor, profile).some((candidate) => candidate.actor.uuid === bearer.uuid);
+    const targetOptions = getApplicationTargets(bearer, profile, sourceActor, bearerToken).targets;
+    const target = targetOptions.find((option) => option.kind === targetKind && option.uuid === targetUuid && option.strikeId === strikeId);
+    const selectedTraceBearer = applicationState === "traced" &&
+        typeof allowedTargetTokenUuid === "string" && allowedTargetTokenUuid &&
+        bearerTokenUuid === allowedTargetTokenUuid && Boolean(target);
+    const permitted = selectedTraceBearer || bearerCandidates(sourceActor, profile)
+        .some((candidate) => candidate.actor.uuid === bearer.uuid);
     if (!permitted) return { error: "createFailed" };
     if (profile.oppositionTargetOnly && (targetKind !== "creature" || !bearerToken?.uuid || (!isCurrentUserTarget(bearerToken.uuid, bearer.uuid) && bearerToken.uuid !== allowedTargetTokenUuid) || getAlliance(bearer) !== "opposition")) return { error: "oppositionTargetRequired" };
     if (targetKind === "creature" && profile.forbidAlliedCreatureTarget && isAlliedCreatureTarget(sourceActor, bearer, bearerToken)) return { error: "alliedCreatureForbidden" };
-    const targetOptions = getApplicationTargets(bearer, profile, sourceActor, bearerToken).targets;
-    const target = targetOptions.find((option) => option.kind === targetKind && option.uuid === targetUuid && option.strikeId === strikeId);
     if (!target) return { error: "createFailed" };
     const normalizedOptions = normalizePassiveConfiguration(contentId, configurationOptions, sourceActor, bearer);
     if (applicationState === "etched" && PASSIVE_CONFIGURATION_IDS.has(contentId) && !normalizedOptions) return { error: "configurationRequired" };
@@ -513,6 +518,26 @@ async function validateNewApplication(sourceActor, contentId, bearerActorUuid, b
 
 function nextSequence(applications) {
     return applications.reduce((maximum, application) => Math.max(maximum, Number.isInteger(application?.sequence) ? application.sequence : 0), 0) + 1;
+}
+
+function getTracedCombatLifecycle(actor) {
+    const combat = game.combat;
+    if (!combat?.started || combat.active === false) return null;
+    const sourceCombatant = combat.combatants?.find((combatant) => combatant?.actor?.uuid === actor?.uuid);
+    if (!sourceCombatant?.id) return null;
+    const createdRound = Number.isInteger(combat.round) ? combat.round : null;
+    const createdTurn = Number.isInteger(combat.turn) ? combat.turn : null;
+    const createdDuringSourceTurn = combat.combatant?.id === sourceCombatant.id;
+    return {
+        mode: "combat",
+        combatId: combat.id,
+        sourceCombatantId: sourceCombatant.id,
+        createdRound,
+        createdTurn,
+        createdDuringSourceTurn,
+        ownerTurnEndsRemaining: createdDuringSourceTurn ? 2 : 1,
+        lastProcessedTurnKey: null,
+    };
 }
 
 async function saveApplication(actor, details, replaceId = null, onBeforeUpdate, applicationState = "etched", { notify = true, returnResult = false, allowedTargetTokenUuid = null } = {}) {
@@ -534,11 +559,13 @@ async function saveApplication(actor, details, replaceId = null, onBeforeUpdate,
     } else if (applicationState === "etched" && usedSlots >= validation.maximum) { if (notify) ui.notifications.warn(localize("maximumEtchedRunesReached")); return result(false, "maximumEtchedRunesReached"); }
     const applications = current.filter((application) => application?.applicationId !== replaceId);
     const applicationId = typeof details.applicationId === "string" && details.applicationId ? details.applicationId : foundry.utils.randomID();
+    const tracedLifecycle = applicationState === "traced" ? getTracedCombatLifecycle(actor) : null;
     applications.push({ applicationId, contentId: details.contentId, sequence: nextSequence(current), ...(applicationState === "traced" ? {
         sourceActorUuid: actor.uuid,
         targetAlliance: typeof details.targetAlliance === "string" ? details.targetAlliance : null,
         targetDisplayName: typeof details.targetDisplayName === "string" ? details.targetDisplayName : null,
         targetApplicationDisplayName: typeof details.targetApplicationDisplayName === "string" ? details.targetApplicationDisplayName : null,
+        ...(tracedLifecycle ? { lifecycle: tracedLifecycle } : {}),
     } : {}), bearerActorUuid: validation.bearer?.uuid ?? null, bearerTokenUuid: validation.bearerTokenUuid, targetKind: details.targetKind, targetUuid: details.targetKind === "custom" ? null : details.targetUuid, strikeId: details.targetKind === "custom" ? null : details.strikeId, ...(details.targetKind === "custom" ? { targetLabel: validation.target.label } : {}), options: validation.options });
     const flags = foundry.utils.deepClone(actor.flags?.[MODULE_ID]?.runesmith ?? {});
     flags.applications = { ...(flags.applications && typeof flags.applications === "object" ? flags.applications : {}), [applicationState]: applications };
@@ -699,7 +726,27 @@ function getTracedRunePlaceholderEffects(actor, sourceActorUuid, applicationId) 
     return [...(actor?.items ?? [])].filter((item) => {
         const flags = getTracedRunePlaceholderFlags(item);
         return item.type === "effect" && flags?.applicationId === applicationId && flags.sourceActorUuid === sourceActorUuid;
-    });
+    }).sort((left, right) => String(left.id).localeCompare(String(right.id)));
+}
+
+export function getTracedRuneCombatTurnKey(combatId, round, sourceCombatantId) {
+    if (typeof combatId !== "string" || !combatId || !Number.isInteger(round) ||
+        typeof sourceCombatantId !== "string" || !sourceCombatantId) return null;
+    return `${combatId}:${round}:${sourceCombatantId}`;
+}
+
+function getFirstUnprocessedSourceTurnEndRound(lifecycle, combat, sourceCombatant) {
+    const currentRound = Number.isInteger(combat?.round) && combat.round > 0 ? combat.round : null;
+    if (!currentRound || !sourceCombatant?.id) return null;
+    const currentTurnKey = getTracedRuneCombatTurnKey(lifecycle.combatId, currentRound, sourceCombatant.id);
+    if (lifecycle.lastProcessedTurnKey === currentTurnKey) return currentRound + 1;
+
+    const combatants = [...(combat?.turns ?? [])];
+    const sourceIndex = combatants.findIndex((combatant) => combatant?.id === sourceCombatant.id);
+    const activeCombatant = combat?.combatant ?? combatants[combat?.turn] ?? null;
+    const activeIndex = combatants.findIndex((combatant) => combatant?.id === activeCombatant?.id);
+    if (sourceIndex < 0 || activeIndex < 0) return null;
+    return activeIndex <= sourceIndex ? currentRound : currentRound + 1;
 }
 
 function getTracedRunePresentation(application) {
@@ -713,13 +760,50 @@ function getTracedRunePresentation(application) {
     };
 }
 
-function createTracedRunePlaceholderSource({ sourceActorUuid, application, presentation }) {
+function getTracedRuneExpiryDescription(application, sourceActor, existingDescription = null) {
+    const lifecycle = application?.lifecycle;
+    let expiryText = null;
+    if (lifecycle?.mode === "combat" && typeof lifecycle.combatId === "string" &&
+        typeof lifecycle.sourceCombatantId === "string" &&
+        Number.isInteger(lifecycle.ownerTurnEndsRemaining) && lifecycle.ownerTurnEndsRemaining > 0) {
+        const combat = game.combats?.get(lifecycle.combatId);
+        const sourceCombatant = combat?.combatants?.get?.(lifecycle.sourceCombatantId) ?? null;
+        const rawInitiative = sourceCombatant?.initiative;
+        const initiative = Number(rawInitiative);
+        if (combat?.started && combat.active !== false && sourceCombatant &&
+            rawInitiative !== null && rawInitiative !== undefined && Number.isFinite(initiative)) {
+            const firstUnprocessedTurnEndRound = getFirstUnprocessedSourceTurnEndRound(lifecycle, combat, sourceCombatant);
+            if (firstUnprocessedTurnEndRound !== null) {
+                expiryText = localize("tracedExpiryCombat", {
+                    name: escapeHtml(sourceActor?.name ?? ""),
+                    round: firstUnprocessedTurnEndRound + lifecycle.ownerTurnEndsRemaining - 1,
+                    initiative,
+                });
+            }
+        }
+    }
+    const expiryBlock = `<p data-olegs-qol-traced-expiry="true"><strong>${expiryText ?? localize("tracedExpiryManual")}</strong></p>`;
+    const existingValue = typeof existingDescription?.value === "string"
+        ? existingDescription.value
+        : "";
+    const descriptionWithoutExpiry = existingValue.replace(
+        /<p\b[^>]*\bdata-olegs-qol-traced-expiry\s*=\s*(?:"true"|'true'|true)[^>]*>[\s\S]*?<\/p>\s*/gi,
+        ""
+    );
+    const value = `${expiryBlock}${descriptionWithoutExpiry}`;
+    return {
+        value,
+        gm: typeof existingDescription?.gm === "string" ? existingDescription.gm : "",
+    };
+}
+
+function createTracedRunePlaceholderSource({ sourceActorUuid, sourceActor, application, presentation, existingDescription = null }) {
     return {
         name: presentation.name,
         type: "effect",
         img: presentation.img,
         system: {
-            description: { value: "", gm: "" },
+            description: getTracedRuneExpiryDescription(application, sourceActor, existingDescription),
             rules: [],
             slug: null,
             level: { value: 1 },
@@ -746,41 +830,80 @@ function createTracedRunePlaceholderSource({ sourceActorUuid, application, prese
 
 async function synchronizeTracedRunePlaceholderEffect({ sourceActor, applicationId, allowRemote = true }) {
     const application = readTraced(sourceActor).find((entry) => entry?.applicationId === applicationId);
-    const presentation = getTracedRunePresentation(application);
     const targetActor = await resolveUuid(application?.bearerActorUuid);
-    if (!application || !presentation || targetActor?.documentName !== "Actor") return false;
-    if (allowRemote && !game.user?.isGM && !targetActor.isOwner) {
+    if (!application || targetActor?.documentName !== "Actor") return false;
+    if (allowRemote && !game.user?.isGM) {
         const remote = await executeAuthorityAsGM("synchronizeTracedRunePlaceholder", { sourceActorUuid: sourceActor.uuid, applicationId }, { notify: false });
         return Boolean(remote?.ok);
     }
-    try {
-        const effects = getTracedRunePlaceholderEffects(targetActor, sourceActor.uuid, applicationId);
-        const [primary, ...duplicates] = effects;
-        if (duplicates.length) await targetActor.deleteEmbeddedDocuments("Item", duplicates.map((effect) => effect.id));
-        if (primary) {
-            await targetActor.updateEmbeddedDocuments("Item", [{
-                _id: primary.id,
-                name: presentation.name,
-                img: presentation.img,
-                "system.rules": [],
-                "system.tokenIcon.show": true,
-                [`flags.${MODULE_ID}.tracedRunePlaceholder.runeUuid`]: presentation.runeUuid,
-            }]);
-        } else {
-            const [created] = await targetActor.createEmbeddedDocuments("Item", [createTracedRunePlaceholderSource({ sourceActorUuid: sourceActor.uuid, application, presentation })]);
-            if (!created) return false;
+    const lockKey = `${targetActor.uuid}:${applicationId}`;
+    const pending = tracedRunePlaceholderSynchronizations.get(lockKey);
+    if (pending) return pending;
+    const synchronization = (async () => {
+        try {
+            const currentApplication = readTraced(sourceActor).find((entry) => entry?.applicationId === applicationId);
+            const presentation = getTracedRunePresentation(currentApplication);
+            if (!currentApplication || !presentation) return false;
+            const effects = getTracedRunePlaceholderEffects(targetActor, sourceActor.uuid, applicationId);
+            const [primary, ...duplicates] = effects;
+            if (duplicates.length) await targetActor.deleteEmbeddedDocuments("Item", duplicates.map((effect) => effect.id));
+            if (primary) {
+                const source = createTracedRunePlaceholderSource({
+                    sourceActorUuid: sourceActor.uuid,
+                    sourceActor,
+                    application: currentApplication,
+                    presentation,
+                    existingDescription: primary.system?.description,
+                });
+                const needsUpdate = primary.name !== source.name || primary.img !== source.img ||
+                    primary.system?.description?.value !== source.system.description.value ||
+                    primary.system?.description?.gm !== source.system.description.gm ||
+                    !foundry.utils.deepEqual(primary.system?.rules, source.system.rules) ||
+                    primary.system?.tokenIcon?.show !== true ||
+                    primary.flags?.[MODULE_ID]?.tracedRunePlaceholder?.runeUuid !== presentation.runeUuid;
+                if (needsUpdate) await targetActor.updateEmbeddedDocuments("Item", [{
+                    _id: primary.id,
+                    name: presentation.name,
+                    img: presentation.img,
+                    "system.description": source.system.description,
+                    "system.rules": [],
+                    "system.slug": null,
+                    "system.level": { value: 1 },
+                    "system.traits": { value: [], otherTags: [] },
+                    "system.duration": { value: -1, unit: "unlimited", expiry: null, sustained: false },
+                    "system.tokenIcon.show": true,
+                    "system.unidentified": false,
+                    "system.fromSpell": false,
+                    "system.badge": null,
+                    "system.context": null,
+                    [`flags.${MODULE_ID}.tracedRunePlaceholder.runeUuid`]: presentation.runeUuid,
+                }]);
+            } else {
+                const [created] = await targetActor.createEmbeddedDocuments("Item", [createTracedRunePlaceholderSource({ sourceActorUuid: sourceActor.uuid, sourceActor, application: currentApplication, presentation })]);
+                if (!created) return false;
+            }
+            const [, ...remainingDuplicates] = getTracedRunePlaceholderEffects(targetActor, sourceActor.uuid, applicationId);
+            if (remainingDuplicates.length) await targetActor.deleteEmbeddedDocuments("Item", remainingDuplicates.map((effect) => effect.id));
+            return true;
+        } catch (error) {
+            console.error("Oleg's QoL | Failed to synchronize traced rune placeholder Effect.", error);
+            return false;
         }
-        return true;
-    } catch (error) {
-        console.error("Oleg's QoL | Failed to synchronize traced rune placeholder Effect.", error);
-        return false;
+    })();
+    tracedRunePlaceholderSynchronizations.set(lockKey, synchronization);
+    try {
+        return await synchronization;
+    } finally {
+        if (tracedRunePlaceholderSynchronizations.get(lockKey) === synchronization) {
+            tracedRunePlaceholderSynchronizations.delete(lockKey);
+        }
     }
 }
 
 async function removeTracedRunePlaceholderEffect({ sourceActorUuid, targetActorUuid, applicationId, allowRemote = true }) {
     const targetActor = await resolveUuid(targetActorUuid);
     if (targetActor?.documentName !== "Actor") return false;
-    if (allowRemote && !game.user?.isGM && !targetActor.isOwner) {
+    if (allowRemote && !game.user?.isGM) {
         const remote = await executeAuthorityAsGM("removeTracedRunePlaceholder", { sourceActorUuid, targetActorUuid, applicationId }, { notify: false });
         return Boolean(remote?.ok);
     }
@@ -825,6 +948,189 @@ export async function removeTracedRunePlaceholderAuthority({ sourceActorUuid, ta
     return await removeTracedRunePlaceholderEffect({ sourceActorUuid, targetActorUuid, applicationId, allowRemote: false })
         ? { ok: true }
         : { ok: false, code: "traceEffectFailed" };
+}
+
+function isCombatLifecycle(application, combatId = null) {
+    const lifecycle = application?.lifecycle;
+    return lifecycle?.mode === "combat" && typeof lifecycle.combatId === "string" &&
+        (!combatId || lifecycle.combatId === combatId);
+}
+
+async function writeTracedApplicationsAuthority(sourceActor, applications) {
+    const flags = foundry.utils.deepClone(sourceActor.flags?.[MODULE_ID]?.runesmith ?? {});
+    flags.applications = {
+        ...(isObject(flags.applications) ? flags.applications : {}),
+        traced: applications,
+    };
+    await sourceActor.update({
+        [`flags.${MODULE_ID}.runesmith`]: flags,
+    }, {
+        olegsQolRunesmithApplicationUpdate: "traced-lifecycle",
+        olegsQolOperationId: foundry.utils.randomID(),
+    });
+}
+
+function getRunesmithSources() {
+    return [...(game.actors ?? [])].filter((actor) => isRunesmith(actor));
+}
+
+async function removeTracedPlaceholderIds(targetActor, effectIds) {
+    if (!targetActor || !effectIds.length) return;
+    await targetActor.deleteEmbeddedDocuments("Item", effectIds);
+}
+
+export async function reconcileTracedRunesmithPlaceholdersAuthority({ combatId = null } = {}) {
+    if (combatId !== null && (typeof combatId !== "string" || !combatId)) {
+        return { ok: false, code: "invalid-combat" };
+    }
+    try {
+        const expected = new Map();
+        for (const sourceActor of getRunesmithSources()) {
+            for (const application of readTraced(sourceActor)) {
+                if (!validApplication(application) || !isCombatLifecycle(application, combatId)) continue;
+                expected.set(`${sourceActor.uuid}:${application.applicationId}`, {
+                    sourceActor,
+                    application,
+                });
+            }
+        }
+
+        for (const { sourceActor, application } of expected.values()) {
+            await synchronizeTracedRunePlaceholderEffect({
+                sourceActor,
+                applicationId: application.applicationId,
+                allowRemote: false,
+            });
+        }
+
+        for (const actor of game.actors ?? []) {
+            const removals = [];
+            for (const effect of actor.items ?? []) {
+                const flags = getTracedRunePlaceholderFlags(effect);
+                if (!flags) continue;
+                const entry = expected.get(`${flags.sourceActorUuid}:${flags.applicationId}`);
+                if (!entry) {
+                    const sourceActor = await resolveUuid(flags.sourceActorUuid);
+                    const sourceApplication = sourceActor?.documentName === "Actor"
+                        ? readTraced(sourceActor).find((application) => application?.applicationId === flags.applicationId)
+                        : null;
+                    if (!sourceApplication || (combatId && isCombatLifecycle(sourceApplication) && sourceApplication.lifecycle.combatId === combatId)) {
+                        removals.push(effect.id);
+                    }
+                    continue;
+                }
+                if (entry.application.bearerActorUuid !== actor.uuid) removals.push(effect.id);
+            }
+            await removeTracedPlaceholderIds(actor, removals);
+        }
+        return { ok: true };
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to reconcile traced rune placeholder Effects.", error);
+        return { ok: false, code: "traceEffectFailed" };
+    }
+}
+
+export async function processTracedRunesmithCombatTurnAuthority({ combatId, sourceCombatantId, turnKey }) {
+    if (![combatId, sourceCombatantId, turnKey].every((value) => typeof value === "string" && value)) {
+        return { ok: false, code: "invalid-combat-turn" };
+    }
+    try {
+        for (const sourceActor of getRunesmithSources()) {
+            const current = readTraced(sourceActor);
+            const expired = [];
+            let changed = false;
+            const next = current.flatMap((application) => {
+                const lifecycle = application?.lifecycle;
+                if (!isCombatLifecycle(application, combatId) || lifecycle.sourceCombatantId !== sourceCombatantId || lifecycle.lastProcessedTurnKey === turnKey) {
+                    return [application];
+                }
+                const remaining = Math.max(0, Number(lifecycle.ownerTurnEndsRemaining) - 1);
+                changed = true;
+                if (remaining === 0) {
+                    expired.push(application);
+                    return [];
+                }
+                return [{
+                    ...application,
+                    lifecycle: { ...lifecycle, ownerTurnEndsRemaining: remaining, lastProcessedTurnKey: turnKey },
+                }];
+            });
+            if (!changed) continue;
+            await writeTracedApplicationsAuthority(sourceActor, next);
+            for (const application of expired) {
+                await removeTracedRunePlaceholderEffect({
+                    sourceActorUuid: sourceActor.uuid,
+                    targetActorUuid: application.bearerActorUuid,
+                    applicationId: application.applicationId,
+                    allowRemote: false,
+                });
+            }
+        }
+        return await reconcileTracedRunesmithPlaceholdersAuthority({ combatId });
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to process traced rune combat expiry.", error);
+        return { ok: false, code: "traceEffectFailed" };
+    }
+}
+
+function validCombatApplicationIds(applicationIds) {
+    return Array.isArray(applicationIds) && applicationIds.length > 0 &&
+        applicationIds.every((applicationId) => typeof applicationId === "string" && applicationId) &&
+        new Set(applicationIds).size === applicationIds.length;
+}
+
+async function getCombatLifecycleSource(sourceActorUuid, combatId, applicationIds) {
+    if (![sourceActorUuid, combatId].every((value) => typeof value === "string" && value) || !validCombatApplicationIds(applicationIds)) return null;
+    const sourceActor = await resolveUuid(sourceActorUuid);
+    if (!isRunesmith(sourceActor)) return null;
+    const applications = readTraced(sourceActor);
+    const selected = applications.filter((application) => applicationIds.includes(application?.applicationId));
+    if (selected.length !== applicationIds.length || selected.some((application) => !isCombatLifecycle(application, combatId))) return null;
+    return { sourceActor, applications, selected };
+}
+
+export async function clearTracedRunesmithCombatAuthority({ sourceActorUuid, combatId, applicationIds }) {
+    const context = await getCombatLifecycleSource(sourceActorUuid, combatId, applicationIds);
+    if (!context) return { ok: false, code: "invalid-traced-cleanup" };
+    try {
+        await writeTracedApplicationsAuthority(context.sourceActor, context.applications.filter((application) => !applicationIds.includes(application?.applicationId)));
+        for (const application of context.selected) {
+            await removeTracedRunePlaceholderEffect({
+                sourceActorUuid,
+                targetActorUuid: application.bearerActorUuid,
+                applicationId: application.applicationId,
+                allowRemote: false,
+            });
+        }
+        return { ok: true };
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to clear traced runes after combat.", error);
+        return { ok: false, code: "traceEffectFailed" };
+    }
+}
+
+export async function keepTracedRunesmithCombatAuthority({ sourceActorUuid, combatId, applicationIds }) {
+    const context = await getCombatLifecycleSource(sourceActorUuid, combatId, applicationIds);
+    if (!context) return { ok: false, code: "invalid-traced-cleanup" };
+    try {
+        const selectedIds = new Set(applicationIds);
+        await writeTracedApplicationsAuthority(context.sourceActor, context.applications.map((application) => {
+            if (!selectedIds.has(application?.applicationId)) return application;
+            const { lifecycle, ...manualApplication } = application;
+            return manualApplication;
+        }));
+        for (const application of context.selected) {
+            await synchronizeTracedRunePlaceholderEffect({
+                sourceActor: context.sourceActor,
+                applicationId: application.applicationId,
+                allowRemote: false,
+            });
+        }
+        return { ok: true };
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to keep traced runes after combat.", error);
+        return { ok: false, code: "traceEffectFailed" };
+    }
 }
 
 async function saveTracedRuneApplication({ sourceActor, contentId, targetActor, targetToken, candidate, onChanged, onBeforeUpdate, saveOptions = {} }) {
