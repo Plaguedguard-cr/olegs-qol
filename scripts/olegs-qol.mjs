@@ -1145,6 +1145,67 @@ function refreshRunicEntryCombatState() {
     }
 }
 
+async function invokeRunesmithRune({ sourceActor, runeUuid, applicationId = null, placement }) {
+    const applicationPlacements = new Set(["etched", "traced"]);
+    const sourceIsUsable = Boolean(getRunesmithPrimaryClass(sourceActor) && (game.user?.isGM || sourceActor?.isOwner));
+    const hasValidRequest = typeof runeUuid === "string" && runeUuid &&
+        ((placement === "repertoire" && applicationId === null) ||
+            (applicationPlacements.has(placement) && typeof applicationId === "string" && applicationId));
+    if (!sourceIsUsable || !hasValidRequest) {
+        ui.notifications.warn(localizeModule("Runesmith.error.invokeUnavailable"));
+        return;
+    }
+
+    await runeRegistry.initialize();
+    const record = runeRegistry.getAll().find((candidate) => candidate.uuid === runeUuid && candidate.kind === "rune") ?? null;
+    if (!record) {
+        ui.notifications.warn(localizeModule("Runesmith.error.invokeUnavailable"));
+        return;
+    }
+
+    if (placement === "repertoire") {
+        if (!getKnownRunesmithContentIds(sourceActor).has(record.contentId)) {
+            ui.notifications.warn(localizeModule("Runesmith.error.invokeUnavailable"));
+            return;
+        }
+    } else {
+        const applications = sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.[placement];
+        const application = Array.isArray(applications)
+            ? applications.find((entry) => entry?.applicationId === applicationId)
+            : null;
+        if (application?.contentId !== record.contentId) {
+            ui.notifications.warn(localizeModule("Runesmith.error.invokeUnavailable"));
+            return;
+        }
+    }
+
+    try {
+        await ChatMessage.create({
+            speaker: ChatMessage.getSpeaker({ actor: sourceActor }),
+            content: `<p>${escapeHtml(localizeModule("Runesmith.invokeMessage", { name: record.name }))}</p>`,
+            flags: {
+                [MODULE_ID]: {
+                    runesmithInvoke: {
+                        runeUuid: record.uuid,
+                        applicationId,
+                        placement,
+                        sourceActorUuid: sourceActor.uuid,
+                    },
+                },
+            },
+        });
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to post Runesmith invocation message.", {
+            sourceActorUuid: sourceActor.uuid,
+            runeUuid: record.uuid,
+            applicationId,
+            placement,
+            error,
+        });
+        ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+    }
+}
+
 function bindRunicEntryRuneInteractions(root, actor, groups, etchedEntries = [], tracedEntries = []) {
     const recordsByDescriptionKey = new Map(
         groups.flatMap((group) =>
@@ -1299,6 +1360,22 @@ function bindRunicEntryRuneInteractions(root, actor, groups, etchedEntries = [],
         button.addEventListener("click", (event) => {
             event.preventDefault();
             void openTraceRunesmithRune({ actor, contentId: button.dataset.olegsQolContentId, onChanged: refreshRunicEntryForActor, onBeforeUpdate: captureRunicEntrySheetState });
+        });
+    });
+    root.querySelectorAll("[data-olegs-qol-invoke-rune]").forEach((button) => {
+        if (button.dataset.olegsQolBound === "true") return;
+        button.dataset.olegsQolBound = "true";
+        button.addEventListener("click", (event) => {
+            event.preventDefault();
+            if (button.disabled) return;
+            const placement = button.dataset.olegsQolInvokePlacement;
+            const applicationId = button.dataset.olegsQolApplicationId ?? null;
+            void invokeRunesmithRune({
+                sourceActor: actor,
+                runeUuid: button.dataset.olegsQolRuneUuid,
+                applicationId,
+                placement,
+            });
         });
     });
     root.querySelectorAll("[data-olegs-qol-remove-etched]").forEach((button) => {

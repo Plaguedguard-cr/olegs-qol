@@ -75,10 +75,9 @@
                             {{#unless isDiacritic}}
                             <button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-trace-rune data-olegs-qol-content-id="{{contentId}}" {{#unless canTrace}}disabled{{/unless}}>{{../../i18n.trace}}</button>
                             <button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-etch-rune data-olegs-qol-content-id="{{contentId}}" title="{{etchUnavailableTitle}}" aria-label="{{../../i18n.etch}}" {{#unless canEtch}}disabled{{/unless}}>{{../../i18n.etch}}</button>
-                            <button type="button" class="blue olegs-qol-runic-entry__row-action" disabled>{{../../i18n.invoke}}</button>
+                            <button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-invoke-rune data-olegs-qol-invoke-placement="repertoire" data-olegs-qol-rune-uuid="{{uuid}}">{{../../i18n.invoke}}</button>
                             {{/unless}}
                             {{#if isDiacritic}}<button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-etch-rune data-olegs-qol-content-id="{{contentId}}" title="{{etchUnavailableTitle}}" aria-label="{{../../i18n.etch}}" {{#unless canEtch}}disabled{{/unless}}>{{../../i18n.etch}}</button>{{/if}}
-                            <button type="button" class="blue olegs-qol-runic-entry__row-action" disabled>{{../../i18n.remove}}</button>
                         </div>
                         <div id="{{descriptionId}}" class="olegs-qol-runic-entry__rune-description" data-olegs-qol-rune-description="{{contentId}}" hidden></div>
                     </li>
@@ -113,7 +112,7 @@
                     </div>
                     {{/if}}
                 </div>
-                <div class="olegs-qol-runic-entry__row-actions" aria-label="{{../i18n.runeActions}}"><button type="button" class="blue olegs-qol-runic-entry__row-action" disabled>{{../i18n.invoke}}</button>{{#if canConfigure}}<button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-configure-etched data-olegs-qol-application-id="{{applicationId}}" title="{{../i18n.configureEtchedRune}}" aria-label="{{../i18n.configureEtchedRune}}">{{../i18n.configure}}</button>{{/if}}<button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-remove-etched data-olegs-qol-application-id="{{applicationId}}" title="{{../i18n.removeEtchedRune}}" aria-label="{{../i18n.removeEtchedRune}}">{{../i18n.remove}}</button></div>
+                <div class="olegs-qol-runic-entry__row-actions" aria-label="{{../i18n.runeActions}}">{{#if record}}<button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-invoke-rune data-olegs-qol-invoke-placement="etched" data-olegs-qol-application-id="{{applicationId}}" data-olegs-qol-rune-uuid="{{record.uuid}}">{{../i18n.invoke}}</button>{{/if}}{{#if canConfigure}}<button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-configure-etched data-olegs-qol-application-id="{{applicationId}}" title="{{../i18n.configureEtchedRune}}" aria-label="{{../i18n.configureEtchedRune}}">{{../i18n.configure}}</button>{{/if}}<button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-remove-etched data-olegs-qol-application-id="{{applicationId}}" title="{{../i18n.removeEtchedRune}}" aria-label="{{../i18n.removeEtchedRune}}">{{../i18n.remove}}</button></div>
                 {{#if record}}<div id="{{descriptionId}}" class="olegs-qol-runic-entry__rune-description" data-olegs-qol-rune-description="{{applicationId}}" hidden></div>{{/if}}
             </li>
             {{/each}}
@@ -139,7 +138,7 @@
                     </div>
                     {{/if}}
                 </div>
-                <div class="olegs-qol-runic-entry__row-actions" aria-label="{{../i18n.runeActions}}">{{#if canAttachDiacritic}}<button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-attach-traced-diacritic data-olegs-qol-application-id="{{applicationId}}">{{../i18n.attachDiacritic}}</button>{{/if}}<button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-remove-traced data-olegs-qol-application-id="{{applicationId}}" title="{{../i18n.removeTracedRune}}" aria-label="{{../i18n.removeTracedRune}}">{{../i18n.remove}}</button></div>
+                <div class="olegs-qol-runic-entry__row-actions" aria-label="{{../i18n.runeActions}}">{{#if record}}<button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-invoke-rune data-olegs-qol-invoke-placement="traced" data-olegs-qol-application-id="{{applicationId}}" data-olegs-qol-rune-uuid="{{record.uuid}}">{{../i18n.invoke}}</button>{{/if}}{{#if canAttachDiacritic}}<button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-attach-traced-diacritic data-olegs-qol-application-id="{{applicationId}}">{{../i18n.attachDiacritic}}</button>{{/if}}<button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-remove-traced data-olegs-qol-application-id="{{applicationId}}" title="{{../i18n.removeTracedRune}}" aria-label="{{../i18n.removeTracedRune}}">{{../i18n.remove}}</button></div>
                 {{#if record}}<div id="{{descriptionId}}" class="olegs-qol-runic-entry__rune-description" data-olegs-qol-rune-description="{{applicationId}}" hidden></div>{{/if}}
             </li>
             {{/each}}

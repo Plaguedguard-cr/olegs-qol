@@ -209,15 +209,16 @@ function getPassiveConfiguration(contentId, options = {}, actor = null) {
     return null;
 }
 
-function isPassiveConfigurationComplete(contentId, options) {
-    const configuration = getPassiveConfiguration(contentId, options);
+function isPassiveConfigurationComplete(contentId, options, bearerActor = null) {
+    const configuration = getPassiveConfiguration(contentId, options, bearerActor);
     if (!configuration) return true;
-    return contentId !== "runesmith.rune.tilus" || Boolean(configuration.languageSlug);
+    return contentId !== "runesmith.rune.tilus" ||
+        (Boolean(configuration.languageSlug) && normalizeLoreTargets(configuration.loreTargets, bearerActor).length > 0);
 }
 
 function normalizePassiveConfiguration(contentId, options, sourceActor, bearerActor = null) {
     const configuration = getPassiveConfiguration(contentId, options, bearerActor);
-    if (!configuration || !isPassiveConfigurationComplete(contentId, options)) return null;
+    if (!configuration || !isPassiveConfigurationComplete(contentId, options, bearerActor)) return null;
     if (contentId === "runesmith.rune.sertum") {
         return {
             passive: {
@@ -609,7 +610,7 @@ async function openRunesmithRuneApplication({ actor, contentId, onChanged, onBef
         const target = customSelected ? { kind: "custom", name: customLabel || localize("custom") } : standardTarget;
         const configurationVisible = !tracing && PASSIVE_CONFIGURATION_IDS.has(contentId) && Boolean(bearer || customSelected);
         const configuration = getPassiveConfiguration(contentId, passiveOptions, bearer?.actor ?? null);
-        const configurationComplete = tracing || !PASSIVE_CONFIGURATION_IDS.has(contentId) || isPassiveConfigurationComplete(contentId, passiveOptions);
+        const configurationComplete = tracing || !PASSIVE_CONFIGURATION_IDS.has(contentId) || isPassiveConfigurationComplete(contentId, passiveOptions, bearer?.actor ?? null);
         const oldest = current.filter(validApplication).sort((left, right) => left.sequence - right.sequence)[0];
         const rows = candidates.map((candidate) => `<label class="olegs-qol-etch__choice ${candidate.targets.length ? "" : "is-disabled"}"><input type="radio" name="bearer" value="${candidate.index}" ${candidate.targets.length ? "" : "disabled"} ${selectedBearer === candidate.index ? "checked" : ""}><img src="${escapeHtml(candidate.actor.img)}" alt=""><span><strong>${escapeHtml(candidate.actor.name)}</strong><small>${escapeHtml(localize(candidate.source))} — ${escapeHtml(candidate.targets.length ? `${candidate.targets.length} ${localize("validTargets")}` : candidate.unavailable ?? localize("noValidApplicationTargets"))}</small></span></label>`).join("");
         const standardTargets = bearer?.targets?.map((entry, index) => `<label class="olegs-qol-etch__choice"><input type="radio" name="target" value="${index}" ${!customSelected && selectedTarget === index ? "checked" : ""}><img src="${escapeHtml(entry.img)}" alt=""><span><strong>${escapeHtml(entry.name)}</strong><small>${escapeHtml(entry.reason)}</small></span></label>`).join("") ?? "";
@@ -625,7 +626,8 @@ async function openRunesmithRuneApplication({ actor, contentId, onChanged, onBef
         root.querySelectorAll('input[name="target"]').forEach((input) => input.addEventListener("change", () => { if (input.value === "custom") { customSelected = true; selectedTarget = null; } else { customSelected = false; selectedTarget = Number(input.value); } void render(root); }));
         const refreshSubmitState = () => {
             const save = root.querySelector("[data-olegs-qol-etch-save]");
-            if (save) save.disabled = !target || !isValidCustomTargetLabel(customSelected ? customLabel : "valid") || !configurationComplete || (!tracing && usedSlots > maximum);
+            const complete = tracing || !PASSIVE_CONFIGURATION_IDS.has(contentId) || isPassiveConfigurationComplete(contentId, passiveOptions, bearer?.actor ?? null);
+            if (save) save.disabled = !target || !isValidCustomTargetLabel(customSelected ? customLabel : "valid") || !complete || (!tracing && usedSlots > maximum);
         };
         root.querySelector("[data-olegs-qol-custom-target]")?.addEventListener("input", (event) => { customLabel = event.currentTarget.value; refreshSubmitState(); });
         root.querySelector("[data-olegs-qol-tilus-language]")?.addEventListener("change", (event) => { const currentConfiguration = getPassiveConfiguration(contentId, passiveOptions, bearer?.actor ?? null) ?? {}; passiveOptions = { passive: { ...currentConfiguration, languageSlug: event.currentTarget.value, loreTargets: normalizeLoreTargets(currentConfiguration.loreTargets, bearer?.actor ?? null) } }; refreshSubmitState(); });
@@ -1385,11 +1387,11 @@ export async function configureEtchedRunesmithApplication({ actor, applicationId
     let passiveOptions = isObject(application.options) ? foundry.utils.deepClone(application.options) : {};
     let dialog;
     const render = (root) => {
-        const complete = isPassiveConfigurationComplete(application.contentId, passiveOptions);
+        const complete = isPassiveConfigurationComplete(application.contentId, passiveOptions, bearer);
         root.innerHTML = `<div class="olegs-qol-etch"><p><strong>${escapeHtml(record.name)}</strong></p>${passiveConfigurationHtml(application.contentId, actor, bearer, passiveOptions)}<button type="button" class="olegs-qol-etch__submit" data-olegs-qol-etch-configure ${complete ? "" : "disabled"}>${escapeHtml(localize("configure"))}</button></div>`;
         const refreshSubmitState = () => {
             const save = root.querySelector("[data-olegs-qol-etch-configure]");
-            if (save) save.disabled = !isPassiveConfigurationComplete(application.contentId, passiveOptions);
+            if (save) save.disabled = !isPassiveConfigurationComplete(application.contentId, passiveOptions, bearer);
         };
         root.querySelector("[data-olegs-qol-tilus-language]")?.addEventListener("change", (event) => {
             const current = getPassiveConfiguration(application.contentId, passiveOptions, bearer) ?? {};
@@ -1401,6 +1403,7 @@ export async function configureEtchedRunesmithApplication({ actor, applicationId
             const selected = new Set([...root.querySelectorAll("[data-olegs-qol-passive-lore]:checked")].map((entry) => entry.value));
             const existing = getLoreStatistics(bearer).filter((entry) => selected.has(entry.itemId)).map((entry) => ({ type: "existing", itemId: entry.itemId, slug: entry.slug }));
             passiveOptions = { passive: { ...current, loreTargets: normalizeLoreTargets([...existing, ...current.loreTargets.filter((target) => target.type === "named")], bearer) } };
+            refreshSubmitState();
         }));
         root.querySelector("[data-olegs-qol-add-passive-lore]")?.addEventListener("click", () => {
             const input = root.querySelector("[data-olegs-qol-passive-lore-name]");
@@ -1915,7 +1918,7 @@ export async function getEtchedRunesmithEntries(actor) {
             target,
             unknown: !record,
             canConfigure: Boolean(record && PASSIVE_CONFIGURATION_IDS.has(application.contentId)),
-            requiresConfiguration: Boolean(record && PASSIVE_CONFIGURATION_IDS.has(application.contentId) && !isPassiveConfigurationComplete(application.contentId, application.options)),
+            requiresConfiguration: Boolean(record && PASSIVE_CONFIGURATION_IDS.has(application.contentId) && !isPassiveConfigurationComplete(application.contentId, application.options, bearerActor)),
             noLongerKnown: record && !known.has(application.contentId),
             descriptionId: `olegs-qol-etched-description-${application.applicationId}`,
         });
