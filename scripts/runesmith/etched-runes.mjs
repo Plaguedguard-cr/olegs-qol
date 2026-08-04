@@ -1457,6 +1457,18 @@ async function displayName(uuid, fallback) {
     return document?.name ?? fallback;
 }
 
+function getSafeRunicTargetLabel(kind, ownerActor, ownerName, targetName) {
+    const owner = ownerActor?.name ?? ownerName ?? localize("missingTarget");
+    if (kind === "creature") {
+        return getAlliance(ownerActor) === "opposition"
+            ? localize("tracedBodyEnemy")
+            : localize("tracedBodyNamed", { name: owner });
+    }
+    return getAlliance(ownerActor) === "opposition"
+        ? localize("tracedTargetEnemy", { target: targetName })
+        : localize("tracedTargetNamed", { target: targetName, name: owner });
+}
+
 async function getTracedItemTargetLabel(application, bearerActor) {
     const targetDocument = await resolveUuid(application.targetUuid);
     const ownerActor = targetDocument?.actor ?? bearerActor;
@@ -1466,13 +1478,200 @@ async function getTracedItemTargetLabel(application, bearerActor) {
             : null) ??
         application.targetApplicationDisplayName ??
         localize("missingTarget");
-    const alliance = getAlliance(ownerActor) ?? application.targetAlliance;
-    return alliance === "opposition"
-        ? localize("tracedTargetEnemy", { target: targetName })
-        : localize("tracedTargetNamed", {
-            target: targetName,
-            name: ownerActor?.name ?? application.targetDisplayName ?? localize("missingTarget"),
-        });
+    const labelOwner = getAlliance(ownerActor) ? ownerActor : { alliance: application.targetAlliance };
+    return getSafeRunicTargetLabel(
+        application.targetKind,
+        labelOwner,
+        ownerActor?.name ?? application.targetDisplayName,
+        targetName
+    );
+}
+
+function stringOrNull(value) {
+    return typeof value === "string" && value ? value : null;
+}
+
+function getRunicDocumentData(record, document = null) {
+    return {
+        uuid: stringOrNull(record?.uuid),
+        slug: stringOrNull(document?.slug ?? document?.system?.slug),
+        name: stringOrNull(document?.name) ?? stringOrNull(record?.name),
+        img: stringOrNull(document?.img) ?? stringOrNull(record?.img),
+    };
+}
+
+function createUnknownRunicTarget() {
+    return {
+        kind: "unknown",
+        actorUuid: null,
+        itemUuid: null,
+        unarmedStrikeId: null,
+        customId: null,
+        label: null,
+    };
+}
+
+function getNormalizedTracedLifecycle(application) {
+    if (application?.lifecycle?.mode !== "combat") {
+        return { mode: "manual", combatId: null, sourceCombatantId: null, ownerTurnEndsRemaining: null };
+    }
+    return {
+        mode: "combat",
+        combatId: stringOrNull(application.lifecycle.combatId),
+        sourceCombatantId: stringOrNull(application.lifecycle.sourceCombatantId),
+        ownerTurnEndsRemaining: Number.isInteger(application.lifecycle.ownerTurnEndsRemaining)
+            ? application.lifecycle.ownerTurnEndsRemaining
+            : null,
+    };
+}
+
+async function normalizeRunicTarget(application, placement) {
+    const target = createUnknownRunicTarget();
+    if (application.targetKind === "custom") {
+        if (placement !== "etched" || !isValidCustomTargetLabel(application.targetLabel)) {
+            return { target, reason: "unsupported-target" };
+        }
+        target.kind = "custom";
+        target.label = normalizeCustomTargetLabel(application.targetLabel);
+        return { target, reason: null };
+    }
+
+    const normalizedKind = { creature: "body", item: "item", strike: "unarmed" }[application.targetKind];
+    if (!normalizedKind) return { target, reason: "unsupported-target" };
+    target.kind = normalizedKind;
+    const bearerActorUuid = stringOrNull(application.bearerActorUuid);
+    target.actorUuid = bearerActorUuid;
+    if (application.targetKind === "item" || application.targetKind === "strike") {
+        target.itemUuid = stringOrNull(application.targetUuid);
+    }
+    if (application.targetKind === "strike") target.unarmedStrikeId = stringOrNull(application.strikeId);
+    const bearerActor = await resolveUuid(bearerActorUuid);
+    if (bearerActor?.documentName !== "Actor") {
+        return { target, reason: "target-not-found" };
+    }
+
+    if (application.targetKind === "creature") {
+        if (application.targetUuid !== bearerActor.uuid) {
+            return { target, reason: "target-not-found" };
+        }
+        target.label = getSafeRunicTargetLabel("creature", bearerActor, application.targetDisplayName, null);
+        return { target, reason: null };
+    }
+
+    if (application.targetKind === "item") {
+        const item = await resolveUuid(target.itemUuid);
+        if (item?.documentName !== "Item" || item.actor?.uuid !== bearerActor.uuid) {
+            return { target, reason: "item-not-found" };
+        }
+        target.label = getSafeRunicTargetLabel("item", bearerActor, application.targetDisplayName, item.name);
+        return { target, reason: null };
+    }
+
+    if (application.targetKind === "strike") {
+        const strike = getPreparedUnarmedStrikes(bearerActor).find((candidate) =>
+            candidate.id === target.unarmedStrikeId && candidate.itemUuid === target.itemUuid
+        );
+        if (!strike) return { target, reason: "target-not-found" };
+        target.label = getSafeRunicTargetLabel("strike", bearerActor, application.targetDisplayName, strike.name);
+        return { target, reason: null };
+    }
+
+    return { target, reason: "unsupported-target" };
+}
+
+async function normalizeRunicApplication(sourceActor, application, placement, sourceIndex) {
+    const sourceActorUuid = stringOrNull(sourceActor?.uuid);
+    const entry = {
+        applicationId: stringOrNull(application?.applicationId),
+        placement,
+        source: { actorUuid: sourceActorUuid },
+        rune: getRunicDocumentData(null),
+        diacritic: null,
+        target: createUnknownRunicTarget(),
+        lifecycle: placement === "traced" ? getNormalizedTracedLifecycle(application) : null,
+        status: { available: false, reason: "invalid-application" },
+        sourceIndex,
+    };
+    const reasons = [];
+    const addReason = (reason) => { if (reason && !reasons.includes(reason)) reasons.push(reason); };
+
+    if (!validApplication(application)) {
+        addReason("invalid-application");
+    } else {
+        if (!sourceActorUuid || (placement === "traced" && application.sourceActorUuid !== sourceActorUuid)) {
+            addReason("source-mismatch");
+        }
+        const normalizedTarget = await normalizeRunicTarget(application, placement);
+        entry.target = normalizedTarget.target;
+        addReason(normalizedTarget.reason);
+    }
+
+    const runeRecord = runeRegistry.get(application?.contentId);
+    if (runeRecord?.kind !== "rune") {
+        addReason("rune-not-found");
+    } else {
+        const runeDocument = await resolveUuid(runeRecord.uuid);
+        entry.rune = getRunicDocumentData(runeRecord, runeDocument);
+        if (runeDocument?.documentName !== "Item") addReason("rune-not-found");
+    }
+
+    if (application?.diacritic !== undefined && application?.diacritic !== null) {
+        if (!validAttachedDiacritic(application.diacritic)) {
+            addReason("invalid-application");
+        } else {
+            const diacriticRecord = runeRegistry.get(application.diacritic.contentId);
+            const diacriticDocument = diacriticRecord?.kind === "diacritic"
+                ? await resolveUuid(diacriticRecord.uuid)
+                : null;
+            entry.diacritic = getRunicDocumentData(diacriticRecord, diacriticDocument);
+        }
+    }
+
+    entry.status = reasons.length
+        ? { available: false, reason: reasons[0] }
+        : { available: true, reason: null };
+    return entry;
+}
+
+/**
+ * Read-only normalized view of all Runesmith rune applications. Raw Etched and
+ * Traced flags remain their respective sources of truth.
+ */
+export async function buildNormalizedRunicApplications(sourceActor, options = {}) {
+    void options;
+    const applications = [
+        ...readEtched(sourceActor).map((application, sourceIndex) => ({ application, placement: "etched", sourceIndex })),
+        ...readTraced(sourceActor).map((application, sourceIndex) => ({ application, placement: "traced", sourceIndex })),
+    ];
+    const normalized = [];
+    for (const { application, placement, sourceIndex } of applications) {
+        try {
+            normalized.push(await normalizeRunicApplication(sourceActor, application, placement, sourceIndex));
+        } catch (error) {
+            console.error("Oleg's QoL | Failed to normalize Runesmith application.", {
+                applicationId: stringOrNull(application?.applicationId),
+                placement,
+                error,
+            });
+            normalized.push({
+                applicationId: stringOrNull(application?.applicationId),
+                placement,
+                source: { actorUuid: stringOrNull(sourceActor?.uuid) },
+                rune: getRunicDocumentData(null),
+                diacritic: null,
+                target: createUnknownRunicTarget(),
+                lifecycle: placement === "traced" ? getNormalizedTracedLifecycle(application) : null,
+                status: { available: false, reason: "invalid-application" },
+                sourceIndex,
+            });
+        }
+    }
+    return normalized;
+}
+
+export async function getAvailableRunicApplications(sourceActor, options = {}) {
+    return (await buildNormalizedRunicApplications(sourceActor, options))
+        .filter((entry) => entry.status.available);
 }
 
 async function getEtchedBaseCandidates(actor, diacritic, replacingApplicationId = null, applicationState = "etched") {
