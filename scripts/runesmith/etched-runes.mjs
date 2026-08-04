@@ -1,6 +1,7 @@
 import { runeRegistry } from "./rune-registry.mjs";
 import { getKnownRunesmithContentIds, getRunesmithCharacterLevel } from "./repertoire-app.mjs";
 import { getEtchTargetProfile, validateEtchTargetProfiles } from "./etch-target-profiles.mjs";
+import { executeAuthorityAsGM } from "../authority/socketlib-authority.mjs";
 import {
     getCompositeRuneName,
     getDiacriticCompatibility,
@@ -16,8 +17,12 @@ const RUNESMITH_CLASS_SLUG = "runesmith";
 const warned = new Set();
 const removingApplications = new Set();
 const changingDiacritics = new Set();
+const activeTraceOperations = new Set();
 const CUSTOM_TARGET_MAX_LENGTH = 160;
 const PASSIVE_CONFIGURATION_IDS = new Set(["runesmith.rune.sertum", "runesmith.rune.tilus"]);
+const TRACED_RUNE_PLACEHOLDER_TYPE = "traced-rune-placeholder";
+const TRACED_RUNE_ICON = `modules/${MODULE_ID}/assets/icons/runesmith-rune-traced.png`;
+const TRACED_RUNE_DIACRITIC_ICON = `modules/${MODULE_ID}/assets/icons/runesmith-rune-diacritic-traced.png`;
 // The current normalized usage metadata preserves target categories but omits
 // these three printed damage restrictions. Keep the missing machine-readable
 // constraints here, keyed by immutable content IDs rather than display text.
@@ -472,7 +477,7 @@ async function resolveUuid(uuid) {
     try { return await fromUuid(uuid); } catch { return null; }
 }
 
-async function validateNewApplication(sourceActor, contentId, bearerActorUuid, bearerTokenUuid, targetKind, targetUuid, strikeId, targetLabel = null, configurationOptions = {}, applicationState = "etched") {
+async function validateNewApplication(sourceActor, contentId, bearerActorUuid, bearerTokenUuid, targetKind, targetUuid, strikeId, targetLabel = null, configurationOptions = {}, applicationState = "etched", { allowedTargetTokenUuid = null } = {}) {
     if (!isRunesmith(sourceActor) || !canUpdate(sourceActor)) return { error: "noPermission" };
     if (applicationState === "etched" && isRunesmithInActiveCombat(sourceActor)) return { error: "combatUnavailable" };
     const record = runeRegistry.get(contentId);
@@ -496,7 +501,7 @@ async function validateNewApplication(sourceActor, contentId, bearerActorUuid, b
     if (!profile || !validateEtchTargetProfiles(runeRegistry.getAll())) { console.warn("Oleg's QoL | Invalid etched rune target profile.", { contentId, usage: record.usage }); return { error: "createFailed" }; }
     const permitted = bearerCandidates(sourceActor, profile).some((candidate) => candidate.actor.uuid === bearer.uuid);
     if (!permitted) return { error: "createFailed" };
-    if (profile.oppositionTargetOnly && (targetKind !== "creature" || !bearerToken?.uuid || !isCurrentUserTarget(bearerToken.uuid, bearer.uuid) || getAlliance(bearer) !== "opposition")) return { error: "oppositionTargetRequired" };
+    if (profile.oppositionTargetOnly && (targetKind !== "creature" || !bearerToken?.uuid || (!isCurrentUserTarget(bearerToken.uuid, bearer.uuid) && bearerToken.uuid !== allowedTargetTokenUuid) || getAlliance(bearer) !== "opposition")) return { error: "oppositionTargetRequired" };
     if (targetKind === "creature" && profile.forbidAlliedCreatureTarget && isAlliedCreatureTarget(sourceActor, bearer, bearerToken)) return { error: "alliedCreatureForbidden" };
     const targetOptions = getApplicationTargets(bearer, profile, sourceActor, bearerToken).targets;
     const target = targetOptions.find((option) => option.kind === targetKind && option.uuid === targetUuid && option.strikeId === strikeId);
@@ -510,25 +515,35 @@ function nextSequence(applications) {
     return applications.reduce((maximum, application) => Math.max(maximum, Number.isInteger(application?.sequence) ? application.sequence : 0), 0) + 1;
 }
 
-async function saveApplication(actor, details, replaceId = null, onBeforeUpdate, applicationState = "etched") {
-    const validation = await validateNewApplication(actor, details.contentId, details.bearerActorUuid, details.bearerTokenUuid, details.targetKind, details.targetUuid, details.strikeId, details.targetLabel, details.options, applicationState);
-    if (validation.error) { ui.notifications.error(localize(["alliedCreatureForbidden", "customTargetRequired", "oppositionTargetRequired", "configurationRequired"].includes(validation.error) ? validation.error : `error.${validation.error}`)); return false; }
+async function saveApplication(actor, details, replaceId = null, onBeforeUpdate, applicationState = "etched", { notify = true, returnResult = false, allowedTargetTokenUuid = null } = {}) {
+    const result = (ok, code = null, extra = {}) => returnResult ? { ok, code, ...extra } : ok;
+    const validation = await validateNewApplication(actor, details.contentId, details.bearerActorUuid, details.bearerTokenUuid, details.targetKind, details.targetUuid, details.strikeId, details.targetLabel, details.options, applicationState, { allowedTargetTokenUuid });
+    if (validation.error) {
+        if (notify) ui.notifications.error(localize(["alliedCreatureForbidden", "customTargetRequired", "oppositionTargetRequired", "configurationRequired"].includes(validation.error) ? validation.error : `error.${validation.error}`));
+        return result(false, validation.error);
+    }
     const current = readApplications(actor, applicationState);
     const usedSlots = getEtchedRunesUsedSlots(current);
-    if (applicationState === "etched" && usedSlots > validation.maximum) { ui.notifications.warn(localize("maximumEtchedRunesReached")); return false; }
+    if (applicationState === "etched" && usedSlots > validation.maximum) { if (notify) ui.notifications.warn(localize("maximumEtchedRunesReached")); return result(false, "maximumEtchedRunesReached"); }
     if (replaceId) {
         const oldest = current.filter(validApplication).sort((left, right) => left.sequence - right.sequence)[0];
         if (usedSlots !== validation.maximum || oldest?.applicationId !== replaceId) {
-            ui.notifications.error(localize("error.createFailed"));
-            return false;
+            if (notify) ui.notifications.error(localize("error.createFailed"));
+            return result(false, "createFailed");
         }
-    } else if (applicationState === "etched" && usedSlots >= validation.maximum) { ui.notifications.warn(localize("maximumEtchedRunesReached")); return false; }
+    } else if (applicationState === "etched" && usedSlots >= validation.maximum) { if (notify) ui.notifications.warn(localize("maximumEtchedRunesReached")); return result(false, "maximumEtchedRunesReached"); }
     const applications = current.filter((application) => application?.applicationId !== replaceId);
-    applications.push({ applicationId: foundry.utils.randomID(), contentId: details.contentId, sequence: nextSequence(current), bearerActorUuid: validation.bearer?.uuid ?? null, bearerTokenUuid: validation.bearerTokenUuid, targetKind: details.targetKind, targetUuid: details.targetKind === "custom" ? null : details.targetUuid, strikeId: details.targetKind === "custom" ? null : details.strikeId, ...(details.targetKind === "custom" ? { targetLabel: validation.target.label } : {}), options: validation.options });
+    const applicationId = typeof details.applicationId === "string" && details.applicationId ? details.applicationId : foundry.utils.randomID();
+    applications.push({ applicationId, contentId: details.contentId, sequence: nextSequence(current), ...(applicationState === "traced" ? {
+        sourceActorUuid: actor.uuid,
+        targetAlliance: typeof details.targetAlliance === "string" ? details.targetAlliance : null,
+        targetDisplayName: typeof details.targetDisplayName === "string" ? details.targetDisplayName : null,
+        targetApplicationDisplayName: typeof details.targetApplicationDisplayName === "string" ? details.targetApplicationDisplayName : null,
+    } : {}), bearerActorUuid: validation.bearer?.uuid ?? null, bearerTokenUuid: validation.bearerTokenUuid, targetKind: details.targetKind, targetUuid: details.targetKind === "custom" ? null : details.targetUuid, strikeId: details.targetKind === "custom" ? null : details.strikeId, ...(details.targetKind === "custom" ? { targetLabel: validation.target.label } : {}), options: validation.options });
     const flags = foundry.utils.deepClone(actor.flags?.[MODULE_ID]?.runesmith ?? {});
     flags.applications = { ...(flags.applications && typeof flags.applications === "object" ? flags.applications : {}), [applicationState]: applications };
-    try { const operationId = foundry.utils.randomID(); await onBeforeUpdate?.(actor, operationId); await actor.update({ [`flags.${MODULE_ID}.runesmith`]: flags }, { olegsQolRunesmithApplicationUpdate: applicationState, olegsQolOperationId: operationId }); return true; }
-    catch (error) { console.error(`Oleg's QoL | Failed to save ${applicationState} rune.`, error); ui.notifications.error(localize("error.createFailed")); return false; }
+    try { const operationId = foundry.utils.randomID(); await onBeforeUpdate?.(actor, operationId); await actor.update({ [`flags.${MODULE_ID}.runesmith`]: flags }, { olegsQolRunesmithApplicationUpdate: applicationState, olegsQolOperationId: operationId }); return result(true, null, { applicationId }); }
+    catch (error) { console.error(`Oleg's QoL | Failed to save ${applicationState} rune.`, error); if (notify) ui.notifications.error(localize("error.createFailed")); return result(false, "createFailed"); }
 }
 
 async function openRunesmithRuneApplication({ actor, contentId, onChanged, onBeforeUpdate, applicationState = "etched" }) {
@@ -601,8 +616,433 @@ export async function openEtchRunesmithRune(options) {
     return openRunesmithRuneApplication({ ...options, applicationState: "etched" });
 }
 
-export async function openTraceRunesmithRune(options) {
-    return openRunesmithRuneApplication({ ...options, applicationState: "traced" });
+function getSelectedTraceTarget() {
+    const targets = [...(game.user?.targets ?? [])];
+    if (targets.length !== 1) return { ok: false, code: "traceTargetRequired" };
+    const targetToken = targets[0]?.document ?? targets[0] ?? null;
+    const targetActor = targets[0]?.actor ?? targetToken?.actor ?? null;
+    if (!targetToken?.uuid || !targetActor?.uuid) return { ok: false, code: "traceTargetRequired" };
+    return { ok: true, targetActor, targetToken };
+}
+
+function measureTraceDistance(sourceActor, targetToken) {
+    const sourceTokens = (sourceActor?.getActiveTokens?.() ?? [])
+        .map((token) => token?.object ?? token)
+        .filter((token) => typeof token?.distanceTo === "function");
+    const targetTokenObject = targetToken?.object ?? null;
+    if (sourceTokens.length !== 1 || !targetTokenObject) return Number.NaN;
+    try {
+        const distance = Number(sourceTokens[0].distanceTo(targetTokenObject));
+        return Number.isFinite(distance) ? distance : Number.NaN;
+    } catch {
+        return Number.NaN;
+    }
+}
+
+function getTracePlan(sourceActor, contentId, targetActor, targetToken) {
+    const record = runeRegistry.get(contentId);
+    const profile = getEtchTargetProfile(contentId);
+    if (!record || record.kind !== "rune" || record.level > (getRunesmithCharacterLevel(sourceActor) ?? 0) ||
+        !getKnownRunesmithContentIds(sourceActor).has(contentId) || !profile || !validateEtchTargetProfiles(runeRegistry.getAll())) {
+        return { ok: false, code: "traceFailed" };
+    }
+    if (profile.targetKinds.includes("unoccupied-square")) return { ok: false, code: "traceUnsupportedTarget" };
+
+    const available = getApplicationTargets(targetActor, profile, sourceActor, targetToken).targets;
+    const actorTarget = available.find((candidate) => candidate.kind === "creature");
+    if (actorTarget) return { ok: true, record, automatic: actorTarget, candidates: [] };
+    if (available.length === 1) return { ok: true, record, automatic: available[0], candidates: [] };
+    if (available.length > 1) return { ok: true, record, automatic: null, candidates: available };
+    return { ok: false, code: "noValidApplicationTargets" };
+}
+
+function serializeTraceCandidates(candidates) {
+    return candidates.map((candidate) => ({
+        kind: candidate.kind,
+        uuid: candidate.uuid,
+        strikeId: candidate.strikeId,
+        name: candidate.name,
+        img: candidate.img,
+    }));
+}
+
+function isTraceCandidate(candidate) {
+    if (!candidate || !["creature", "item", "strike"].includes(candidate.kind)) return false;
+    if (candidate.kind === "strike") {
+        return (candidate.uuid === null || (typeof candidate.uuid === "string" && candidate.uuid)) &&
+            typeof candidate.strikeId === "string" && candidate.strikeId;
+    }
+    return typeof candidate.uuid === "string" && candidate.uuid && candidate.strikeId === null;
+}
+
+function sameTraceCandidate(left, right) {
+    return isTraceCandidate(left) && isTraceCandidate(right) &&
+        left.kind === right.kind && left.uuid === right.uuid && left.strikeId === right.strikeId;
+}
+
+function getTraceTargetDisplayData(targetActor, targetToken, candidate) {
+    const targetAlliance = getAlliance(targetActor);
+    return {
+        targetAlliance,
+        // Never persist an opposition Actor name: target names can be hidden from players.
+        targetDisplayName: targetAlliance === "opposition" ? null : targetToken?.name ?? targetActor?.name ?? null,
+        targetApplicationDisplayName: typeof candidate?.name === "string" ? candidate.name : null,
+    };
+}
+
+function getTracedRunePlaceholderFlags(effect) {
+    const flags = effect?.flags?.[MODULE_ID]?.tracedRunePlaceholder;
+    return flags?.type === TRACED_RUNE_PLACEHOLDER_TYPE ? flags : null;
+}
+
+function getTracedRunePlaceholderEffects(actor, sourceActorUuid, applicationId) {
+    return [...(actor?.items ?? [])].filter((item) => {
+        const flags = getTracedRunePlaceholderFlags(item);
+        return item.type === "effect" && flags?.applicationId === applicationId && flags.sourceActorUuid === sourceActorUuid;
+    });
+}
+
+function getTracedRunePresentation(application) {
+    const rune = runeRegistry.get(application?.contentId);
+    if (!rune) return null;
+    const diacritic = validAttachedDiacritic(application?.diacritic) ? runeRegistry.get(application.diacritic.contentId) : null;
+    return {
+        name: diacritic ? getCompositeRuneName(rune, diacritic) ?? rune.name : rune.name,
+        img: diacritic ? TRACED_RUNE_DIACRITIC_ICON : TRACED_RUNE_ICON,
+        runeUuid: rune.uuid,
+    };
+}
+
+function createTracedRunePlaceholderSource({ sourceActorUuid, application, presentation }) {
+    return {
+        name: presentation.name,
+        type: "effect",
+        img: presentation.img,
+        system: {
+            description: { value: "", gm: "" },
+            rules: [],
+            slug: null,
+            level: { value: 1 },
+            traits: { value: [], otherTags: [] },
+            duration: { value: -1, unit: "unlimited", expiry: null, sustained: false },
+            tokenIcon: { show: true },
+            unidentified: false,
+            fromSpell: false,
+            badge: null,
+            context: null,
+        },
+        flags: {
+            [MODULE_ID]: {
+                tracedRunePlaceholder: {
+                    type: TRACED_RUNE_PLACEHOLDER_TYPE,
+                    applicationId: application.applicationId,
+                    sourceActorUuid,
+                    runeUuid: presentation.runeUuid,
+                },
+            },
+        },
+    };
+}
+
+async function synchronizeTracedRunePlaceholderEffect({ sourceActor, applicationId, allowRemote = true }) {
+    const application = readTraced(sourceActor).find((entry) => entry?.applicationId === applicationId);
+    const presentation = getTracedRunePresentation(application);
+    const targetActor = await resolveUuid(application?.bearerActorUuid);
+    if (!application || !presentation || targetActor?.documentName !== "Actor") return false;
+    if (allowRemote && !game.user?.isGM && !targetActor.isOwner) {
+        const remote = await executeAuthorityAsGM("synchronizeTracedRunePlaceholder", { sourceActorUuid: sourceActor.uuid, applicationId }, { notify: false });
+        return Boolean(remote?.ok);
+    }
+    try {
+        const effects = getTracedRunePlaceholderEffects(targetActor, sourceActor.uuid, applicationId);
+        const [primary, ...duplicates] = effects;
+        if (duplicates.length) await targetActor.deleteEmbeddedDocuments("Item", duplicates.map((effect) => effect.id));
+        if (primary) {
+            await targetActor.updateEmbeddedDocuments("Item", [{
+                _id: primary.id,
+                name: presentation.name,
+                img: presentation.img,
+                "system.rules": [],
+                "system.tokenIcon.show": true,
+                [`flags.${MODULE_ID}.tracedRunePlaceholder.runeUuid`]: presentation.runeUuid,
+            }]);
+        } else {
+            const [created] = await targetActor.createEmbeddedDocuments("Item", [createTracedRunePlaceholderSource({ sourceActorUuid: sourceActor.uuid, application, presentation })]);
+            if (!created) return false;
+        }
+        return true;
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to synchronize traced rune placeholder Effect.", error);
+        return false;
+    }
+}
+
+async function removeTracedRunePlaceholderEffect({ sourceActorUuid, targetActorUuid, applicationId, allowRemote = true }) {
+    const targetActor = await resolveUuid(targetActorUuid);
+    if (targetActor?.documentName !== "Actor") return false;
+    if (allowRemote && !game.user?.isGM && !targetActor.isOwner) {
+        const remote = await executeAuthorityAsGM("removeTracedRunePlaceholder", { sourceActorUuid, targetActorUuid, applicationId }, { notify: false });
+        return Boolean(remote?.ok);
+    }
+    try {
+        const effects = getTracedRunePlaceholderEffects(targetActor, sourceActorUuid, applicationId);
+        if (effects.length) await targetActor.deleteEmbeddedDocuments("Item", effects.map((effect) => effect.id));
+        return true;
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to remove traced rune placeholder Effect.", error);
+        return false;
+    }
+}
+
+async function rollbackTracedApplication(sourceActor, applicationId) {
+    const current = readTraced(sourceActor);
+    if (!current.some((entry) => entry?.applicationId === applicationId)) return true;
+    return restoreTracedApplications(sourceActor, current.filter((entry) => entry?.applicationId !== applicationId));
+}
+
+async function restoreTracedApplications(sourceActor, applications) {
+    const flags = foundry.utils.deepClone(sourceActor.flags?.[MODULE_ID]?.runesmith ?? {});
+    flags.applications = { ...(flags.applications && typeof flags.applications === "object" ? flags.applications : {}), traced: applications };
+    try {
+        await sourceActor.update({ [`flags.${MODULE_ID}.runesmith`]: flags }, { olegsQolRunesmithApplicationUpdate: "traced", olegsQolOperationId: foundry.utils.randomID() });
+        return true;
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to restore traced rune applications after placeholder Effect failure.", error);
+        return false;
+    }
+}
+
+export async function synchronizeTracedRunePlaceholderAuthority({ sourceActorUuid, applicationId }) {
+    const sourceActor = await resolveUuid(sourceActorUuid);
+    if (!isRunesmith(sourceActor) || typeof applicationId !== "string" || !applicationId) return { ok: false, code: "traceEffectFailed" };
+    return await synchronizeTracedRunePlaceholderEffect({ sourceActor, applicationId, allowRemote: false })
+        ? { ok: true }
+        : { ok: false, code: "traceEffectFailed" };
+}
+
+export async function removeTracedRunePlaceholderAuthority({ sourceActorUuid, targetActorUuid, applicationId }) {
+    if (![sourceActorUuid, targetActorUuid, applicationId].every((value) => typeof value === "string" && value)) return { ok: false, code: "traceEffectFailed" };
+    return await removeTracedRunePlaceholderEffect({ sourceActorUuid, targetActorUuid, applicationId, allowRemote: false })
+        ? { ok: true }
+        : { ok: false, code: "traceEffectFailed" };
+}
+
+async function saveTracedRuneApplication({ sourceActor, contentId, targetActor, targetToken, candidate, onChanged, onBeforeUpdate, saveOptions = {} }) {
+    if (!isTraceCandidate(candidate) || !targetActor?.uuid || !targetToken?.uuid) return false;
+    const applicationId = foundry.utils.randomID();
+    const targetDisplay = getTraceTargetDisplayData(targetActor, targetToken, candidate);
+    const saved = await saveApplication(
+        sourceActor,
+        {
+            applicationId,
+            contentId,
+            bearerActorUuid: targetActor.uuid,
+            bearerTokenUuid: targetToken.uuid,
+            targetKind: candidate.kind,
+            targetUuid: candidate.uuid,
+            strikeId: candidate.strikeId,
+            ...targetDisplay,
+            options: {},
+        },
+        null,
+        onBeforeUpdate,
+        "traced",
+        saveOptions
+    );
+    if (saved === true || saved?.ok) {
+        const synchronized = await synchronizeTracedRunePlaceholderEffect({ sourceActor, applicationId });
+        if (!synchronized) {
+            const rolledBack = await rollbackTracedApplication(sourceActor, applicationId);
+            if (saveOptions.returnResult) return { ok: false, code: rolledBack ? "traceEffectFailed" : "traceEffectRollbackFailed" };
+            if (saveOptions.notify !== false) ui.notifications.error(localize(rolledBack ? "traceEffectFailed" : "traceEffectRollbackFailed"));
+            return false;
+        }
+        await onChanged?.(sourceActor);
+    }
+    return saved;
+}
+
+function notifyTraceFailure(result) {
+    if (result?.message) {
+        ui.notifications.error(result.message);
+        return;
+    }
+    const code = typeof result === "string" ? result : result?.code;
+    const key = {
+        alliedCreatureForbidden: "cannotEtchAlliedCreature",
+        noPermission: "error.noPermission",
+        oppositionTargetRequired: "oppositionTargetRequired",
+        traceEffectFailed: "traceEffectFailed",
+        traceEffectRollbackFailed: "traceEffectRollbackFailed",
+    }[code] ?? (["traceTargetRequired", "traceUnsupportedTarget", "noValidApplicationTargets", "traceFailed"].includes(code)
+        ? code
+        : "traceFailed");
+    ui.notifications.error(localize(key));
+}
+
+function openTraceTargetChoice(record, candidates, onSelect, onClose) {
+    const Dialog = getDialog();
+    if (!Dialog) {
+        ui.notifications.error(game.i18n.localize("OLEGSQOL.common.dialogUnavailable"));
+        return false;
+    }
+    let dialog;
+    let closed = false;
+    const finish = () => {
+        if (closed) return;
+        closed = true;
+        onClose?.();
+    };
+    const content = `<div class="olegs-qol-etch"><p><strong>${escapeHtml(record.name)}</strong></p><p>${escapeHtml(localize("chooseApplicationTarget"))}</p><div class="olegs-qol-etch__choices">${candidates.map((candidate, index) => `<label class="olegs-qol-etch__choice"><input type="radio" name="trace-target" value="${index}"><img src="${escapeHtml(candidate.img)}" alt=""><span><strong>${escapeHtml(candidate.name)}</strong><small>${escapeHtml(candidate.kind === "strike" ? localize("unarmedAttack") : localize("item"))}</small></span></label>`).join("")}</div></div>`;
+    dialog = new Dialog({
+        title: localize("trace"),
+        content,
+        buttons: { cancel: { label: game.i18n.localize("OLEGSQOL.common.cancel") } },
+        close: finish,
+        render: (html) => {
+            const root = html?.[0] ?? html;
+            root?.querySelectorAll?.('input[name="trace-target"]').forEach((input) => input.addEventListener("change", async () => {
+                const candidate = candidates[Number(input.value)];
+                if (!candidate) return;
+                root.querySelectorAll('input[name="trace-target"]').forEach((entry) => { entry.disabled = true; });
+                const saved = await onSelect(candidate);
+                if (saved) await dialog.close();
+                else root.querySelectorAll('input[name="trace-target"]').forEach((entry) => { entry.disabled = false; });
+            }));
+        },
+    });
+    dialog.render(true);
+    return true;
+}
+
+async function resolveTraceAuthorityContext({ sourceActorUuid, targetActorUuid, targetTokenUuid, contentId }) {
+    if (![sourceActorUuid, targetActorUuid, targetTokenUuid, contentId].every((value) => typeof value === "string" && value)) return null;
+    const sourceActor = await resolveUuid(sourceActorUuid);
+    const resolvedTarget = await resolveUuid(targetTokenUuid);
+    const targetToken = resolvedTarget?.documentName === "Token" ? resolvedTarget : resolvedTarget?.document ?? null;
+    const targetActor = targetToken?.actor ?? null;
+    if (!isRunesmith(sourceActor) || !canUpdate(sourceActor) || targetActor?.uuid !== targetActorUuid) return null;
+    return { sourceActor, targetActor, targetToken, contentId };
+}
+
+export async function prepareTracedRuneAuthority(payload) {
+    const context = await resolveTraceAuthorityContext(payload);
+    if (!context) return { ok: false, code: "traceFailed" };
+    const plan = getTracePlan(context.sourceActor, context.contentId, context.targetActor, context.targetToken);
+    if (!plan.ok) return { ok: false, code: plan.code };
+    if (!plan.automatic) return { ok: true, applied: false, candidates: serializeTraceCandidates(plan.candidates) };
+    const saved = await saveTracedRuneApplication({
+        ...context,
+        candidate: plan.automatic,
+        saveOptions: { notify: false, returnResult: true, allowedTargetTokenUuid: context.targetToken.uuid },
+    });
+    return saved?.ok ? { ok: true, applied: true } : { ok: false, code: saved?.code ?? "traceFailed" };
+}
+
+export async function applyTracedRuneAuthority({ candidate, ...payload }) {
+    const context = await resolveTraceAuthorityContext(payload);
+    if (!context || !isTraceCandidate(candidate)) return { ok: false, code: "traceFailed" };
+    const plan = getTracePlan(context.sourceActor, context.contentId, context.targetActor, context.targetToken);
+    if (!plan.ok || plan.automatic || !plan.candidates.some((entry) => sameTraceCandidate(entry, candidate))) {
+        return { ok: false, code: plan.code ?? "traceFailed" };
+    }
+    const selected = plan.candidates.find((entry) => sameTraceCandidate(entry, candidate));
+    const saved = await saveTracedRuneApplication({
+        ...context,
+        candidate: selected,
+        saveOptions: { notify: false, returnResult: true, allowedTargetTokenUuid: context.targetToken.uuid },
+    });
+    return saved?.ok ? { ok: true, applied: true } : { ok: false, code: saved?.code ?? "traceFailed" };
+}
+
+export async function openTraceRunesmithRune({ actor, contentId, onChanged, onBeforeUpdate }) {
+    const record = runeRegistry.get(contentId);
+    if (!isRunesmith(actor) || !canUpdate(actor) || record?.kind !== "rune" ||
+        record.level > (getRunesmithCharacterLevel(actor) ?? 0) || !getKnownRunesmithContentIds(actor).has(contentId)) {
+        notifyTraceFailure("traceFailed");
+        return;
+    }
+    const selectedTarget = getSelectedTraceTarget();
+    if (!selectedTarget.ok) {
+        notifyTraceFailure(selectedTarget.code);
+        return;
+    }
+
+    const { targetActor, targetToken } = selectedTarget;
+    const distance = measureTraceDistance(actor, targetToken);
+    if (Number.isFinite(distance) && distance > 30) {
+        ui.notifications.warn(localize("traceDistanceWarning"));
+    }
+    const operationKey = `${actor.uuid}:${contentId}:${targetToken.uuid}`;
+    if (activeTraceOperations.has(operationKey)) return;
+    activeTraceOperations.add(operationKey);
+    let selectionOpen = false;
+    try {
+    const remote = !game.user?.isGM && !targetActor.isOwner;
+    if (!remote) {
+        const plan = getTracePlan(actor, contentId, targetActor, targetToken);
+        if (!plan.ok) {
+            notifyTraceFailure(plan.code);
+            return;
+        }
+        if (plan.automatic) {
+            const saved = await saveTracedRuneApplication({
+                sourceActor: actor,
+                contentId,
+                targetActor,
+                targetToken,
+                candidate: plan.automatic,
+                onChanged,
+                onBeforeUpdate,
+                saveOptions: { notify: false, returnResult: true },
+            });
+            if (!saved?.ok) notifyTraceFailure(saved);
+            return;
+        }
+        selectionOpen = openTraceTargetChoice(plan.record, plan.candidates, async (candidate) => {
+            const saved = await saveTracedRuneApplication({
+                sourceActor: actor,
+                contentId,
+                targetActor,
+                targetToken,
+                candidate,
+                onChanged,
+                onBeforeUpdate,
+                saveOptions: { notify: false, returnResult: true },
+            });
+            if (!saved?.ok) notifyTraceFailure(saved);
+            return saved?.ok === true;
+        }, () => activeTraceOperations.delete(operationKey));
+        return;
+    }
+
+    const payload = { sourceActorUuid: actor.uuid, targetActorUuid: targetActor.uuid, targetTokenUuid: targetToken.uuid, contentId };
+    const prepared = await executeAuthorityAsGM("prepareTracedRune", payload, { notify: false });
+    if (!prepared?.ok) {
+        notifyTraceFailure(prepared);
+        return;
+    }
+    if (prepared.applied) {
+        await onChanged?.(actor);
+        return;
+    }
+    const candidates = Array.isArray(prepared.candidates) ? prepared.candidates.filter(isTraceCandidate) : [];
+    if (!candidates.length) {
+        notifyTraceFailure("noValidApplicationTargets");
+        return;
+    }
+    selectionOpen = openTraceTargetChoice(record, candidates, async (candidate) => {
+        const applied = await executeAuthorityAsGM("applyTracedRune", { ...payload, candidate }, { notify: false });
+        if (!applied?.ok) {
+            notifyTraceFailure(applied);
+            return false;
+        }
+        await onChanged?.(actor);
+        return true;
+    }, () => activeTraceOperations.delete(operationKey));
+    } finally {
+        if (!selectionOpen) activeTraceOperations.delete(operationKey);
+    }
 }
 
 export async function configureEtchedRunesmithApplication({ actor, applicationId, onChanged, onBeforeUpdate }) {
@@ -705,6 +1145,24 @@ async function displayName(uuid, fallback) {
     return document?.name ?? fallback;
 }
 
+async function getTracedItemTargetLabel(application, bearerActor) {
+    const targetDocument = await resolveUuid(application.targetUuid);
+    const ownerActor = targetDocument?.actor ?? bearerActor;
+    const targetName = targetDocument?.name ??
+        (application.targetKind === "strike"
+            ? getPreparedUnarmedStrikes(bearerActor).find((strike) => strike.id === application.strikeId && strike.itemUuid === application.targetUuid)?.name
+            : null) ??
+        application.targetApplicationDisplayName ??
+        localize("missingTarget");
+    const alliance = getAlliance(ownerActor) ?? application.targetAlliance;
+    return alliance === "opposition"
+        ? localize("tracedTargetEnemy", { target: targetName })
+        : localize("tracedTargetNamed", {
+            target: targetName,
+            name: ownerActor?.name ?? application.targetDisplayName ?? localize("missingTarget"),
+        });
+}
+
 async function getEtchedBaseCandidates(actor, diacritic, replacingApplicationId = null, applicationState = "etched") {
     const applications = readApplications(actor, applicationState);
     const candidates = [];
@@ -776,6 +1234,11 @@ async function updateAttachedDiacritic({ actor, baseApplicationId, diacriticCont
         const operationId = foundry.utils.randomID();
         await onBeforeUpdate?.(actor, operationId);
         await actor.update({ [`flags.${MODULE_ID}.runesmith`]: flags }, { olegsQolRunesmithApplicationUpdate: applicationState, olegsQolOperationId: operationId });
+        if (applicationState === "traced" && !await synchronizeTracedRunePlaceholderEffect({ sourceActor: actor, applicationId: baseApplicationId })) {
+            await restoreTracedApplications(actor, current);
+            ui.notifications.error(localize("traceEffectFailed"));
+            return false;
+        }
         await onChanged?.(actor);
         return true;
     } catch (error) {
@@ -840,6 +1303,11 @@ export async function removeTracedRunesmithDiacritic({ actor, baseApplicationId,
         const operationId = foundry.utils.randomID();
         await onBeforeUpdate?.(actor, operationId);
         await actor.update({ [`flags.${MODULE_ID}.runesmith`]: flags }, { olegsQolRunesmithApplicationUpdate: "traced", olegsQolOperationId: operationId });
+        if (!await synchronizeTracedRunePlaceholderEffect({ sourceActor: actor, applicationId: baseApplicationId })) {
+            await restoreTracedApplications(actor, current);
+            ui.notifications.error(localize("traceEffectFailed"));
+            return;
+        }
         await onChanged?.(actor);
     } catch (error) {
         console.error("Oleg's QoL | Failed to remove traced rune diacritic.", error);
@@ -954,12 +1422,16 @@ export async function getTracedRunesmithEntries(actor) {
         }
         const record = runeRegistry.get(application.contentId);
         const bearerActor = application.targetKind === "custom" ? null : await resolveUuid(application.bearerActorUuid);
+        const bearerToken = application.targetKind === "custom" ? null : await resolveUuid(application.bearerTokenUuid);
         let target = localize("missingTarget");
         if (application.targetKind === "custom") target = application.targetLabel;
-        else if (application.targetKind === "creature") target = localize("body");
-        else if (application.targetKind === "strike") {
-            target = getPreparedUnarmedStrikes(bearerActor).find((strike) => strike.id === application.strikeId && strike.itemUuid === application.targetUuid)?.name ?? localize("missingTarget");
-        } else target = await displayName(application.targetUuid, localize("missingTarget"));
+        else if (application.targetKind === "creature") {
+            const alliance = getAlliance(bearerActor) ?? application.targetAlliance;
+            target = alliance === "opposition"
+                ? localize("tracedBodyEnemy")
+                : localize("tracedBodyNamed", { name: bearerToken?.name ?? bearerActor?.name ?? application.targetDisplayName ?? localize("missingTarget") });
+        }
+        else target = await getTracedItemTargetLabel(application, bearerActor);
         const attached = validAttachedDiacritic(application.diacritic) ? runeRegistry.get(application.diacritic.contentId) : null;
         if (application.diacritic && !attached) warnOnce("Missing diacritic", application.applicationId, { actorUuid: actor?.uuid, applicationId: application.applicationId, diacritic: application.diacritic });
         entries.push({
@@ -989,7 +1461,8 @@ export async function removeTracedRunesmithApplication({ actor, applicationId, o
     if (removingApplications.has(applicationId)) return;
     if (actor?.type !== "character" || !isRunesmith(actor) || !canUpdate(actor)) { ui.notifications.error(localize("error.noPermission")); return; }
     const latest = readTraced(actor);
-    if (!latest.some((entry) => entry?.applicationId === applicationId)) { ui.notifications.error(localize("error.removeTracedFailed")); return; }
+    const application = latest.find((entry) => entry?.applicationId === applicationId);
+    if (!application) { ui.notifications.error(localize("error.removeTracedFailed")); return; }
     removingApplications.add(applicationId);
     const flags = foundry.utils.deepClone(actor.flags?.[MODULE_ID]?.runesmith ?? {});
     flags.applications = { ...(flags.applications && typeof flags.applications === "object" ? flags.applications : {}), traced: latest.filter((entry) => entry?.applicationId !== applicationId) };
@@ -997,6 +1470,15 @@ export async function removeTracedRunesmithApplication({ actor, applicationId, o
         const operationId = foundry.utils.randomID();
         await onBeforeUpdate?.(actor, operationId);
         await actor.update({ [`flags.${MODULE_ID}.runesmith`]: flags }, { olegsQolRunesmithApplicationUpdate: "traced", olegsQolOperationId: operationId });
+        if (!await removeTracedRunePlaceholderEffect({
+            sourceActorUuid: actor.uuid,
+            targetActorUuid: application.bearerActorUuid,
+            applicationId,
+        })) {
+            await restoreTracedApplications(actor, latest);
+            ui.notifications.error(localize("traceEffectFailed"));
+            return;
+        }
         await onChanged?.(actor);
     } catch (error) {
         console.error("Oleg's QoL | Failed to remove traced rune.", error);

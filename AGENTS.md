@@ -208,3 +208,11 @@ After every JavaScript change:
 7. Confirm hooks and socket listeners remain registered exactly once.
 
 8. Do not claim successful PF2e 8.4.0 compatibility before live Foundry testing.
+Не пытайся импортировать runtime-модули Foundry через обычный Node.js для проверки загрузки.
+
+Для JavaScript/MJS используй только:
+- `node --check <file>` для синтаксической проверки;
+- существующие статические проверки проекта;
+- живой тест внутри Foundry для runtime-поведения.
+
+Ошибка отсутствующего глобального `foundry`, `game`, `Hooks` или других Foundry globals при запуске через Node не является полезной проверкой и не должна повторяться.
