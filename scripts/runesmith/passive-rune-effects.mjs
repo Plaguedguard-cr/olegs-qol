@@ -17,6 +17,7 @@ const SUPPORTED_CONTENT_IDS = new Set([
     "runesmith.rune.rehgog",
     "runesmith.rune.holtrik",
     "runesmith.rune.esvadir",
+    "runesmith.rune.ranshu",
     "runesmith.rune.pluuna",
     "runesmith.rune.sertum",
     "runesmith.rune.tilus",
@@ -154,8 +155,10 @@ async function resolveCarrier(application) {
             "runesmith.rune.sertum",
             "runesmith.rune.tilus",
             "runesmith.rune.ichelsu",
+            "runesmith.rune.ranshu",
         ].includes(application.contentId)) return null;
         const actor = await resolveUuid(application.targetUuid);
+        if (application.contentId === "runesmith.rune.ranshu" && actor?.uuid !== application.bearerActorUuid) return null;
         return actor?.documentName === "Actor" ? { actor, item: null } : null;
     }
 
@@ -187,6 +190,7 @@ function effectNameKey(contentId) {
         "runesmith.rune.rehgog": "Runesmith.passiveEffects.rehgogName",
         "runesmith.rune.holtrik": "Runesmith.passiveEffects.holtrikName",
         "runesmith.rune.esvadir": "Runesmith.passiveEffects.esvadirName",
+        "runesmith.rune.ranshu": "Runesmith.passiveEffects.ranshuName",
         "runesmith.rune.pluuna": "Runesmith.passiveEffects.pluunaName",
         "runesmith.rune.sertum": "Runesmith.passiveEffects.sertumName",
         "runesmith.rune.tilus": "Runesmith.passiveEffects.tilusName",
@@ -231,6 +235,17 @@ export function getEsvadirPassiveDescription(carrier, localize) {
     });
 }
 
+export function getRanshuPassiveDamage(sourceActor) {
+    const level = getRunesmithLevel(sourceActor);
+    return 3 + Math.floor((level - 1) / 2);
+}
+
+export function getRanshuPassiveDescription(sourceActor, localize) {
+    return localize("Runesmith.passiveEffects.ranshuDescription", {
+        value: getRanshuPassiveDamage(sourceActor),
+    });
+}
+
 function buildRules(application, sourceActor, carrier) {
     const configuration = getPassiveConfiguration(application, carrier.actor);
     switch (application.contentId) {
@@ -260,6 +275,8 @@ function buildRules(application, sourceActor, carrier) {
             }];
         case "runesmith.rune.esvadir":
             return getEsvadirPassiveRules(carrier);
+        case "runesmith.rune.ranshu":
+            return [];
         case "runesmith.rune.pluuna":
             return [{
                 key: "TokenLight",
@@ -368,6 +385,8 @@ function buildDescription(application, sourceActor, carrier, localize) {
             });
         case "runesmith.rune.esvadir":
             return getEsvadirPassiveDescription(carrier, localize);
+        case "runesmith.rune.ranshu":
+            return getRanshuPassiveDescription(sourceActor, localize);
         case "runesmith.rune.pluuna":
             return localize("Runesmith.passiveEffects.pluunaDescription");
         case "runesmith.rune.sertum": {
@@ -562,6 +581,34 @@ export async function synchronizePassiveRuneEffects({ sourceActor, applicationId
     }
     await executePlan(operations);
     return { ok: true, changed: operations.length };
+}
+
+/**
+ * Remove only the passive Effect(s) linked to one application. This is used by
+ * consuming/removing paths after the application flag has already been
+ * written, so reconciliation cannot depend on a later actor-update hook.
+ */
+export async function removePassiveRuneEffects({ sourceActor, application = null, applicationId = application?.applicationId, user = game.user, force = false } = {}) {
+    if (sourceActor?.documentName !== "Actor" || typeof sourceActor.uuid !== "string" ||
+        typeof applicationId !== "string" || !applicationId) return { ok: false, code: "invalid-application" };
+    const snapshot = application && application.applicationId === applicationId ? application : readApplications(sourceActor)
+        .find((entry) => entry?.applicationId === applicationId) ?? null;
+    if (!snapshot || !isSupportedApplication(snapshot)) return { ok: false, code: "application-not-found" };
+    const carrier = await resolveCarrier(snapshot);
+    const bearerActor = carrier?.actor?.uuid ? carrier.actor : await resolveUuid(snapshot.bearerActorUuid);
+    // Custom targets and already-missing bearers cannot retain a reachable
+    // embedded Effect. Treat them as an idempotent cleanup success.
+    if (bearerActor?.documentName !== "Actor") return { ok: true, changed: 0 };
+    const matches = [...(bearerActor.items ?? [])].filter((effect) => {
+        const flags = getPassiveFlags(effect);
+        return effect.type === "effect" && flags?.sourceActorUuid === sourceActor.uuid &&
+            flags.applicationId === applicationId && flags.contentId === snapshot.contentId &&
+            flags.bearerActorUuid === bearerActor.uuid;
+    });
+    if (!force && !canModifyActor(bearerActor, user)) return { ok: false, code: "authority-required" };
+    const current = matches.map((effect) => effect.id).filter((id) => bearerActor.items?.has?.(id));
+    if (current.length) await bearerActor.deleteEmbeddedDocuments("Item", current);
+    return { ok: true, changed: matches.length };
 }
 
 export async function reconcilePassiveRuneEffects({ localize } = {}) {

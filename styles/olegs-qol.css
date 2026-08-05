@@ -1759,6 +1759,18 @@
     white-space: normal;
 }
 
+.olegs-qol-ranshu-reminder-actions {
+    display: flex;
+    justify-content: center;
+}
+
+.olegs-qol-ranshu-reminder-actions .olegs-qol-esvadir-action {
+    width: auto;
+    min-height: 1.8rem;
+    padding: 0.2rem 0.55rem;
+    line-height: 1.2;
+}
+
 .olegs-qol-esvadir-invocation h2 {
     margin: 0 0 var(--space-3);
     font-size: var(--font-size-16);

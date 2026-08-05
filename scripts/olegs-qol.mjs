@@ -39,6 +39,8 @@ import {
     replaceEtchedRunesmithDiacritic,
 } from "./runesmith/etched-runes.mjs";
 import {
+    getRanshuPassiveDamage,
+    removePassiveRuneEffects,
     reconcilePassiveRuneEffects,
     synchronizePassiveRuneEffects,
 } from "./runesmith/passive-rune-effects.mjs";
@@ -58,12 +60,20 @@ const MODULE_VERSION = "0.0.40";
 const PF2E_SUPPORTED_VERSION = Object.freeze([8, 4, 0]);
 const RUNESMITH_CLASS_SLUG = "runesmith";
 const ESVADIR_CONTENT_ID = "runesmith.rune.esvadir";
+const RANSHU_CONTENT_ID = "runesmith.rune.ranshu";
 const ESVADIR_INVOCATION_FLAG = "esvadirInvocation";
 const ESVADIR_INVOCATION_OPTION_PREFIX = "olegs-qol:esvadir-invocation:";
+const RANSHU_INVOCATION_FLAG = "ranshuInvocation";
+const RANSHU_INVOCATION_OPTION_PREFIX = "olegs-qol:ranshu-invocation:";
+const RANSHU_REMINDER_FLAG = "ranshuTurnReminder";
 const pendingEsvadirInvocations = new Set();
 const pendingEsvadirDamage = new Set();
 const pendingEsvadirSaveResolutionRequests = new Set();
 const pendingEsvadirDamageDialogClaims = new Set();
+const pendingRanshuInvocations = new Set();
+const pendingRanshuSaveResolutionRequests = new Set();
+const pendingRanshuDamageDialogClaims = new Set();
+const pendingRanshuTurnReminders = new Set();
 const RUNIC_ENTRY_DEBUG_PREFIX = "[Oleg's QoL][Runic Entry Debug]";
 const RUNESMITH_HIDE_EMPTY_LEVELS_SETTING = "hideEmptyRunicLevels";
 const RUNESMITH_LEVELS = Object.freeze([1, 5, 9, 13, 17]);
@@ -461,9 +471,14 @@ initializeSocketLibAuthority({
         ["consumeSharedStratagem", consumeSharedStratagemEffects],
         ["openStrategicAssessment", openStrategicAssessmentForGm],
         ["synchronizePassiveRuneEffects", synchronizePassiveRuneEffectsAuthority],
+        ["removePassiveRuneEffects", removePassiveRuneEffectsAuthority],
         ["invokeEsvadir", invokeEsvadirAuthority],
+        ["invokeRanshu", invokeRanshuAuthority],
         ["resolveEsvadirInvocationSave", resolveEsvadirInvocationSaveAuthority],
+        ["resolveRanshuInvocationSave", resolveRanshuInvocationSaveAuthority],
         ["claimEsvadirDamageDialog", claimEsvadirDamageDialogAuthority],
+        ["claimRanshuDamageDialog", claimRanshuDamageDialogAuthority],
+        ["postRanshuTurnReminder", postRanshuTurnReminderAuthority],
         ["prepareTracedRune", prepareTracedRuneAuthority],
         ["applyTracedRune", applyTracedRuneAuthority],
         ["synchronizeTracedRunePlaceholder", synchronizeTracedRunePlaceholderAuthority],
@@ -502,6 +517,15 @@ async function synchronizePassiveRuneEffectsAuthority({
     });
 }
 
+async function removePassiveRuneEffectsAuthority({ sourceActorUuid, applicationId }) {
+    if (![sourceActorUuid, applicationId].every((value) => typeof value === "string" && value)) return { ok: false, code: "invalid-passive-rune-request" };
+    const sourceActor = await fromUuid(sourceActorUuid);
+    if (sourceActor?.documentName !== "Actor" || !getRunesmithPrimaryClass(sourceActor)) return { ok: false, code: "invalid-passive-rune-source" };
+    const current = (sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.etched ?? []).find((entry) => entry?.applicationId === applicationId) ?? null;
+    const application = current ? foundry.utils.deepClone(current) : null;
+    return removePassiveRuneEffects({ sourceActor, application, applicationId, force: true });
+}
+
 async function invokeEsvadirAuthority({ sourceActorUuid, runeUuid, contentId, applicationId, placement, targetTokenUuid, requestingUserId }) {
     if (!game.user?.isGM || game.users?.activeGM !== game.user ||
         contentId !== ESVADIR_CONTENT_ID || !["etched", "traced"].includes(placement) ||
@@ -530,18 +554,12 @@ async function invokeEsvadirAuthority({ sourceActorUuid, runeUuid, contentId, ap
 
         let effectRemoved = false;
         if (placement === "etched") {
-            let synchronization = null;
-            const removed = await removeEtchedRunesmithApplication({
+            const removal = await removeEtchedRunesmithApplicationAndEffect({
                 actor: sourceActor,
                 applicationId,
-                updateOptions: { olegsQolSkipPassiveRuneSync: true },
-                onChanged: async () => {
-                    synchronization = await synchronizePassiveRuneEffects({ sourceActor, localize: localizeModule, force: true });
-                    if (!synchronization?.ok) throw new Error("Esvadir passive Effect synchronization failed.");
-                },
+                force: true,
             });
-            const consumed = !(sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.etched ?? []).some((entry) => entry?.applicationId === applicationId);
-            effectRemoved = Boolean(removed && consumed && synchronization?.ok);
+            effectRemoved = Boolean(removal?.ok && !(sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.etched ?? []).some((entry) => entry?.applicationId === applicationId));
         } else {
             const nextRunesmithFlags = foundry.utils.deepClone(sourceActor.flags?.[MODULE_ID]?.runesmith ?? {});
             nextRunesmithFlags.applications = {
@@ -658,6 +676,128 @@ async function claimEsvadirDamageDialogAuthority({ sourceActorUuid, invocationId
     return { ok: true };
 }
 
+async function invokeRanshuAuthority({ sourceActorUuid, runeUuid, contentId, applicationId, placement, requestingUserId }) {
+    if (!game.user?.isGM || game.users?.activeGM !== game.user || contentId !== RANSHU_CONTENT_ID ||
+        !["etched", "traced"].includes(placement) || ![sourceActorUuid, runeUuid, applicationId].every((value) => typeof value === "string" && value)) {
+        return { ok: false, code: "invalid-ranshu-invocation" };
+    }
+    const lockKey = `${sourceActorUuid}:${placement}:${applicationId}`;
+    if (pendingRanshuInvocations.has(lockKey)) return { ok: false, code: "ranshu-invocation-busy" };
+    pendingRanshuInvocations.add(lockKey);
+    try {
+        const sourceActor = await fromUuid(sourceActorUuid);
+        if (!getRunesmithPrimaryClass(sourceActor) || !getRanshuInvocationData(sourceActor)) return { ok: false, code: "invalid-ranshu-invocation" };
+        await runeRegistry.initialize();
+        const record = getRanshuRecord(runeUuid);
+        const applications = sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.[placement];
+        const application = Array.isArray(applications) ? applications.find((entry) => entry?.applicationId === applicationId && entry?.contentId === RANSHU_CONTENT_ID) : null;
+        const normalized = (await getAvailableRunicApplications(sourceActor)).find((entry) =>
+            entry.applicationId === applicationId && entry.placement === placement && entry.rune?.uuid === record?.uuid
+        );
+        if (!record || !application || !normalized) return { ok: false, code: "ranshu-application-unavailable" };
+
+        const targetActor = typeof application.bearerActorUuid === "string" ? await fromUuid(application.bearerActorUuid) : null;
+        const targetCanSave = Boolean(targetActor?.documentName === "Actor" && targetActor.getStatistic?.("fortitude")?.roll);
+        let effectRemoved = false;
+        if (placement === "etched") {
+            const removal = await removeEtchedRunesmithApplicationAndEffect({
+                actor: sourceActor,
+                applicationId,
+                force: true,
+            });
+            effectRemoved = Boolean(removal?.ok && !(sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.etched ?? []).some((entry) => entry?.applicationId === applicationId));
+        } else {
+            const nextFlags = foundry.utils.deepClone(sourceActor.flags?.[MODULE_ID]?.runesmith ?? {});
+            nextFlags.applications = { ...(nextFlags.applications && typeof nextFlags.applications === "object" ? nextFlags.applications : {}), traced: applications.filter((entry) => entry?.applicationId !== applicationId) };
+            await sourceActor.update({ [`flags.${MODULE_ID}.runesmith`]: nextFlags }, { olegsQolRunesmithInvocation: "ranshu", olegsQolOperationId: foundry.utils.randomID() });
+            effectRemoved = targetActor?.documentName !== "Actor"
+                ? true
+                : Boolean((await removeTracedRunePlaceholderAuthority({ sourceActorUuid: sourceActor.uuid, targetActorUuid: targetActor.uuid, applicationId }))?.ok);
+        }
+        if (!effectRemoved) return { ok: false, code: "ranshu-effect-removal-failed" };
+
+        const invocationId = foundry.utils.randomID();
+        await createRanshuInvocationMessage({
+            sourceActor,
+            record,
+            invocation: {
+                invocationId,
+                sourceActorUuid: sourceActor.uuid,
+                targetActorUuid: targetCanSave ? targetActor.uuid : null,
+                runeUuid: record.uuid,
+                contentId: record.contentId,
+                placement,
+                applicationId,
+                controllerUserId: requestingUserId,
+            },
+            placement,
+        });
+        return { ok: true, invocationId };
+    } catch (error) {
+        console.error("Oleg's QoL | Ranshu invocation authority failed.", { sourceActorUuid, applicationId, placement, error });
+        return { ok: false, code: "ranshu-invocation-failed" };
+    } finally {
+        pendingRanshuInvocations.delete(lockKey);
+    }
+}
+
+async function resolveRanshuInvocationSaveAuthority({ invocationId, saveMessageId }) {
+    if (!game.user?.isGM || game.users?.activeGM !== game.user || ![invocationId, saveMessageId].every((value) => typeof value === "string" && value)) return { ok: false, code: "invalid-ranshu-save-result" };
+    const message = game.messages?.get(saveMessageId) ?? null;
+    const invocationMessage = game.messages?.contents?.find((entry) => entry?.flags?.[MODULE_ID]?.[RANSHU_INVOCATION_FLAG]?.invocationId === invocationId) ?? null;
+    const invocation = invocationMessage?.flags?.[MODULE_ID]?.[RANSHU_INVOCATION_FLAG];
+    const context = message?.flags?.pf2e?.context ?? null;
+    const isFortitude = collectEsvadirStructuredStrings(context).some((value) => value === "fortitude" || value.endsWith(":fortitude"));
+    const sourceActor = await fromUuid(invocation?.sourceActorUuid);
+    const targetActor = await fromUuid(invocation?.targetActorUuid);
+    if (!invocation || invocation.processed || invocation.contentId !== RANSHU_CONTENT_ID || !["etched", "traced"].includes(invocation.placement) || !getRunesmithPrimaryClass(sourceActor) || !getRanshuInvocationData(sourceActor) || !targetActor?.getStatistic?.("fortitude")?.roll || getRanshuInvocationIdFromSave(message) !== invocationId || context?.type !== "saving-throw" || !isFortitude || getMessageSpeakerActor(message)?.uuid !== invocation.targetActorUuid) return { ok: false, code: "invalid-ranshu-save-result" };
+    const outcome = degreeOfSuccessStringFromRoll(message?.rolls?.[0]);
+    if (!outcome) return { ok: false, code: "invalid-ranshu-save-result" };
+    await invocationMessage.update({
+        [`flags.${MODULE_ID}.${RANSHU_INVOCATION_FLAG}.processed`]: true,
+        [`flags.${MODULE_ID}.${RANSHU_INVOCATION_FLAG}.outcome`]: outcome,
+        ...(outcome === "criticalSuccess" ? {} : {
+            [`flags.${MODULE_ID}.${RANSHU_INVOCATION_FLAG}.damageDialogState`]: "requested",
+            [`flags.${MODULE_ID}.${RANSHU_INVOCATION_FLAG}.damageDialogUserId`]: invocation.controllerUserId ?? message.user?.id ?? null,
+        }),
+    });
+    return { ok: true, outcome, damageDialogRequested: outcome !== "criticalSuccess" };
+}
+
+async function claimRanshuDamageDialogAuthority({ sourceActorUuid, invocationId, requestingUserId }) {
+    if (!game.user?.isGM || game.users?.activeGM !== game.user || ![sourceActorUuid, invocationId, requestingUserId].every((value) => typeof value === "string" && value)) return { ok: false, code: "invalid-ranshu-damage-dialog" };
+    const message = game.messages?.contents?.find((entry) => entry?.flags?.[MODULE_ID]?.[RANSHU_INVOCATION_FLAG]?.invocationId === invocationId) ?? null;
+    const invocation = message?.flags?.[MODULE_ID]?.[RANSHU_INVOCATION_FLAG];
+    if (!invocation || invocation.sourceActorUuid !== sourceActorUuid || invocation.damageDialogState !== "requested" || invocation.damageDialogUserId !== requestingUserId || !invocation.processed) return { ok: false, code: "ranshu-damage-dialog-unavailable" };
+    await message.update({ [`flags.${MODULE_ID}.${RANSHU_INVOCATION_FLAG}.damageDialogState`]: "opened" });
+    return { ok: true };
+}
+
+async function postRanshuTurnReminderAuthority({ sourceActorUuid, applicationId, combatId, round, turn, combatantId, reminderKey, requestingUserId }) {
+    if (!game.user?.isGM || game.users?.activeGM !== game.user || !isActiveGameMasterUser(requestingUserId) ||
+        ![sourceActorUuid, applicationId, combatId, combatantId, reminderKey].every((value) => typeof value === "string" && value) || !Number.isInteger(round) || !Number.isInteger(turn)) {
+        return { ok: false, code: "invalid-ranshu-reminder" };
+    }
+    const combat = game.combats?.get(combatId);
+    const combatant = combat?.combatant ?? combat?.turns?.[combat?.turn] ?? null;
+    if (!combat?.started || combat.active === false || combat?.round !== round || combat?.turn !== turn || combatant?.id !== combatantId) return { ok: false, code: "stale-ranshu-reminder" };
+    if (game.messages?.contents?.some((message) => message?.flags?.[MODULE_ID]?.[RANSHU_REMINDER_FLAG]?.reminderKey === reminderKey)) return { ok: true, duplicate: true };
+    const sourceActor = await fromUuid(sourceActorUuid);
+    const applications = ["etched", "traced"].flatMap((placement) => (sourceActor?.flags?.[MODULE_ID]?.runesmith?.applications?.[placement] ?? []).map((application) => ({ application, placement })));
+    const current = applications.find(({ application }) => application?.applicationId === applicationId && application?.contentId === RANSHU_CONTENT_ID);
+    if (!getRunesmithPrimaryClass(sourceActor) || !current || current.application.bearerActorUuid !== combatant.actor?.uuid) return { ok: false, code: "ranshu-reminder-unavailable" };
+    const record = getRanshuRecord();
+    const damage = getRanshuPassiveDamage(sourceActor);
+    if (!record || !Number.isInteger(damage) || damage < 1) return { ok: false, code: "ranshu-reminder-unavailable" };
+    const formula = `${damage}[electricity]`;
+    const content = `<article class="olegs-qol-esvadir-invocation"><p>${escapeHtml(localizeModule("Runesmith.ranshuTurnReminder", { value: damage }))}</p><div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--chat olegs-qol-ranshu-actions olegs-qol-ranshu-reminder-actions"><button type="button" class="blue olegs-qol-esvadir-action" data-olegs-qol-ranshu-action="damage" data-olegs-qol-ranshu-damage-formula="${escapeHtml(formula)}" data-olegs-qol-source-actor-uuid="${escapeHtml(sourceActor.uuid)}" data-olegs-qol-rune-uuid="${escapeHtml(record.uuid)}">${escapeHtml(localizeModule("Runesmith.ranshuPassiveDamage", { value: damage }))}</button></div></article>`;
+    await ChatMessage.create({
+        speaker: ChatMessage.getSpeaker({ actor: sourceActor }), content,
+        flags: { [MODULE_ID]: { [RANSHU_REMINDER_FLAG]: { reminderKey, sourceActorUuid, applicationId, combatId, round, turn, combatantId } } },
+    });
+    return { ok: true };
+}
+
 async function requestPassiveRuneEffectsSynchronization(actor, applicationId = null) {
     if (!getRunesmithPrimaryClass(actor)) return { ok: false, code: "invalid-source" };
     try {
@@ -683,6 +823,33 @@ async function requestPassiveRuneEffectsSynchronization(actor, applicationId = n
         ui.notifications.error(localizeModule("Runesmith.passiveEffects.syncFailed"));
         return { ok: false, code: "sync-failed" };
     }
+}
+
+async function requestPassiveRuneEffectRemoval(actor, application) {
+    const applicationId = application?.applicationId;
+    if (!getRunesmithPrimaryClass(actor) || typeof applicationId !== "string" || !applicationId) return { ok: false, code: "invalid-source" };
+    const direct = await removePassiveRuneEffects({ sourceActor: actor, application, applicationId });
+    if (direct.ok || direct.code !== "authority-required") return direct;
+    return executeAuthorityAsGM("removePassiveRuneEffects", { sourceActorUuid: actor.uuid, applicationId }, { notify: false });
+}
+
+async function removeEtchedRunesmithApplicationAndEffect({ actor, applicationId, onChanged, onBeforeUpdate, updateOptions = {}, force = false }) {
+    const current = (actor?.flags?.[MODULE_ID]?.runesmith?.applications?.etched ?? []).find((entry) => entry?.applicationId === applicationId) ?? null;
+    const application = current ? foundry.utils.deepClone(current) : null;
+    if (!application) return { ok: false, code: "application-not-found" };
+    const effectRemoval = force
+        ? await removePassiveRuneEffects({ sourceActor: actor, application, applicationId, force: true })
+        : await requestPassiveRuneEffectRemoval(actor, application);
+    if (!effectRemoval?.ok) return { ok: false, code: "effect-removal-failed" };
+    const removed = await removeEtchedRunesmithApplication({
+        actor,
+        applicationId,
+        onBeforeUpdate,
+        updateOptions: { ...updateOptions, olegsQolSkipPassiveRuneSync: true },
+    });
+    if (!removed) return { ok: false, code: "application-removal-failed" };
+    await onChanged?.(actor);
+    return { ok: true, changed: effectRemoval.changed ?? 0 };
 }
 
 function hasEtchedApplicationChange(changes) {
@@ -813,6 +980,7 @@ async function handleTracedRuneCombatUpdate(combat, changes) {
         }
     }
     await requestTracedRuneCombatReconciliation(combat?.id);
+    await handleRunesmithTurnStartReminders(combat);
     if (changes?.active === false || changes?.started === false) {
         presentTracedRuneCombatEndDialogs(combat?.id);
     }
@@ -1313,6 +1481,39 @@ function refreshRunicEntryCombatState() {
     }
 }
 
+async function handleRunesmithTurnStartReminders(combat) {
+    if (!game.user?.isGM || game.users?.activeGM !== game.user || !combat?.started || combat.active === false) return;
+    const combatant = combat.combatant ?? combat.turns?.[combat.turn] ?? null;
+    const round = Number(combat.round);
+    const turn = Number(combat.turn);
+    if (!combatant?.actor?.uuid || !Number.isInteger(round) || !Number.isInteger(turn) || turn < 0) return;
+    for (const sourceActor of game.actors ?? []) {
+        if (!getRunesmithPrimaryClass(sourceActor)) continue;
+        for (const placement of ["etched", "traced"]) {
+            const applications = sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.[placement];
+            for (const application of Array.isArray(applications) ? applications : []) {
+                if (application?.contentId !== RANSHU_CONTENT_ID || application?.bearerActorUuid !== combatant.actor.uuid || typeof application.applicationId !== "string") continue;
+                const reminderKey = `${combat.id}:${round}:${turn}:${combatant.id}:${application.applicationId}:turn-start`;
+                if (pendingRanshuTurnReminders.has(reminderKey)) continue;
+                pendingRanshuTurnReminders.add(reminderKey);
+                try {
+                    await executeAuthorityAsGM("postRanshuTurnReminder", {
+                        sourceActorUuid: sourceActor.uuid,
+                        applicationId: application.applicationId,
+                        combatId: combat.id,
+                        round,
+                        turn,
+                        combatantId: combatant.id,
+                        reminderKey,
+                    }, { notify: false });
+                } catch (error) {
+                    console.error("Oleg's QoL | Failed to post Ranshu turn reminder.", { reminderKey, error });
+                } finally { pendingRanshuTurnReminders.delete(reminderKey); }
+            }
+        }
+    }
+}
+
 function getEsvadirInvocationData(sourceActor) {
     const level = Number(getRunesmithCharacterLevel(sourceActor));
     const dc = getRunicEntryClassDC(sourceActor).value;
@@ -1324,6 +1525,152 @@ function getEsvadirInvocationData(sourceActor) {
 function getEsvadirRecord(runeUuid = null) {
     const record = runeRegistry.get(ESVADIR_CONTENT_ID);
     return record?.kind === "rune" && (!runeUuid || record.uuid === runeUuid) ? record : null;
+}
+
+function getRanshuInvocationData(sourceActor) {
+    const level = Number(getRunesmithCharacterLevel(sourceActor));
+    const dc = getRunicEntryClassDC(sourceActor).value;
+    if (!Number.isInteger(level) || level < 1 || level > 20 || !Number.isInteger(dc) || dc < 1) return null;
+    const dice = Math.ceil(level / 2);
+    return { dc, dice, formula: `${dice}d8[electricity]`, displayFormula: `${dice}d8` };
+}
+
+function getRanshuRecord(runeUuid = null) {
+    const record = runeRegistry.get(RANSHU_CONTENT_ID);
+    return record?.kind === "rune" && (!runeUuid || record.uuid === runeUuid) ? record : null;
+}
+
+function ranshuInvocationMarker(invocationId) {
+    return `${RANSHU_INVOCATION_OPTION_PREFIX}${invocationId}`;
+}
+
+async function getRuneInvocationExcerpt(record, sourceActor) {
+    const document = await fromUuid(record?.uuid);
+    const rawDescription = document?.system?.description?.value;
+    if (document?.documentName !== "Item" || typeof rawDescription !== "string") return "";
+    const container = globalThis.document?.createElement?.("div");
+    if (!container) return "";
+    container.innerHTML = rawDescription;
+    const paragraphs = [...container.querySelectorAll("p")];
+    const label = localizeModule("Runesmith.invocation").trim().toLocaleLowerCase();
+    const start = paragraphs.findIndex((paragraph) => paragraph.querySelector("strong")?.textContent?.trim().toLocaleLowerCase() === label);
+    if (start < 0) return "";
+    const excerpt = paragraphs.slice(start, start + 2).map((paragraph) => paragraph.outerHTML).join("");
+    return TextEditor.enrichHTML(excerpt, {
+        relativeTo: document,
+        rollData: sourceActor?.getRollData?.() ?? document.getRollData?.() ?? {},
+    });
+}
+
+function getRanshuActionButtons({ sourceActor, record, invocationId = null, saveMode, targetCanSave = true, layout = "chat" }) {
+    const data = getRanshuInvocationData(sourceActor);
+    if (!data) throw new Error("Ranshu invocation data is unavailable.");
+    const invocationAttribute = typeof invocationId === "string" && invocationId ? ` data-olegs-qol-ranshu-invocation-id="${escapeHtml(invocationId)}"` : "";
+    const saveLabel = localizeModule("Runesmith.ranshuFortitudeSaveButton", { dc: data.dc });
+    const damageLabel = localizeModule("Runesmith.ranshuInvokeDamage", { formula: data.displayFormula });
+    const disabled = targetCanSave ? "" : " disabled";
+    const dataAttributes = `data-olegs-qol-source-actor-uuid="${escapeHtml(sourceActor.uuid)}" data-olegs-qol-rune-uuid="${escapeHtml(record.uuid)}"${invocationAttribute}`;
+    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)} olegs-qol-ranshu-actions"><button type="button" class="blue olegs-qol-esvadir-action" data-olegs-qol-ranshu-action="save" data-olegs-qol-ranshu-save-mode="${escapeHtml(saveMode)}" ${dataAttributes}${disabled}>${escapeHtml(saveLabel)}</button><button type="button" class="blue olegs-qol-esvadir-action" data-olegs-qol-ranshu-action="damage" ${dataAttributes}>${escapeHtml(damageLabel)}</button></div>`;
+}
+
+async function createRanshuInvocationMessage({ sourceActor, record, invocation = null, placement = "repertoire" }) {
+    const data = getRanshuInvocationData(sourceActor);
+    if (!data) throw new Error("Ranshu invocation data is unavailable.");
+    const targetCanSave = !invocation || Boolean(invocation.targetActorUuid);
+    const unavailable = invocation && !targetCanSave ? `<p class="hint">${escapeHtml(localizeModule("Runesmith.ranshuSaveUnavailable"))}</p>` : "";
+    const invocationExcerpt = await getRuneInvocationExcerpt(record, sourceActor);
+    const fallback = `<p><strong>${escapeHtml(localizeModule("Runesmith.invocation"))}</strong></p><p>${escapeHtml(localizeModule("Runesmith.ranshuInvocationLevel"))}</p>`;
+    const content = `<article class="olegs-qol-esvadir-invocation"><h2>${escapeHtml(record.name)}</h2>${invocationExcerpt || fallback}${unavailable}${getRanshuActionButtons({ sourceActor, record, invocationId: invocation?.invocationId ?? null, saveMode: "dialog", targetCanSave })}</article>`;
+    return ChatMessage.create({
+        speaker: ChatMessage.getSpeaker({ actor: sourceActor }), content,
+        flags: { [MODULE_ID]: {
+            [RANSHU_INVOCATION_FLAG]: invocation ? { ...invocation, runeUuid: record.uuid, contentId: record.contentId, processed: false } : undefined,
+            runesmithInvoke: { sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId: invocation?.applicationId ?? null },
+        } },
+    });
+}
+
+async function postRanshuManualSaveLink({ sourceActor }) {
+    const data = getRanshuInvocationData(sourceActor);
+    if (!data) throw new Error("Ranshu invocation data is unavailable.");
+    const content = await TextEditor.enrichHTML(`@Check[type:fortitude|dc:${data.dc}|basic:true]`, { rollData: sourceActor.getRollData?.() ?? {} });
+    return ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), content });
+}
+
+function getRanshuManualSaveActors() {
+    const actors = new Map();
+    for (const token of canvas?.tokens?.controlled ?? []) {
+        const actor = token?.actor ?? null;
+        if (actor && (game.user?.isGM || actor.isOwner)) actors.set(actor.uuid, actor);
+    }
+    return [...actors.values()];
+}
+
+async function openRanshuSaveDialog({ sourceActor, targetActor = null, invocationId = null }) {
+    const data = getRanshuInvocationData(sourceActor);
+    const actors = targetActor ? [targetActor] : getRanshuManualSaveActors();
+    if (!data || !actors.length) {
+        ui.notifications.info(targetActor ? localizeModule("Runesmith.ranshuSaveUnavailable") : game.i18n.localize("PF2E.ErrorMessage.NoTokenSelected"));
+        return;
+    }
+    const options = ["basic", invocationId ? ranshuInvocationMarker(invocationId) : null].filter(Boolean);
+    for (const actor of actors) {
+        const statistic = actor?.getStatistic?.("fortitude") ?? null;
+        if (!statistic?.roll || (!game.user?.isGM && !actor.isOwner)) {
+            ui.notifications.info(localizeModule("Runesmith.ranshuSaveUnavailable"));
+            continue;
+        }
+        await statistic.roll({
+            dc: { value: data.dc, label: localizeModule("Runesmith.ranshuFortitudeSaveButton", { dc: data.dc }) },
+            origin: sourceActor,
+            extraRollOptions: options,
+            skipDialog: false,
+        });
+    }
+}
+
+async function openRanshuDamageDialog({ sourceActor, root, formula = null }) {
+    const data = getRanshuInvocationData(sourceActor);
+    if (!data || !(root instanceof HTMLElement)) throw new Error("Ranshu damage dialog is unavailable.");
+    const damageFormula = typeof formula === "string" && /^\d+\[electricity\]$/.test(formula) ? formula : data.formula;
+    const enriched = await TextEditor.enrichHTML(`@Damage[${damageFormula}|baseFormula:${damageFormula}|immutable:true]`, { relativeTo: sourceActor, rollData: sourceActor.getRollData?.() ?? {} });
+    const container = document.createElement("div"); container.innerHTML = enriched;
+    const link = container.querySelector("a[data-damage-roll]");
+    if (!(link instanceof HTMLElement)) throw new Error("PF2e damage link is unavailable.");
+    link.classList.add("olegs-qol-esvadir-hidden-roll"); root.append(link);
+    try { await TextEditor._onClickInlineRoll({ target: link, ctrlKey: false, metaKey: false, shiftKey: !game.user?.settings?.showDamageDialogs }); }
+    finally { link.remove(); }
+}
+
+async function runRanshuManualAction({ sourceActorUuid, runeUuid, action, saveMode = null, invocationId = null, damageFormula = null, root = null }) {
+    if (!['save', 'damage'].includes(action) || typeof sourceActorUuid !== 'string') return;
+    const sourceActor = await fromUuid(sourceActorUuid);
+    await runeRegistry.initialize();
+    const record = getRanshuRecord(runeUuid);
+    if (!getRunesmithPrimaryClass(sourceActor) || !record || !getRanshuInvocationData(sourceActor)) { ui.notifications.error(localizeModule("Runesmith.error.invokeUnavailable")); return; }
+    try {
+        const message = invocationId ? game.messages?.contents?.find((entry) => entry?.flags?.[MODULE_ID]?.[RANSHU_INVOCATION_FLAG]?.invocationId === invocationId) : null;
+        const invocation = message?.flags?.[MODULE_ID]?.[RANSHU_INVOCATION_FLAG] ?? null;
+        if (invocation && (invocation.sourceActorUuid !== sourceActor.uuid || invocation.runeUuid !== record.uuid || invocation.processed)) throw new Error("Ranshu invocation is unavailable.");
+        if (action === "damage") await openRanshuDamageDialog({ sourceActor, root, formula: damageFormula });
+        else if (saveMode === "inline") await postRanshuManualSaveLink({ sourceActor });
+        else await openRanshuSaveDialog({ sourceActor, targetActor: invocation?.targetActorUuid ? await fromUuid(invocation.targetActorUuid) : null, invocationId });
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to run Ranshu invocation action.", error);
+        ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+    }
+}
+
+function bindRanshuManualActions(root) {
+    root.querySelectorAll("[data-olegs-qol-ranshu-action]").forEach((button) => {
+        if (button.dataset.olegsQolBound === "true") return;
+        button.dataset.olegsQolBound = "true";
+        button.addEventListener("click", (event) => {
+            event.preventDefault(); event.stopPropagation();
+            const actionRoot = button.closest("li.chat-message, .sheet") ?? button.parentElement;
+            void runRanshuManualAction({ sourceActorUuid: button.dataset.olegsQolSourceActorUuid, runeUuid: button.dataset.olegsQolRuneUuid, action: button.dataset.olegsQolRanshuAction, saveMode: button.dataset.olegsQolRanshuSaveMode, invocationId: button.dataset.olegsQolRanshuInvocationId, damageFormula: button.dataset.olegsQolRanshuDamageFormula, root: actionRoot });
+        });
+    });
 }
 
 function esvadirInvocationMarker(invocationId) {
@@ -1462,8 +1809,9 @@ function bindEsvadirManualActions(root) {
 
 function bindEsvadirChatActions(message, html) {
     const root = getApplicationElement(html);
-    if (root) bindEsvadirManualActions(root);
+    if (root) { bindEsvadirManualActions(root); bindRanshuManualActions(root); }
     void handleEsvadirDamageDialogRequest(message);
+    void handleRanshuDamageDialogRequest(message);
 }
 
 function getSingleEsvadirTarget() {
@@ -1528,6 +1876,19 @@ async function invokeRunesmithRune({ sourceActor, runeUuid, applicationId = null
             applicationId,
             placement,
             targetTokenUuid: target.tokenUuid,
+        }, { notify: false });
+        if (!result?.ok) ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+        return;
+    }
+
+    if (record.contentId === RANSHU_CONTENT_ID) {
+        if (placement === "repertoire") {
+            try { await createRanshuInvocationMessage({ sourceActor, record, placement }); }
+            catch (error) { console.error("Oleg's QoL | Failed to post Ranshu repertoire invocation.", error); ui.notifications.error(localizeModule("Runesmith.error.invokeFailed")); }
+            return;
+        }
+        const result = await executeAuthorityAsGM("invokeRanshu", {
+            sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, applicationId, placement,
         }, { notify: false });
         if (!result?.ok) ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
         return;
@@ -1659,10 +2020,14 @@ function bindRunicEntryRuneInteractions(root, actor, groups, etchedEntries = [],
                 if (record.contentId === ESVADIR_CONTENT_ID && descriptionKey === ESVADIR_CONTENT_ID) {
                     if (getEsvadirInvocationData(actor)) combinedDescription += getEsvadirActionButtons({ sourceActor: actor, record, saveMode: "inline", layout: "repertoire" });
                 }
+                if (record.contentId === RANSHU_CONTENT_ID && descriptionKey === RANSHU_CONTENT_ID) {
+                    if (getRanshuInvocationData(actor)) combinedDescription += getRanshuActionButtons({ sourceActor: actor, record, saveMode: "inline", layout: "repertoire" });
+                }
                 enrichedDescriptions.set(descriptionKey, combinedDescription);
                 if (!root.contains(description)) return;
                 description.innerHTML = combinedDescription;
                 bindEsvadirManualActions(description);
+                bindRanshuManualActions(description);
                 setDescriptionExpanded(button, description, true);
             } catch (error) {
                 console.error(
@@ -1745,7 +2110,9 @@ function bindRunicEntryRuneInteractions(root, actor, groups, etchedEntries = [],
             if (button.disabled) return;
             button.disabled = true;
             try {
-                await removeEtchedRunesmithApplication({ actor, applicationId: button.dataset.olegsQolApplicationId, onChanged: refreshRunicEntryForActor, onBeforeUpdate: captureRunicEntrySheetState });
+                const applicationId = button.dataset.olegsQolApplicationId;
+                const result = await removeEtchedRunesmithApplicationAndEffect({ actor, applicationId, onChanged: refreshRunicEntryForActor, onBeforeUpdate: captureRunicEntrySheetState });
+                if (!result?.ok) ui.notifications.error(localizeModule("Runesmith.passiveEffects.syncFailed"));
             } finally {
                 if (button.isConnected) button.disabled = false;
             }
@@ -4867,7 +5234,9 @@ Hooks.once("init", () => {
     Hooks.on("createChatMessage", handleCheckResultMessage);
     Hooks.on("createChatMessage", handleBloodspraySavingThrowMessage);
     Hooks.on("createChatMessage", handleEsvadirInvocationSaveMessage);
+    Hooks.on("createChatMessage", handleRanshuInvocationSaveMessage);
     Hooks.on("updateChatMessage", handleEsvadirInvocationSaveMessage);
+    Hooks.on("updateChatMessage", handleRanshuInvocationSaveMessage);
     Hooks.on("updateChatMessage", handleEsvadirDamageDialogRequest);
     Hooks.on("createItem", handleGuidingShotItemCreated);
     Hooks.on("createItem", handleSharedStratagemItemCreated);
@@ -13896,6 +14265,51 @@ async function handleEsvadirDamageDialogRequest(message) {
     } finally {
         pendingEsvadirDamageDialogClaims.delete(invocationId);
     }
+}
+
+function findRanshuInvocationMarker(value, seen = new Set()) {
+    if (typeof value === "string") return value.startsWith(RANSHU_INVOCATION_OPTION_PREFIX) ? value : null;
+    if (!value || typeof value !== "object" || seen.has(value)) return null;
+    seen.add(value);
+    for (const entry of Array.isArray(value) ? value : Object.values(value)) {
+        const marker = findRanshuInvocationMarker(entry, seen);
+        if (marker) return marker;
+    }
+    return null;
+}
+
+function getRanshuInvocationIdFromSave(message) {
+    const marker = findRanshuInvocationMarker(message?.rolls?.[0]?.options) ?? findRanshuInvocationMarker(message?.flags?.pf2e?.context);
+    return marker?.slice(RANSHU_INVOCATION_OPTION_PREFIX.length) || null;
+}
+
+async function handleRanshuInvocationSaveMessage(message) {
+    if (!message?.isCheckRoll || message?.flags?.pf2e?.context?.type !== "saving-throw") return;
+    const invocationId = getRanshuInvocationIdFromSave(message);
+    if (!invocationId || pendingRanshuSaveResolutionRequests.has(invocationId)) return;
+    pendingRanshuSaveResolutionRequests.add(invocationId);
+    try { await executeAuthorityAsGM("resolveRanshuInvocationSave", { invocationId, saveMessageId: message.id }, { notify: false }); }
+    catch (error) { console.error("Oleg's QoL | Failed to request Ranshu invocation save resolution.", { invocationId, error }); }
+    finally { pendingRanshuSaveResolutionRequests.delete(invocationId); }
+}
+
+async function handleRanshuDamageDialogRequest(message) {
+    const invocation = message?.flags?.[MODULE_ID]?.[RANSHU_INVOCATION_FLAG] ?? null;
+    const invocationId = invocation?.invocationId ?? null;
+    if (!invocationId || invocation.damageDialogState !== "requested" || invocation.damageDialogUserId !== game.user?.id || pendingRanshuDamageDialogClaims.has(invocationId)) return;
+    const root = getEsvadirInvocationChatRoot(message.id);
+    if (!root) return;
+    pendingRanshuDamageDialogClaims.add(invocationId);
+    try {
+        const claimed = await executeAuthorityAsGM("claimRanshuDamageDialog", { sourceActorUuid: invocation.sourceActorUuid, invocationId }, { notify: false });
+        if (!claimed?.ok) return;
+        const sourceActor = await fromUuid(invocation.sourceActorUuid);
+        if (!getRunesmithPrimaryClass(sourceActor)) throw new Error("Ranshu invocation source is unavailable.");
+        await openRanshuDamageDialog({ sourceActor, root });
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to open Ranshu invocation damage dialog.", { invocationId, error });
+        ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+    } finally { pendingRanshuDamageDialogClaims.delete(invocationId); }
 }
 
 function getBloodsprayCastRank({

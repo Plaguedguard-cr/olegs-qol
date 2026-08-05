@@ -2,7 +2,11 @@ import { runeRegistry } from "./rune-registry.mjs";
 import { getKnownRunesmithContentIds, getRunesmithCharacterLevel } from "./repertoire-app.mjs";
 import { getEtchTargetProfile, validateEtchTargetProfiles } from "./etch-target-profiles.mjs";
 import { executeAuthorityAsGM } from "../authority/socketlib-authority.mjs";
-import { getEsvadirPassiveDescription, getEsvadirPassiveRules } from "./passive-rune-effects.mjs";
+import {
+    getEsvadirPassiveDescription,
+    getEsvadirPassiveRules,
+    getRanshuPassiveDescription,
+} from "./passive-rune-effects.mjs";
 import {
     getCompositeRuneName,
     getDiacriticCompatibility,
@@ -371,8 +375,14 @@ function isAlliedCreatureTarget(sourceActor, targetActor, targetToken = null) {
 function getApplicationTargets(actor, profile, sourceActor = null, bearerToken = null) {
     const targets = [];
     if (profile.oppositionTargetOnly) {
-        if (getAlliance(actor) === "opposition") {
+        if (getAlliance(actor) !== "opposition") return { targets, unavailable: localize("oppositionTargetRequired") };
+        if (profile.targetKinds.includes("creature")) {
             targets.push({ kind: "creature", uuid: actor.uuid, strikeId: null, name: localize("body"), img: actor.img, reason: localize("target") });
+        }
+        if (profile.targetKinds.includes("object")) {
+            for (const item of actor?.items ?? []) {
+                if (isPhysicalItem(item)) targets.push({ kind: "item", uuid: item.uuid, strikeId: null, name: item.name, img: item.img, reason: localize("item") });
+            }
         }
         return { targets, unavailable: targets.length ? null : localize("oppositionTargetRequired") };
     }
@@ -516,7 +526,7 @@ async function validateNewApplication(sourceActor, contentId, bearerActorUuid, b
     const permitted = selectedTraceBearer || bearerCandidates(sourceActor, profile)
         .some((candidate) => candidate.actor.uuid === bearer.uuid);
     if (!permitted) return { error: "createFailed" };
-    if (profile.oppositionTargetOnly && (targetKind !== "creature" || !bearerToken?.uuid || (!isCurrentUserTarget(bearerToken.uuid, bearer.uuid) && bearerToken.uuid !== allowedTargetTokenUuid) || getAlliance(bearer) !== "opposition")) return { error: "oppositionTargetRequired" };
+    if (profile.oppositionTargetOnly && (!["creature", "item"].includes(targetKind) || !bearerToken?.uuid || (!isCurrentUserTarget(bearerToken.uuid, bearer.uuid) && bearerToken.uuid !== allowedTargetTokenUuid) || getAlliance(bearer) !== "opposition")) return { error: "oppositionTargetRequired" };
     if (targetKind === "creature" && profile.forbidAlliedCreatureTarget && isAlliedCreatureTarget(sourceActor, bearer, bearerToken)) return { error: "alliedCreatureForbidden" };
     if (!target) return { error: "createFailed" };
     const normalizedOptions = normalizePassiveConfiguration(contentId, configurationOptions, sourceActor, bearer);
@@ -867,7 +877,19 @@ function getTracedRuneExpiryDescription(application, sourceActor, existingDescri
     };
 }
 
-async function getTracedEsvadirCarrier(application, bearerActor) {
+async function getTracedPassiveCarrier(application, bearerActor) {
+    if (application?.contentId === "runesmith.rune.ranshu") {
+        if (application.targetKind === "creature" && application.targetUuid === bearerActor?.uuid) {
+            return { actor: bearerActor, item: null, strike: null };
+        }
+        if (application.targetKind === "item") {
+            const item = await resolveUuid(application.targetUuid);
+            return item?.documentName === "Item" && item.actor?.uuid === bearerActor?.uuid
+                ? { actor: bearerActor, item, strike: null }
+                : null;
+        }
+        return null;
+    }
     if (application?.contentId !== "runesmith.rune.esvadir") return null;
     if (application.targetKind === "item") {
         const item = await resolveUuid(application.targetUuid);
@@ -885,17 +907,20 @@ async function getTracedEsvadirCarrier(application, bearerActor) {
 }
 
 async function createTracedRunePlaceholderSource({ sourceActorUuid, sourceActor, application, presentation, bearerActor, existingDescription = null }) {
-    const esvadirCarrier = await getTracedEsvadirCarrier(application, bearerActor);
-    const esvadirDescription = esvadirCarrier
-        ? getEsvadirPassiveDescription(esvadirCarrier, (key, replacements) => game.i18n.format(`OLEGSQOL.${key}`, replacements))
-        : null;
+    const carrier = await getTracedPassiveCarrier(application, bearerActor);
+    const localizePassive = (key, replacements) => game.i18n.format(`OLEGSQOL.${key}`, replacements);
+    const passiveDescription = application?.contentId === "runesmith.rune.esvadir" && carrier
+        ? getEsvadirPassiveDescription(carrier, localizePassive)
+        : application?.contentId === "runesmith.rune.ranshu" && carrier
+            ? getRanshuPassiveDescription(sourceActor, localizePassive)
+            : null;
     return {
         name: presentation.name,
         type: "effect",
         img: presentation.img,
         system: {
-            description: getTracedRuneExpiryDescription(application, sourceActor, existingDescription, esvadirDescription),
-            rules: esvadirCarrier ? getEsvadirPassiveRules(esvadirCarrier) : [],
+            description: getTracedRuneExpiryDescription(application, sourceActor, existingDescription, passiveDescription),
+            rules: application?.contentId === "runesmith.rune.esvadir" && carrier ? getEsvadirPassiveRules(carrier) : [],
             slug: null,
             level: { value: 1 },
             traits: { value: [], otherTags: [] },
