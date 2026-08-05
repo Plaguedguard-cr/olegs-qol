@@ -12,6 +12,7 @@ import {
 } from "./runesmith/repertoire-app.mjs";
 import {
     canEtchRunesmithRune,
+    getAvailableRunicApplications,
     attachTracedRunesmithDiacritic,
     configureEtchedRunesmithApplication,
     getEtchedRunesMaximum,
@@ -56,6 +57,13 @@ const DEFAULT_FOUNDRY_LANGUAGE = "en";
 const MODULE_VERSION = "0.0.40";
 const PF2E_SUPPORTED_VERSION = Object.freeze([8, 4, 0]);
 const RUNESMITH_CLASS_SLUG = "runesmith";
+const ESVADIR_CONTENT_ID = "runesmith.rune.esvadir";
+const ESVADIR_INVOCATION_FLAG = "esvadirInvocation";
+const ESVADIR_INVOCATION_OPTION_PREFIX = "olegs-qol:esvadir-invocation:";
+const pendingEsvadirInvocations = new Set();
+const pendingEsvadirDamage = new Set();
+const pendingEsvadirSaveResolutionRequests = new Set();
+const pendingEsvadirDamageDialogClaims = new Set();
 const RUNIC_ENTRY_DEBUG_PREFIX = "[Oleg's QoL][Runic Entry Debug]";
 const RUNESMITH_HIDE_EMPTY_LEVELS_SETTING = "hideEmptyRunicLevels";
 const RUNESMITH_LEVELS = Object.freeze([1, 5, 9, 13, 17]);
@@ -453,6 +461,9 @@ initializeSocketLibAuthority({
         ["consumeSharedStratagem", consumeSharedStratagemEffects],
         ["openStrategicAssessment", openStrategicAssessmentForGm],
         ["synchronizePassiveRuneEffects", synchronizePassiveRuneEffectsAuthority],
+        ["invokeEsvadir", invokeEsvadirAuthority],
+        ["resolveEsvadirInvocationSave", resolveEsvadirInvocationSaveAuthority],
+        ["claimEsvadirDamageDialog", claimEsvadirDamageDialogAuthority],
         ["prepareTracedRune", prepareTracedRuneAuthority],
         ["applyTracedRune", applyTracedRuneAuthority],
         ["synchronizeTracedRunePlaceholder", synchronizeTracedRunePlaceholderAuthority],
@@ -491,6 +502,162 @@ async function synchronizePassiveRuneEffectsAuthority({
     });
 }
 
+async function invokeEsvadirAuthority({ sourceActorUuid, runeUuid, contentId, applicationId, placement, targetTokenUuid, requestingUserId }) {
+    if (!game.user?.isGM || game.users?.activeGM !== game.user ||
+        contentId !== ESVADIR_CONTENT_ID || !["etched", "traced"].includes(placement) ||
+        ![sourceActorUuid, runeUuid, applicationId, targetTokenUuid].every((value) => typeof value === "string" && value)) {
+        return { ok: false, code: "invalid-esvadir-invocation" };
+    }
+    const lockKey = `${sourceActorUuid}:${placement}:${applicationId}`;
+    if (pendingEsvadirInvocations.has(lockKey)) return { ok: false, code: "esvadir-invocation-busy" };
+    pendingEsvadirInvocations.add(lockKey);
+    try {
+        const sourceActor = await fromUuid(sourceActorUuid);
+        const targetToken = await fromUuid(targetTokenUuid);
+        const targetActor = targetToken?.actor ?? null;
+        if (!getRunesmithPrimaryClass(sourceActor) || targetActor?.documentName !== "Actor" || !getEsvadirInvocationData(sourceActor)) {
+            return { ok: false, code: "invalid-esvadir-invocation" };
+        }
+        await runeRegistry.initialize();
+        const record = getEsvadirRecord(runeUuid);
+        const available = await getAvailableRunicApplications(sourceActor);
+        const normalized = available.find((entry) => entry.applicationId === applicationId && entry.placement === placement && entry.rune?.uuid === record?.uuid);
+        if (!record || !normalized) return { ok: false, code: "esvadir-application-unavailable" };
+
+        const applications = sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.[placement];
+        const application = Array.isArray(applications) ? applications.find((entry) => entry?.applicationId === applicationId && entry?.contentId === ESVADIR_CONTENT_ID) : null;
+        if (!application) return { ok: false, code: "esvadir-application-unavailable" };
+
+        let effectRemoved = false;
+        if (placement === "etched") {
+            let synchronization = null;
+            const removed = await removeEtchedRunesmithApplication({
+                actor: sourceActor,
+                applicationId,
+                updateOptions: { olegsQolSkipPassiveRuneSync: true },
+                onChanged: async () => {
+                    synchronization = await synchronizePassiveRuneEffects({ sourceActor, localize: localizeModule, force: true });
+                    if (!synchronization?.ok) throw new Error("Esvadir passive Effect synchronization failed.");
+                },
+            });
+            const consumed = !(sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.etched ?? []).some((entry) => entry?.applicationId === applicationId);
+            effectRemoved = Boolean(removed && consumed && synchronization?.ok);
+        } else {
+            const nextRunesmithFlags = foundry.utils.deepClone(sourceActor.flags?.[MODULE_ID]?.runesmith ?? {});
+            nextRunesmithFlags.applications = {
+                ...(nextRunesmithFlags.applications && typeof nextRunesmithFlags.applications === "object" ? nextRunesmithFlags.applications : {}),
+                traced: applications.filter((entry) => entry?.applicationId !== applicationId),
+            };
+            await sourceActor.update({ [`flags.${MODULE_ID}.runesmith`]: nextRunesmithFlags }, { olegsQolRunesmithInvocation: "esvadir", olegsQolOperationId: foundry.utils.randomID() });
+            const result = await removeTracedRunePlaceholderAuthority({
+                sourceActorUuid: sourceActor.uuid,
+                targetActorUuid: application.bearerActorUuid,
+                applicationId,
+            });
+            effectRemoved = Boolean(result?.ok);
+        }
+        if (!effectRemoved) {
+            return { ok: false, code: "esvadir-effect-removal-failed" };
+        }
+
+        const invocationId = foundry.utils.randomID();
+        await createEsvadirInvocationMessage({
+            sourceActor,
+            record,
+            invocation: {
+                invocationId,
+                sourceActorUuid: sourceActor.uuid,
+                targetActorUuid: targetActor.uuid,
+                runeUuid: record.uuid,
+                contentId: record.contentId,
+                placement,
+                applicationId,
+                controllerUserId: requestingUserId,
+            },
+            placement,
+        });
+        return { ok: true, invocationId };
+    } catch (error) {
+        console.error("Oleg's QoL | Esvadir invocation authority failed.", { sourceActorUuid, applicationId, placement, error });
+        return { ok: false, code: "esvadir-invocation-failed" };
+    } finally {
+        pendingEsvadirInvocations.delete(lockKey);
+    }
+}
+
+async function resolveEsvadirInvocationSaveAuthority({ invocationId, saveMessageId }) {
+    if (!game.user?.isGM || game.users?.activeGM !== game.user ||
+        ![invocationId, saveMessageId].every((value) => typeof value === "string" && value)) {
+        return { ok: false, code: "invalid-esvadir-save-result" };
+    }
+    if (pendingEsvadirDamage.has(invocationId)) return { ok: true, alreadyProcessed: true };
+    pendingEsvadirDamage.add(invocationId);
+    try {
+        const saveMessage = game.messages?.get(saveMessageId) ?? null;
+        const markedInvocationId = getEsvadirInvocationIdFromSave(saveMessage);
+        const outcome = degreeOfSuccessStringFromRoll(saveMessage?.rolls?.[0]);
+        const context = saveMessage?.flags?.pf2e?.context ?? null;
+        const structuredValues = new Set(collectEsvadirStructuredStrings(context));
+        const isReflex = [...structuredValues].some((value) => value === "reflex" || value.endsWith(":reflex"));
+        if (markedInvocationId !== invocationId || context?.type !== "saving-throw" ||
+            !isReflex || !outcome) {
+            return { ok: false, code: "invalid-esvadir-save-result" };
+        }
+        const invocationMessage = game.messages?.contents?.find((message) =>
+            message?.flags?.[MODULE_ID]?.[ESVADIR_INVOCATION_FLAG]?.invocationId === invocationId
+        ) ?? null;
+        const invocation = invocationMessage?.flags?.[MODULE_ID]?.[ESVADIR_INVOCATION_FLAG];
+        if (!invocation || invocation.processed || invocation.contentId !== ESVADIR_CONTENT_ID ||
+            !["etched", "traced"].includes(invocation.placement)) {
+            return { ok: true, alreadyProcessed: true };
+        }
+        const saveActor = getMessageSpeakerActor(saveMessage);
+        const sourceActor = await fromUuid(invocation.sourceActorUuid);
+        if (saveActor?.uuid !== invocation.targetActorUuid || !getRunesmithPrimaryClass(sourceActor) || !getEsvadirInvocationData(sourceActor)) {
+            return { ok: false, code: "invalid-esvadir-save-result" };
+        }
+        if (outcome === "criticalSuccess") {
+            await invocationMessage.update({
+                [`flags.${MODULE_ID}.${ESVADIR_INVOCATION_FLAG}.processed`]: true,
+                [`flags.${MODULE_ID}.${ESVADIR_INVOCATION_FLAG}.outcome`]: outcome,
+            });
+            return { ok: true, outcome, damagePosted: false };
+        }
+        await invocationMessage.update({
+            [`flags.${MODULE_ID}.${ESVADIR_INVOCATION_FLAG}.processed`]: true,
+            [`flags.${MODULE_ID}.${ESVADIR_INVOCATION_FLAG}.damageDialogState`]: "requested",
+            [`flags.${MODULE_ID}.${ESVADIR_INVOCATION_FLAG}.damageDialogUserId`]: invocation.controllerUserId ?? saveMessage.user?.id ?? null,
+            [`flags.${MODULE_ID}.${ESVADIR_INVOCATION_FLAG}.outcome`]: outcome,
+        });
+        return { ok: true, outcome, damageDialogRequested: true };
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to resolve Esvadir invocation save.", { invocationId, saveMessageId, error });
+        return { ok: false, code: "esvadir-save-resolution-failed" };
+    } finally {
+        pendingEsvadirDamage.delete(invocationId);
+    }
+}
+
+async function claimEsvadirDamageDialogAuthority({ sourceActorUuid, invocationId, requestingUserId }) {
+    if (!game.user?.isGM || game.users?.activeGM !== game.user ||
+        ![sourceActorUuid, invocationId, requestingUserId].every((value) => typeof value === "string" && value)) {
+        return { ok: false, code: "invalid-esvadir-damage-dialog" };
+    }
+    const invocationMessage = game.messages?.contents?.find((message) =>
+        message?.flags?.[MODULE_ID]?.[ESVADIR_INVOCATION_FLAG]?.invocationId === invocationId
+    ) ?? null;
+    const invocation = invocationMessage?.flags?.[MODULE_ID]?.[ESVADIR_INVOCATION_FLAG];
+    if (!invocation || invocation.sourceActorUuid !== sourceActorUuid ||
+        invocation.damageDialogState !== "requested" || invocation.damageDialogUserId !== requestingUserId ||
+        !invocation.processed || !["etched", "traced"].includes(invocation.placement)) {
+        return { ok: false, code: "esvadir-damage-dialog-unavailable" };
+    }
+    await invocationMessage.update({
+        [`flags.${MODULE_ID}.${ESVADIR_INVOCATION_FLAG}.damageDialogState`]: "opened",
+    });
+    return { ok: true };
+}
+
 async function requestPassiveRuneEffectsSynchronization(actor, applicationId = null) {
     if (!getRunesmithPrimaryClass(actor)) return { ok: false, code: "invalid-source" };
     try {
@@ -527,7 +694,8 @@ function hasRunesmithLevelChange(changes) {
         foundry.utils.hasProperty(changes, "system.details.level");
 }
 
-function handlePassiveRuneEffectsActorUpdate(actor, changes, _options, userId) {
+function handlePassiveRuneEffectsActorUpdate(actor, changes, options, userId) {
+    if (options?.olegsQolSkipPassiveRuneSync) return;
     if (!getRunesmithPrimaryClass(actor) || (!hasEtchedApplicationChange(changes) && !hasRunesmithLevelChange(changes))) return;
     if (userId !== game.user?.id) return;
     if (!game.user?.isGM && !actor.isOwner) return;
@@ -1145,6 +1313,165 @@ function refreshRunicEntryCombatState() {
     }
 }
 
+function getEsvadirInvocationData(sourceActor) {
+    const level = Number(getRunesmithCharacterLevel(sourceActor));
+    const dc = getRunicEntryClassDC(sourceActor).value;
+    if (!Number.isInteger(level) || level < 1 || level > 20 || !Number.isInteger(dc) || dc < 1) return null;
+    const dice = Math.ceil(level / 2);
+    return { dc, dice, formula: `${dice}d8[slashing]`, displayFormula: `${dice}d8` };
+}
+
+function getEsvadirRecord(runeUuid = null) {
+    const record = runeRegistry.get(ESVADIR_CONTENT_ID);
+    return record?.kind === "rune" && (!runeUuid || record.uuid === runeUuid) ? record : null;
+}
+
+function esvadirInvocationMarker(invocationId) {
+    return `${ESVADIR_INVOCATION_OPTION_PREFIX}${invocationId}`;
+}
+
+function getEsvadirInvocationDescription() {
+    return localizeModule("Runesmith.esvadirInvocationDescription");
+}
+
+function getEsvadirActionButtons({ sourceActor, record, invocationId = null, saveMode, layout = "chat" }) {
+    const data = getEsvadirInvocationData(sourceActor);
+    if (!data) throw new Error("Esvadir invocation data is unavailable.");
+    const invocationAttribute = typeof invocationId === "string" && invocationId
+        ? ` data-olegs-qol-esvadir-invocation-id="${escapeHtml(invocationId)}"`
+        : "";
+    const saveLabel = localizeModule("Runesmith.esvadirReflexSaveButton", { dc: data.dc });
+    const damageLabel = localizeModule("Runesmith.esvadirInvokeDamage", { formula: data.displayFormula });
+    const dataAttributes = `data-olegs-qol-source-actor-uuid="${escapeHtml(sourceActor.uuid)}" data-olegs-qol-rune-uuid="${escapeHtml(record.uuid)}"${invocationAttribute}`;
+    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)}"><button type="button" class="blue olegs-qol-esvadir-action" data-olegs-qol-esvadir-action="save" data-olegs-qol-esvadir-save-mode="${escapeHtml(saveMode)}" ${dataAttributes}>${escapeHtml(saveLabel)}</button><button type="button" class="blue olegs-qol-esvadir-action" data-olegs-qol-esvadir-action="damage" ${dataAttributes}>${escapeHtml(damageLabel)}</button></div>`;
+}
+
+async function createEsvadirInvocationMessage({ sourceActor, record, invocation = null, placement = "repertoire" }) {
+    if (!getEsvadirInvocationData(sourceActor)) throw new Error("Esvadir invocation data is unavailable.");
+    const content = `<article class="olegs-qol-esvadir-invocation"><h2>${escapeHtml(record.name)}</h2>${getEsvadirInvocationDescription()}${getEsvadirActionButtons({ sourceActor, record, invocationId: invocation?.invocationId ?? null, saveMode: "dialog" })}</article>`;
+    return ChatMessage.create({
+        speaker: ChatMessage.getSpeaker({ actor: sourceActor }),
+        content,
+        flags: {
+            [MODULE_ID]: {
+                [ESVADIR_INVOCATION_FLAG]: invocation ? { ...invocation, runeUuid: record.uuid, contentId: record.contentId, processed: false } : undefined,
+                runesmithInvoke: { sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId: invocation?.applicationId ?? null },
+            },
+        },
+    });
+}
+
+async function postEsvadirManualSaveLink({ sourceActor }) {
+    const data = getEsvadirInvocationData(sourceActor);
+    if (!data) throw new Error("Esvadir invocation data is unavailable.");
+    const content = await TextEditor.enrichHTML(`@Check[type:reflex|dc:${data.dc}|basic:true]`, {
+        rollData: sourceActor.getRollData?.() ?? {},
+    });
+    return ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), content });
+}
+
+function getEsvadirManualSaveActors() {
+    const actors = new Map();
+    for (const token of canvas?.tokens?.controlled ?? []) {
+        const actor = token?.actor ?? null;
+        if (actor && (game.user?.isGM || actor.isOwner)) actors.set(actor.uuid, actor);
+    }
+    return [...actors.values()];
+}
+
+async function openEsvadirSaveDialog({ sourceActor, targetActor = null, invocationId = null }) {
+    const data = getEsvadirInvocationData(sourceActor);
+    if (!data) throw new Error("Esvadir invocation data is unavailable.");
+    const actors = targetActor ? [targetActor] : getEsvadirManualSaveActors();
+    if (!actors.length) {
+        ui.notifications.error(game.i18n.localize("PF2E.ErrorMessage.NoTokenSelected"));
+        return;
+    }
+    const options = ["basic", invocationId ? esvadirInvocationMarker(invocationId) : null].filter(Boolean);
+    const dc = { value: data.dc, label: localizeModule("Runesmith.esvadirReflexSaveButton", { dc: data.dc }) };
+    for (const actor of actors) {
+        if (!game.user?.isGM && !actor.isOwner) {
+            ui.notifications.error(game.i18n.localize("PF2E.ErrorMessage.NoTokenSelected"));
+            continue;
+        }
+        const statistic = actor.getStatistic?.("reflex") ?? null;
+        if (!statistic?.roll) throw new Error("PF2e Reflex save statistic is unavailable.");
+        await statistic.roll({ dc, origin: sourceActor, extraRollOptions: options, skipDialog: false });
+    }
+}
+
+async function openEsvadirDamageDialog({ sourceActor, root }) {
+    const data = getEsvadirInvocationData(sourceActor);
+    if (!data || !(root instanceof HTMLElement)) throw new Error("Esvadir damage dialog is unavailable.");
+    const enriched = await TextEditor.enrichHTML(`@Damage[${data.formula}|baseFormula:${data.formula}|immutable:true]`, {
+        relativeTo: sourceActor,
+        rollData: sourceActor.getRollData?.() ?? {},
+    });
+    const container = document.createElement("div");
+    container.innerHTML = enriched;
+    const link = container.querySelector("a[data-damage-roll]");
+    if (!(link instanceof HTMLElement)) throw new Error("PF2e damage link is unavailable.");
+    link.classList.add("olegs-qol-esvadir-hidden-roll");
+    root.append(link);
+    try {
+        await TextEditor._onClickInlineRoll({ target: link, ctrlKey: false, metaKey: false, shiftKey: !game.user?.settings?.showDamageDialogs });
+    } finally {
+        link.remove();
+    }
+}
+
+async function runEsvadirManualAction({ sourceActorUuid, runeUuid, action, saveMode = null, invocationId = null, root = null }) {
+    if (!["save", "damage"].includes(action) || typeof sourceActorUuid !== "string") { ui.notifications.error(localizeModule("Runesmith.error.invokeUnavailable")); return; }
+    const sourceActor = await fromUuid(sourceActorUuid);
+    if (!getRunesmithPrimaryClass(sourceActor) || !(game.user?.isGM || sourceActor?.isOwner)) { ui.notifications.error(localizeModule("Runesmith.error.invokeUnavailable")); return; }
+    await runeRegistry.initialize();
+    const record = getEsvadirRecord(runeUuid);
+    if (!record || !getEsvadirInvocationData(sourceActor)) { ui.notifications.error(localizeModule("Runesmith.error.invokeUnavailable")); return; }
+    try {
+        const invocationMessage = typeof invocationId === "string" && invocationId
+            ? game.messages?.contents?.find((message) => message?.flags?.[MODULE_ID]?.[ESVADIR_INVOCATION_FLAG]?.invocationId === invocationId) ?? null
+            : null;
+        const invocation = invocationMessage?.flags?.[MODULE_ID]?.[ESVADIR_INVOCATION_FLAG] ?? null;
+        if (invocation && (invocation.sourceActorUuid !== sourceActor.uuid || invocation.runeUuid !== record.uuid || invocation.processed)) {
+            throw new Error("Esvadir invocation is unavailable.");
+        }
+        if (action === "save") {
+            if (saveMode === "inline") await postEsvadirManualSaveLink({ sourceActor });
+            else {
+                const targetActor = invocation?.targetActorUuid ? await fromUuid(invocation.targetActorUuid) : null;
+                await openEsvadirSaveDialog({ sourceActor, targetActor, invocationId });
+            }
+        } else await openEsvadirDamageDialog({ sourceActor, root });
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to post Esvadir manual invocation action.", error);
+        ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+    }
+}
+
+function bindEsvadirManualActions(root) {
+    root.querySelectorAll("[data-olegs-qol-esvadir-action]").forEach((button) => {
+        if (button.dataset.olegsQolBound === "true") return;
+        button.dataset.olegsQolBound = "true";
+        button.addEventListener("click", (event) => {
+            event.preventDefault(); event.stopPropagation();
+            const actionRoot = button.closest("li.chat-message, .sheet") ?? button.parentElement;
+            void runEsvadirManualAction({ sourceActorUuid: button.dataset.olegsQolSourceActorUuid, runeUuid: button.dataset.olegsQolRuneUuid, action: button.dataset.olegsQolEsvadirAction, saveMode: button.dataset.olegsQolEsvadirSaveMode, invocationId: button.dataset.olegsQolEsvadirInvocationId, root: actionRoot });
+        });
+    });
+}
+
+function bindEsvadirChatActions(message, html) {
+    const root = getApplicationElement(html);
+    if (root) bindEsvadirManualActions(root);
+    void handleEsvadirDamageDialogRequest(message);
+}
+
+function getSingleEsvadirTarget() {
+    const targets = [...(game.user?.targets ?? [])];
+    if (targets.length !== 1 || !targets[0]?.actor || !targets[0]?.document?.uuid) return null;
+    return { tokenUuid: targets[0].document.uuid, actorUuid: targets[0].actor.uuid };
+}
+
 async function invokeRunesmithRune({ sourceActor, runeUuid, applicationId = null, placement }) {
     const applicationPlacements = new Set(["etched", "traced"]);
     const sourceIsUsable = Boolean(getRunesmithPrimaryClass(sourceActor) && (game.user?.isGM || sourceActor?.isOwner));
@@ -1177,6 +1504,33 @@ async function invokeRunesmithRune({ sourceActor, runeUuid, applicationId = null
             ui.notifications.warn(localizeModule("Runesmith.error.invokeUnavailable"));
             return;
         }
+    }
+
+    if (record.contentId === ESVADIR_CONTENT_ID) {
+        if (placement === "repertoire") {
+            try {
+                await createEsvadirInvocationMessage({ sourceActor, record, placement });
+            } catch (error) {
+                console.error("Oleg's QoL | Failed to post Esvadir repertoire invocation.", error);
+                ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+            }
+            return;
+        }
+        const target = getSingleEsvadirTarget();
+        if (!target) {
+            ui.notifications.error(localizeModule("Runesmith.esvadirTargetRequired"));
+            return;
+        }
+        const result = await executeAuthorityAsGM("invokeEsvadir", {
+            sourceActorUuid: sourceActor.uuid,
+            runeUuid: record.uuid,
+            contentId: record.contentId,
+            applicationId,
+            placement,
+            targetTokenUuid: target.tokenUuid,
+        }, { notify: false });
+        if (!result?.ok) ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+        return;
     }
 
     try {
@@ -1263,6 +1617,7 @@ function bindRunicEntryRuneInteractions(root, actor, groups, etchedEntries = [],
             const cachedDescription = enrichedDescriptions.get(descriptionKey);
             if (cachedDescription !== undefined) {
                 description.innerHTML = cachedDescription;
+                bindEsvadirManualActions(description);
                 setDescriptionExpanded(button, description, true);
                 return;
             }
@@ -1301,9 +1656,13 @@ function bindRunicEntryRuneInteractions(root, actor, groups, etchedEntries = [],
                     });
                     combinedDescription += `<section class="olegs-qol-runic-entry__diacritic-description"><header><img src="${escapeHtml(diacritic.img)}" alt=""><strong>${escapeHtml(localizeModule("Runesmith.diacriticLabel"))}: ${escapeHtml(diacritic.name)}</strong><span>${escapeHtml(localizeModule("Runesmith.diacriticType"))}</span></header><div>${enrichedDiacriticDescription}</div></section>`;
                 }
+                if (record.contentId === ESVADIR_CONTENT_ID && descriptionKey === ESVADIR_CONTENT_ID) {
+                    if (getEsvadirInvocationData(actor)) combinedDescription += getEsvadirActionButtons({ sourceActor: actor, record, saveMode: "inline", layout: "repertoire" });
+                }
                 enrichedDescriptions.set(descriptionKey, combinedDescription);
                 if (!root.contains(description)) return;
                 description.innerHTML = combinedDescription;
+                bindEsvadirManualActions(description);
                 setDescriptionExpanded(button, description, true);
             } catch (error) {
                 console.error(
@@ -4495,6 +4854,7 @@ Hooks.once("init", () => {
     Hooks.on("deleteActor", closeRunesmithRepertoireForActor);
     Hooks.on("shutdown", closeAllRunesmithRepertoireApplications);
     Hooks.on("preCreateChatMessage", stampOlegsQolChatLanguage);
+    Hooks.on("renderChatMessage", bindEsvadirChatActions);
     Hooks.on("preUpdateActor", captureAppliedDamage);
     Hooks.on("createItem", handleBloodsprayTemplateCreated);
     Hooks.on("createChatMessage", handleTelekineticManeuverMessage);
@@ -4506,6 +4866,9 @@ Hooks.once("init", () => {
     );
     Hooks.on("createChatMessage", handleCheckResultMessage);
     Hooks.on("createChatMessage", handleBloodspraySavingThrowMessage);
+    Hooks.on("createChatMessage", handleEsvadirInvocationSaveMessage);
+    Hooks.on("updateChatMessage", handleEsvadirInvocationSaveMessage);
+    Hooks.on("updateChatMessage", handleEsvadirDamageDialogRequest);
     Hooks.on("createItem", handleGuidingShotItemCreated);
     Hooks.on("createItem", handleSharedStratagemItemCreated);
     Hooks.on("createItem", handlePassiveRuneEffectsItemChange);
@@ -13453,6 +13816,86 @@ function degreeOfSuccessStringFromRoll(roll) {
         2: "success",
         3: "criticalSuccess",
     }[degree] ?? null;
+}
+
+function findEsvadirInvocationMarker(value, seen = new Set()) {
+    if (typeof value === "string") return value.startsWith(ESVADIR_INVOCATION_OPTION_PREFIX) ? value : null;
+    if (!value || typeof value !== "object" || seen.has(value)) return null;
+    seen.add(value);
+    for (const entry of Array.isArray(value) ? value : Object.values(value)) {
+        const marker = findEsvadirInvocationMarker(entry, seen);
+        if (marker) return marker;
+    }
+    return null;
+}
+
+function collectEsvadirStructuredStrings(value, seen = new Set(), strings = []) {
+    if (typeof value === "string") { strings.push(value); return strings; }
+    if (!value || typeof value !== "object" || seen.has(value)) return strings;
+    seen.add(value);
+    for (const entry of Array.isArray(value) ? value : Object.values(value)) {
+        collectEsvadirStructuredStrings(entry, seen, strings);
+    }
+    return strings;
+}
+
+function getEsvadirInvocationIdFromSave(message) {
+    const marker = findEsvadirInvocationMarker(message?.rolls?.[0]?.options) ??
+        findEsvadirInvocationMarker(message?.flags?.pf2e?.context);
+    return marker?.slice(ESVADIR_INVOCATION_OPTION_PREFIX.length) || null;
+}
+
+function getMessageSpeakerActor(message) {
+    return message?.speakerActor ?? message?.actor ??
+        (message?.speaker?.actor ? game.actors?.get(message.speaker.actor) : null);
+}
+
+async function handleEsvadirInvocationSaveMessage(message) {
+    if (!message?.isCheckRoll || message?.flags?.pf2e?.context?.type !== "saving-throw") return;
+    const invocationId = getEsvadirInvocationIdFromSave(message);
+    if (!invocationId || pendingEsvadirSaveResolutionRequests.has(invocationId)) return;
+    pendingEsvadirSaveResolutionRequests.add(invocationId);
+    try {
+        await executeAuthorityAsGM("resolveEsvadirInvocationSave", {
+            invocationId,
+            saveMessageId: message.id,
+        }, { notify: false });
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to request Esvadir invocation save resolution.", { invocationId, error });
+    } finally {
+        pendingEsvadirSaveResolutionRequests.delete(invocationId);
+    }
+}
+
+function getEsvadirInvocationChatRoot(messageId) {
+    return [...document.querySelectorAll("li.chat-message")].find((element) => element.dataset.messageId === messageId) ?? null;
+}
+
+async function handleEsvadirDamageDialogRequest(message) {
+    const invocation = message?.flags?.[MODULE_ID]?.[ESVADIR_INVOCATION_FLAG] ?? null;
+    const invocationId = invocation?.invocationId ?? null;
+    if (!invocationId || invocation.damageDialogState !== "requested" ||
+        invocation.damageDialogUserId !== game.user?.id || pendingEsvadirDamageDialogClaims.has(invocationId)) {
+        return;
+    }
+    const root = getEsvadirInvocationChatRoot(message.id);
+    if (!root) return;
+    pendingEsvadirDamageDialogClaims.add(invocationId);
+    try {
+        const claimed = await executeAuthorityAsGM("claimEsvadirDamageDialog", {
+            sourceActorUuid: invocation.sourceActorUuid,
+            invocationId,
+        }, { notify: false });
+        if (!claimed?.ok) return;
+        const sourceActor = await fromUuid(invocation.sourceActorUuid);
+        if (!getRunesmithPrimaryClass(sourceActor)) throw new Error("Esvadir invocation source is unavailable.");
+        await openEsvadirDamageDialog({ sourceActor, root });
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to open Esvadir invocation damage dialog.", { invocationId, error });
+        ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+    } finally {
+        pendingEsvadirDamageDialogClaims.delete(invocationId);
+    }
 }
 
 function getBloodsprayCastRank({

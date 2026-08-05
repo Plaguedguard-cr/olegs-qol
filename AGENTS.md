@@ -231,3 +231,30 @@ An error caused only by a missing Foundry global is an expected environment limi
 - Prefer current namespaced Foundry V14 APIs over deprecated globals; do not add Application V1 dependencies.
 - Do not claim Foundry V15 compatibility without a live test on an actual V15 build and a compatible PF2e release.
 - Compatibility warnings from PF2e, core, or other modules are out of scope unless Oleg's QoL appears in the stack.
+
+## Runesmith: Standard for Fully Implemented Runes
+
+Esvadir is the reference implementation for a fully completed rune.
+
+When implementing the next rune, inspect and reuse the existing Esvadir solutions first. Do not create a parallel architecture, separate UI pattern, new SocketLib path, additional storage, independent lifecycle, or custom chat-card format when the existing shared mechanism can be safely extended.
+
+A fully implemented rune should follow these rules:
+
+- Functional controls in the expanded repertoire description use the module’s shared blue button style.
+- These controls are compact, arranged vertically, placed one per row, and span the full available width.
+- The normal rune card sent through the chat icon remains text-only unless the task explicitly requires otherwise.
+- Free Invoke from the repertoire does not require an Etched or Traced application and does not require a target unless the rune’s own mechanics require one.
+- Invoke from Etched or Traced uses the exact `applicationId`, validates the application before consumption, and removes the application and its linked Effect exactly once.
+- Etched and Traced use the same passive rune mechanics.
+- A Traced Effect additionally retains its lifecycle data, traced icon, `applicationId`, service flags, and expiry line.
+- Below the expiry line, the Traced Effect contains the same passive description as the Etched Effect.
+- Reconciliation restores one complete Traced Effect rather than creating a separate mechanical Effect beside a placeholder.
+- Save and Damage actions use PF2e system mechanisms and current values resolved from the source Actor.
+- Rune-specific behavior should extend the shared mechanism rather than duplicate it.
+- Deviations from the Esvadir reference are allowed only when required by the rune’s actual mechanics. The reason must be explained in the final report.
+
+Before completing a rune task, the final report must state:
+
+- which Esvadir helpers, UI components, and execution paths were reused;
+- which new shared components were added;
+- which rune-specific exceptions were required and why.

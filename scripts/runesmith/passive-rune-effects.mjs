@@ -209,6 +209,28 @@ function esvadirPredicate(carrier) {
     return carrier.strike?.predicate ?? null;
 }
 
+export function getEsvadirPassiveRules(carrier) {
+    const value = esvadirPersistentBleed(carrier);
+    const predicate = esvadirPredicate(carrier);
+    return value && predicate ? [{
+        key: "FlatModifier",
+        selector: ["strike-damage"],
+        slug: "esvadir-rune-of-whetstones",
+        type: "untyped",
+        value,
+        damageType: "bleed",
+        damageCategory: "persistent",
+        predicate: [predicate],
+    }] : [];
+}
+
+export function getEsvadirPassiveDescription(carrier, localize) {
+    return localize("Runesmith.passiveEffects.esvadirDescription", {
+        strikeName: esvadirStrike(carrier)?.name ?? carrier.strike?.name ?? "",
+        value: esvadirPersistentBleed(carrier) ?? 0,
+    });
+}
+
 function buildRules(application, sourceActor, carrier) {
     const configuration = getPassiveConfiguration(application, carrier.actor);
     switch (application.contentId) {
@@ -236,20 +258,8 @@ function buildRules(application, sourceActor, carrier) {
                 value: 1,
                 predicate: ["self:shield:raised"],
             }];
-        case "runesmith.rune.esvadir": {
-            const value = esvadirPersistentBleed(carrier);
-            const predicate = esvadirPredicate(carrier);
-            return value && predicate ? [{
-                key: "FlatModifier",
-                selector: ["strike-damage"],
-                slug: "esvadir-rune-of-whetstones",
-                type: "untyped",
-                value,
-                damageType: "bleed",
-                damageCategory: "persistent",
-                predicate: [predicate],
-            }] : [];
-        }
+        case "runesmith.rune.esvadir":
+            return getEsvadirPassiveRules(carrier);
         case "runesmith.rune.pluuna":
             return [{
                 key: "TokenLight",
@@ -357,10 +367,7 @@ function buildDescription(application, sourceActor, carrier, localize) {
                 shieldName: carrier.item?.name ?? "",
             });
         case "runesmith.rune.esvadir":
-            return localize("Runesmith.passiveEffects.esvadirDescription", {
-                strikeName: esvadirStrike(carrier)?.name ?? carrier.strike?.name ?? "",
-                value: esvadirPersistentBleed(carrier) ?? 0,
-            });
+            return getEsvadirPassiveDescription(carrier, localize);
         case "runesmith.rune.pluuna":
             return localize("Runesmith.passiveEffects.pluunaDescription");
         case "runesmith.rune.sertum": {
@@ -534,7 +541,8 @@ async function executePlan(operations) {
         else group.deletes.push(operation.effect.id);
     }
     for (const [actor, group] of grouped) {
-        if (group.deletes.length) await actor.deleteEmbeddedDocuments("Item", group.deletes);
+        const existingDeletes = group.deletes.filter((id) => actor.items?.has?.(id));
+        if (existingDeletes.length) await actor.deleteEmbeddedDocuments("Item", existingDeletes);
         if (group.creates.length) await actor.createEmbeddedDocuments("Item", group.creates);
         if (group.updates.length) await actor.updateEmbeddedDocuments("Item", group.updates);
     }
