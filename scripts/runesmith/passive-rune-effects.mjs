@@ -13,6 +13,9 @@ const YUDICI_AC_BONUS_EFFECT_UUID = `Compendium.${MODULE_ID}.effects.Item.${YUDI
 // previous implementation. New Pluuna applications never create this role.
 const PLUUNA_AURA_EFFECT_ROLE = "pluuna-aura-effect";
 const SUPPORTED_CONTENT_IDS = new Set([
+    "runesmith.rune.atryl",
+    "runesmith.rune.thullax",
+    "runesmith.rune.camonica",
     "runesmith.rune.ledria",
     "runesmith.rune.rehgog",
     "runesmith.rune.holtrik",
@@ -24,6 +27,14 @@ const SUPPORTED_CONTENT_IDS = new Set([
     "runesmith.rune.ichelsu",
     "runesmith.rune.yudici",
 ]);
+
+function isRunesmithChangesEnabled() {
+    try {
+        return Boolean(game.settings.get(MODULE_ID, "runesmithChangesEnabled"));
+    } catch {
+        return false;
+    }
+}
 
 function isObject(value) {
     return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -155,6 +166,9 @@ async function resolveCarrier(application) {
             "runesmith.rune.sertum",
             "runesmith.rune.tilus",
             "runesmith.rune.ichelsu",
+            "runesmith.rune.atryl",
+            "runesmith.rune.thullax",
+            "runesmith.rune.camonica",
             "runesmith.rune.ranshu",
         ].includes(application.contentId)) return null;
         const actor = await resolveUuid(application.targetUuid);
@@ -190,6 +204,9 @@ function effectNameKey(contentId) {
         "runesmith.rune.rehgog": "Runesmith.passiveEffects.rehgogName",
         "runesmith.rune.holtrik": "Runesmith.passiveEffects.holtrikName",
         "runesmith.rune.esvadir": "Runesmith.passiveEffects.esvadirName",
+        "runesmith.rune.atryl": "Runesmith.passiveEffects.atrylName",
+        "runesmith.rune.thullax": "Runesmith.passiveEffects.thullaxName",
+        "runesmith.rune.camonica": "Runesmith.passiveEffects.camonicaName",
         "runesmith.rune.ranshu": "Runesmith.passiveEffects.ranshuName",
         "runesmith.rune.pluuna": "Runesmith.passiveEffects.pluunaName",
         "runesmith.rune.sertum": "Runesmith.passiveEffects.sertumName",
@@ -240,9 +257,173 @@ export function getRanshuPassiveDamage(sourceActor) {
     return 3 + Math.floor((level - 1) / 2);
 }
 
+export function getCamonicaPassiveDamage(sourceActor) {
+    const level = getRunesmithLevel(sourceActor);
+    return 2 + Math.floor((level - 1) / 2);
+}
+
+export function getAtrylResistanceReduction(sourceActor) {
+    const level = getRunesmithLevel(sourceActor);
+    return 5 + Math.floor((level - 1) / 2);
+}
+
+export function getAtrylPassiveDescription(sourceActor, localize) {
+    return localize("Runesmith.passiveEffects.atrylDescription", {
+        value: getAtrylResistanceReduction(sourceActor),
+    });
+}
+
+export function getThullaxResistanceReduction(sourceActor) {
+    return Math.ceil(getRunesmithLevel(sourceActor) / 2);
+}
+
+export function getThullaxPassiveDescription(sourceActor, localize) {
+    return localize("Runesmith.passiveEffects.thullaxDescription", {
+        value: getThullaxResistanceReduction(sourceActor),
+    });
+}
+
+function getPreparedAtrylEffectFlags(effect) {
+    const passive = getPassiveFlags(effect);
+    if (passive?.contentId === "runesmith.rune.atryl") return passive;
+    const traced = effect?.flags?.[MODULE_ID]?.tracedRunePlaceholder;
+    return traced?.type === "traced-rune-placeholder" && traced?.contentId === "runesmith.rune.atryl" ? traced : null;
+}
+
+function getStoredAtrylReduction(flags) {
+    const reduction = Number(flags?.atrylReduction);
+    return Number.isInteger(reduction) && reduction > 0 ? reduction : null;
+}
+
+function getPreparedThullaxEffectFlags(effect) {
+    const passive = getPassiveFlags(effect);
+    if (passive?.contentId === "runesmith.rune.thullax") return passive;
+    const traced = effect?.flags?.[MODULE_ID]?.tracedRunePlaceholder;
+    return traced?.type === "traced-rune-placeholder" && traced?.contentId === "runesmith.rune.thullax" ? traced : null;
+}
+
+function getStoredThullaxReduction(flags) {
+    const reduction = Number(flags?.thullaxReduction);
+    return Number.isInteger(reduction) && reduction > 0 ? reduction : null;
+}
+
+function getSynchronousActor(uuid) {
+    if (typeof uuid !== "string" || !uuid || typeof globalThis.fromUuidSync !== "function") return null;
+    try {
+        const actor = globalThis.fromUuidSync(uuid);
+        return actor?.documentName === "Actor" ? actor : null;
+    } catch {
+        return null;
+    }
+}
+
+function activeAtrylReductionForEffect(actor, effect) {
+    const flags = getPreparedAtrylEffectFlags(effect);
+    if (!flags || flags?.bearerActorUuid && flags.bearerActorUuid !== actor?.uuid) return null;
+    const sourceActor = getSynchronousActor(flags.sourceActorUuid);
+    if (!sourceActor) return getStoredAtrylReduction(flags);
+    const applications = ["etched", "traced"].flatMap((placement) =>
+        Array.isArray(sourceActor?.flags?.[MODULE_ID]?.runesmith?.applications?.[placement])
+            ? sourceActor.flags[MODULE_ID].runesmith.applications[placement]
+            : []
+    );
+    const application = applications.find((entry) =>
+        entry?.applicationId === flags.applicationId && entry?.contentId === "runesmith.rune.atryl" &&
+        entry?.bearerActorUuid === actor?.uuid && entry?.targetKind === "creature" && entry?.targetUuid === actor?.uuid
+    );
+    return application ? getAtrylResistanceReduction(sourceActor) : null;
+}
+
+function activeThullaxReductionForEffect(actor, effect) {
+    const flags = getPreparedThullaxEffectFlags(effect);
+    if (!flags || flags?.bearerActorUuid && flags.bearerActorUuid !== actor?.uuid) return null;
+    const sourceActor = getSynchronousActor(flags.sourceActorUuid);
+    if (!sourceActor) return getStoredThullaxReduction(flags);
+    const applications = ["etched", "traced"].flatMap((placement) =>
+        Array.isArray(sourceActor?.flags?.[MODULE_ID]?.runesmith?.applications?.[placement])
+            ? sourceActor.flags[MODULE_ID].runesmith.applications[placement]
+            : []
+    );
+    const application = applications.find((entry) =>
+        entry?.applicationId === flags.applicationId && entry?.contentId === "runesmith.rune.thullax" &&
+        entry?.bearerActorUuid === actor?.uuid && entry?.targetKind === "creature" && entry?.targetUuid === actor?.uuid
+    );
+    return application ? getThullaxResistanceReduction(sourceActor) : null;
+}
+
+/**
+ * PF2e has already assembled IWR when the Actor prepareData wrapper calls this
+ * helper. It deliberately changes only that transient list.
+ */
+export function applyAtrylPreparedResistanceAdjustment(actor) {
+    if (!isRunesmithChangesEnabled()) return;
+    if (actor?.documentName !== "Actor") return;
+    const reductions = [...(actor.items ?? [])].flatMap((effect) => {
+        const reduction = activeAtrylReductionForEffect(actor, effect);
+        return Number.isInteger(reduction) && reduction > 0 ? [reduction] : [];
+    });
+    const reduction = Math.max(0, ...reductions);
+    if (!reduction) return;
+
+    const resistances = actor.attributes?.resistances ?? actor.system?.attributes?.resistances;
+    if (Array.isArray(resistances)) {
+        for (let index = resistances.length - 1; index >= 0; index -= 1) {
+            const entry = resistances[index];
+            if (entry?.type !== "fire" || !Number.isFinite(Number(entry.value))) continue;
+            const value = Math.max(Number(entry.value) - reduction, 0);
+            if (value > 0) entry.value = value;
+            else resistances.splice(index, 1);
+        }
+        return;
+    }
+    if (resistances instanceof Map) {
+        for (const [key, entry] of resistances) {
+            if (entry?.type !== "fire" || !Number.isFinite(Number(entry.value))) continue;
+            const value = Math.max(Number(entry.value) - reduction, 0);
+            if (value > 0) entry.value = value;
+            else resistances.delete(key);
+        }
+    }
+}
+
+/** Applies all Runesmith resistance changes only to PF2e prepared IWR data. */
+export function applyRunesmithPreparedResistanceAdjustments(actor) {
+    applyAtrylPreparedResistanceAdjustment(actor);
+    if (!isRunesmithChangesEnabled() || actor?.documentName !== "Actor") return;
+    const reductions = [...(actor.items ?? [])].flatMap((effect) => {
+        const reduction = activeThullaxReductionForEffect(actor, effect);
+        return Number.isInteger(reduction) && reduction > 0 ? [reduction] : [];
+    });
+    const reduction = Math.max(0, ...reductions);
+    if (!reduction) return;
+    const affectedTypes = new Set(["bludgeoning", "piercing", "slashing", "physical"]);
+    const resistances = actor.attributes?.resistances ?? actor.system?.attributes?.resistances;
+    const adjust = (entry) => {
+        if (!affectedTypes.has(entry?.type) || !Number.isFinite(Number(entry.value))) return false;
+        const value = Math.max(Number(entry.value) - reduction, 0);
+        if (value > 0) entry.value = value;
+        return value === 0;
+    };
+    if (Array.isArray(resistances)) {
+        for (let index = resistances.length - 1; index >= 0; index -= 1) {
+            if (adjust(resistances[index])) resistances.splice(index, 1);
+        }
+    } else if (resistances instanceof Map) {
+        for (const [key, entry] of resistances) {
+            if (adjust(entry)) resistances.delete(key);
+        }
+    }
+}
+
 export function getRanshuPassiveDescription(sourceActor, localize) {
     return localize("Runesmith.passiveEffects.ranshuDescription", {
         value: getRanshuPassiveDamage(sourceActor),
+    });
+}
+
+export function getCamonicaPassiveDescription(sourceActor, localize) {
+    return localize("Runesmith.passiveEffects.camonicaDescription", {
+        value: getCamonicaPassiveDamage(sourceActor),
     });
 }
 
@@ -275,7 +456,13 @@ function buildRules(application, sourceActor, carrier) {
             }];
         case "runesmith.rune.esvadir":
             return getEsvadirPassiveRules(carrier);
+        case "runesmith.rune.atryl":
+            return [];
+        case "runesmith.rune.thullax":
+            return [];
         case "runesmith.rune.ranshu":
+            return [];
+        case "runesmith.rune.camonica":
             return [];
         case "runesmith.rune.pluuna":
             return [{
@@ -385,8 +572,14 @@ function buildDescription(application, sourceActor, carrier, localize) {
             });
         case "runesmith.rune.esvadir":
             return getEsvadirPassiveDescription(carrier, localize);
+        case "runesmith.rune.atryl":
+            return getAtrylPassiveDescription(sourceActor, localize);
+        case "runesmith.rune.thullax":
+            return getThullaxPassiveDescription(sourceActor, localize);
         case "runesmith.rune.ranshu":
             return getRanshuPassiveDescription(sourceActor, localize);
+        case "runesmith.rune.camonica":
+            return getCamonicaPassiveDescription(sourceActor, localize);
         case "runesmith.rune.pluuna":
             return localize("Runesmith.passiveEffects.pluunaDescription");
         case "runesmith.rune.sertum": {
@@ -423,6 +616,8 @@ function buildEffectSource({ sourceActor, application, carrier, record, localize
         contentId: application.contentId,
         sourceActorUuid: sourceActor.uuid,
         bearerActorUuid: carrier.actor.uuid,
+        ...(application.contentId === "runesmith.rune.atryl" ? { atrylReduction: getAtrylResistanceReduction(sourceActor) } : {}),
+        ...(application.contentId === "runesmith.rune.thullax" ? { thullaxReduction: getThullaxResistanceReduction(sourceActor) } : {}),
         ...(carrier.item ? { itemId: carrier.item.id } : {}),
         ...(carrier.strike ? { strikeId: application.strikeId } : {}),
     };
@@ -568,6 +763,7 @@ async function executePlan(operations) {
 }
 
 export async function synchronizePassiveRuneEffects({ sourceActor, applicationId = null, localize, user = game.user, force = false } = {}) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     if (sourceActor?.documentName !== "Actor" || typeof sourceActor.uuid !== "string" || typeof localize !== "function") {
         return { ok: false, code: "invalid-source" };
     }
@@ -589,6 +785,7 @@ export async function synchronizePassiveRuneEffects({ sourceActor, applicationId
  * written, so reconciliation cannot depend on a later actor-update hook.
  */
 export async function removePassiveRuneEffects({ sourceActor, application = null, applicationId = application?.applicationId, user = game.user, force = false } = {}) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     if (sourceActor?.documentName !== "Actor" || typeof sourceActor.uuid !== "string" ||
         typeof applicationId !== "string" || !applicationId) return { ok: false, code: "invalid-application" };
     const snapshot = application && application.applicationId === applicationId ? application : readApplications(sourceActor)
@@ -612,6 +809,7 @@ export async function removePassiveRuneEffects({ sourceActor, application = null
 }
 
 export async function reconcilePassiveRuneEffects({ localize } = {}) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     if (!game.user?.isGM || game.users?.activeGM !== game.user || typeof localize !== "function") return { ok: false, code: "not-active-gm" };
     const sourceActors = new Map();
     for (const actor of game.actors ?? []) {

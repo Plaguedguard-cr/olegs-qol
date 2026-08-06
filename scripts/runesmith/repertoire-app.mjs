@@ -9,6 +9,14 @@ const REPERTOIRE_TEMPLATE =
 const applications = new Map();
 const pendingOpenings = new Map();
 
+function isRunesmithChangesEnabled() {
+    try {
+        return Boolean(game.settings.get(MODULE_ID, "runesmithChangesEnabled"));
+    } catch {
+        return false;
+    }
+}
+
 function localize(key, replacements = {}) {
     return game.i18n.format(`${I18N_PREFIX}.${key}`, replacements);
 }
@@ -623,6 +631,7 @@ class RunesmithRepertoireApplication extends
     }
 
     async #save() {
+        if (!isRunesmithChangesEnabled()) return;
         const validation = await validateActor(this.actor);
         if (validation.error) {
             ui.notifications.error(localize(`error.${validation.error}`));
@@ -716,12 +725,13 @@ class RunesmithRepertoireApplication extends
 }
 
 export function canManageRunesmithRepertoire(actor) {
-    return actor?.type === "character" &&
+    return isRunesmithChangesEnabled() && actor?.type === "character" &&
         Boolean(getRunesmithPrimaryClass(actor)) &&
         canUpdateActor(actor);
 }
 
 export async function openRunesmithRepertoire(actor) {
+    if (!isRunesmithChangesEnabled()) return null;
     const existing = applications.get(actor?.id);
     if (existing) {
         existing.render({ force: false });

@@ -3,9 +3,14 @@ import { getKnownRunesmithContentIds, getRunesmithCharacterLevel } from "./reper
 import { getEtchTargetProfile, validateEtchTargetProfiles } from "./etch-target-profiles.mjs";
 import { executeAuthorityAsGM } from "../authority/socketlib-authority.mjs";
 import {
+    getAtrylPassiveDescription,
+    getAtrylResistanceReduction,
+    getCamonicaPassiveDescription,
     getEsvadirPassiveDescription,
     getEsvadirPassiveRules,
     getRanshuPassiveDescription,
+    getThullaxPassiveDescription,
+    getThullaxResistanceReduction,
 } from "./passive-rune-effects.mjs";
 import {
     getCompositeRuneName,
@@ -25,7 +30,16 @@ const changingDiacritics = new Set();
 const activeTraceOperations = new Set();
 const tracedRunePlaceholderSynchronizations = new Map();
 const CUSTOM_TARGET_MAX_LENGTH = 160;
+const RUNESMITH_CHANGES_ENABLED_SETTING = "runesmithChangesEnabled";
 const PASSIVE_CONFIGURATION_IDS = new Set(["runesmith.rune.sertum", "runesmith.rune.tilus"]);
+
+function isRunesmithChangesEnabled() {
+    try {
+        return Boolean(game.settings.get(MODULE_ID, RUNESMITH_CHANGES_ENABLED_SETTING));
+    } catch {
+        return false;
+    }
+}
 const TRACED_RUNE_PLACEHOLDER_TYPE = "traced-rune-placeholder";
 const TRACED_RUNE_ICON = `modules/${MODULE_ID}/assets/icons/runesmith-rune-traced.png`;
 const TRACED_RUNE_DIACRITIC_ICON = `modules/${MODULE_ID}/assets/icons/runesmith-rune-diacritic-traced.png`;
@@ -73,6 +87,7 @@ export function getEtchedRunesMaximum(actor) {
 }
 
 export function canEtchRunesmithRune(actor, record) {
+    if (!isRunesmithChangesEnabled()) return false;
     const profile = getEtchTargetProfile(record?.contentId);
     return Boolean(isRunesmith(actor) && canUpdate(actor) && !isRunesmithInActiveCombat(actor) &&
         ["rune", "diacritic"].includes(record?.kind) && record.level <= (getRunesmithCharacterLevel(actor) ?? 0) &&
@@ -659,6 +674,7 @@ async function openRunesmithRuneApplication({ actor, contentId, onChanged, onBef
 }
 
 export async function openEtchRunesmithRune(options) {
+    if (!isRunesmithChangesEnabled()) return false;
     return openRunesmithRuneApplication({ ...options, applicationState: "etched" });
 }
 
@@ -878,6 +894,18 @@ function getTracedRuneExpiryDescription(application, sourceActor, existingDescri
 }
 
 async function getTracedPassiveCarrier(application, bearerActor) {
+    if (["runesmith.rune.atryl", "runesmith.rune.thullax", "runesmith.rune.camonica"].includes(application?.contentId)) {
+        if (application.targetKind === "creature" && application.targetUuid === bearerActor?.uuid) {
+            return { actor: bearerActor, item: null, strike: null };
+        }
+        if (application.targetKind === "item") {
+            const item = await resolveUuid(application.targetUuid);
+            return item?.documentName === "Item" && item.actor?.uuid === bearerActor?.uuid
+                ? { actor: bearerActor, item, strike: null }
+                : null;
+        }
+        return null;
+    }
     if (application?.contentId === "runesmith.rune.ranshu") {
         if (application.targetKind === "creature" && application.targetUuid === bearerActor?.uuid) {
             return { actor: bearerActor, item: null, strike: null };
@@ -911,8 +939,14 @@ async function createTracedRunePlaceholderSource({ sourceActorUuid, sourceActor,
     const localizePassive = (key, replacements) => game.i18n.format(`OLEGSQOL.${key}`, replacements);
     const passiveDescription = application?.contentId === "runesmith.rune.esvadir" && carrier
         ? getEsvadirPassiveDescription(carrier, localizePassive)
+        : application?.contentId === "runesmith.rune.atryl" && carrier
+            ? getAtrylPassiveDescription(sourceActor, localizePassive)
+        : application?.contentId === "runesmith.rune.thullax" && carrier
+            ? getThullaxPassiveDescription(sourceActor, localizePassive)
         : application?.contentId === "runesmith.rune.ranshu" && carrier
             ? getRanshuPassiveDescription(sourceActor, localizePassive)
+            : application?.contentId === "runesmith.rune.camonica" && carrier
+                ? getCamonicaPassiveDescription(sourceActor, localizePassive)
             : null;
     return {
         name: presentation.name,
@@ -938,6 +972,9 @@ async function createTracedRunePlaceholderSource({ sourceActorUuid, sourceActor,
                     applicationId: application.applicationId,
                     sourceActorUuid,
                     runeUuid: presentation.runeUuid,
+                    contentId: application.contentId,
+                    ...(application.contentId === "runesmith.rune.atryl" ? { atrylReduction: getAtrylResistanceReduction(sourceActor) } : {}),
+                    ...(application.contentId === "runesmith.rune.thullax" ? { thullaxReduction: getThullaxResistanceReduction(sourceActor) } : {}),
                 },
             },
         },
@@ -981,7 +1018,10 @@ async function synchronizeTracedRunePlaceholderEffect({ sourceActor, application
                         normalizeTracedRuneRules(source.system.rules)
                     ) ||
                     currentPrimary.system?.tokenIcon?.show !== true ||
-                    currentPrimary.flags?.[MODULE_ID]?.tracedRunePlaceholder?.runeUuid !== presentation.runeUuid;
+                    !foundry.utils.equals(
+                        currentPrimary.flags?.[MODULE_ID]?.tracedRunePlaceholder,
+                        source.flags?.[MODULE_ID]?.tracedRunePlaceholder,
+                    );
                 if (needsUpdate) await targetActor.updateEmbeddedDocuments("Item", [{
                     _id: currentPrimary.id,
                     name: presentation.name,
@@ -997,7 +1037,7 @@ async function synchronizeTracedRunePlaceholderEffect({ sourceActor, application
                     "system.fromSpell": false,
                     "system.badge": null,
                     "system.context": null,
-                    [`flags.${MODULE_ID}.tracedRunePlaceholder.runeUuid`]: presentation.runeUuid,
+                    [`flags.${MODULE_ID}.tracedRunePlaceholder`]: source.flags[MODULE_ID].tracedRunePlaceholder,
                 }]);
             } else {
                 const source = await createTracedRunePlaceholderSource({
@@ -1057,6 +1097,7 @@ async function restoreTracedApplications(sourceActor, applications) {
 }
 
 export async function synchronizeTracedRunePlaceholderAuthority({ sourceActorUuid, applicationId }) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     const sourceActor = await resolveUuid(sourceActorUuid);
     if (!isRunesmith(sourceActor) || typeof applicationId !== "string" || !applicationId) return { ok: false, code: "traceEffectFailed" };
     return await synchronizeTracedRunePlaceholderEffect({ sourceActor, applicationId, allowRemote: false })
@@ -1065,6 +1106,7 @@ export async function synchronizeTracedRunePlaceholderAuthority({ sourceActorUui
 }
 
 export async function removeTracedRunePlaceholderAuthority({ sourceActorUuid, targetActorUuid, applicationId }) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     if (![sourceActorUuid, targetActorUuid, applicationId].every((value) => typeof value === "string" && value)) return { ok: false, code: "traceEffectFailed" };
     return await removeTracedRunePlaceholderEffect({ sourceActorUuid, targetActorUuid, applicationId, allowRemote: false })
         ? { ok: true }
@@ -1104,6 +1146,7 @@ async function removeTracedPlaceholderIds(targetActor, sourceActorUuid, applicat
 }
 
 export async function reconcileTracedRunesmithPlaceholdersAuthority({ combatId = null } = {}) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     if (combatId !== null && (typeof combatId !== "string" || !combatId)) {
         return { ok: false, code: "invalid-combat" };
     }
@@ -1165,6 +1208,7 @@ export async function reconcileTracedRunesmithPlaceholdersAuthority({ combatId =
 }
 
 export async function processTracedRunesmithCombatTurnAuthority({ combatId, sourceCombatantId, turnKey }) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     if (![combatId, sourceCombatantId, turnKey].every((value) => typeof value === "string" && value)) {
         return { ok: false, code: "invalid-combat-turn" };
     }
@@ -1224,6 +1268,7 @@ async function getCombatLifecycleSource(sourceActorUuid, combatId, applicationId
 }
 
 export async function clearTracedRunesmithCombatAuthority({ sourceActorUuid, combatId, applicationIds }) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     const context = await getCombatLifecycleSource(sourceActorUuid, combatId, applicationIds);
     if (!context) return { ok: false, code: "invalid-traced-cleanup" };
     try {
@@ -1244,6 +1289,7 @@ export async function clearTracedRunesmithCombatAuthority({ sourceActorUuid, com
 }
 
 export async function keepTracedRunesmithCombatAuthority({ sourceActorUuid, combatId, applicationIds }) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     const context = await getCombatLifecycleSource(sourceActorUuid, combatId, applicationIds);
     if (!context) return { ok: false, code: "invalid-traced-cleanup" };
     try {
@@ -1366,6 +1412,7 @@ async function resolveTraceAuthorityContext({ sourceActorUuid, targetActorUuid, 
 }
 
 export async function prepareTracedRuneAuthority(payload) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     const context = await resolveTraceAuthorityContext(payload);
     if (!context) return { ok: false, code: "traceFailed" };
     const plan = getTracePlan(context.sourceActor, context.contentId, context.targetActor, context.targetToken);
@@ -1380,6 +1427,7 @@ export async function prepareTracedRuneAuthority(payload) {
 }
 
 export async function applyTracedRuneAuthority({ candidate, ...payload }) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     const context = await resolveTraceAuthorityContext(payload);
     if (!context || !isTraceCandidate(candidate)) return { ok: false, code: "traceFailed" };
     const plan = getTracePlan(context.sourceActor, context.contentId, context.targetActor, context.targetToken);
@@ -1396,6 +1444,7 @@ export async function applyTracedRuneAuthority({ candidate, ...payload }) {
 }
 
 export async function openTraceRunesmithRune({ actor, contentId, onChanged, onBeforeUpdate }) {
+    if (!isRunesmithChangesEnabled()) return false;
     const record = runeRegistry.get(contentId);
     if (!isRunesmith(actor) || !canUpdate(actor) || record?.kind !== "rune" ||
         record.level > (getRunesmithCharacterLevel(actor) ?? 0) || !getKnownRunesmithContentIds(actor).has(contentId)) {
@@ -1486,6 +1535,7 @@ export async function openTraceRunesmithRune({ actor, contentId, onChanged, onBe
 }
 
 export async function configureEtchedRunesmithApplication({ actor, applicationId, onChanged, onBeforeUpdate }) {
+    if (!isRunesmithChangesEnabled()) return false;
     if (!isRunesmith(actor) || !canUpdate(actor) || isRunesmithInActiveCombat(actor)) {
         ui.notifications.error(localize(isRunesmithInActiveCombat(actor) ? "combatUnavailable" : "error.noPermission"));
         return;
@@ -1921,14 +1971,17 @@ async function chooseTracedRunesmithDiacritic({ actor, baseApplicationId, onChan
 }
 
 export async function attachTracedRunesmithDiacritic(options) {
+    if (!isRunesmithChangesEnabled()) return false;
     return chooseTracedRunesmithDiacritic({ ...options, replacing: false });
 }
 
 export async function replaceTracedRunesmithDiacritic(options) {
+    if (!isRunesmithChangesEnabled()) return false;
     return chooseTracedRunesmithDiacritic({ ...options, replacing: true });
 }
 
 export async function removeTracedRunesmithDiacritic({ actor, baseApplicationId, onChanged, onBeforeUpdate }) {
+    if (!isRunesmithChangesEnabled()) return false;
     const operationKey = `${actor?.uuid}:traced:${baseApplicationId}`;
     if (changingDiacritics.has(operationKey)) return;
     changingDiacritics.add(operationKey);
@@ -1956,6 +2009,7 @@ export async function removeTracedRunesmithDiacritic({ actor, baseApplicationId,
 }
 
 export async function replaceEtchedRunesmithDiacritic({ actor, baseApplicationId, onChanged, onBeforeUpdate }) {
+    if (!isRunesmithChangesEnabled()) return false;
     if (!isRunesmith(actor) || !canUpdate(actor)) { ui.notifications.error(localize("error.noPermission")); return; }
     const application = readEtched(actor).find((entry) => entry?.applicationId === baseApplicationId);
     if (!validApplication(application) || !validAttachedDiacritic(application.diacritic)) { ui.notifications.error(localize("error.createFailed")); return; }
@@ -1971,6 +2025,7 @@ export async function replaceEtchedRunesmithDiacritic({ actor, baseApplicationId
 }
 
 export async function removeEtchedRunesmithDiacritic({ actor, baseApplicationId, onChanged, onBeforeUpdate }) {
+    if (!isRunesmithChangesEnabled()) return false;
     const operationKey = `${actor?.uuid}:${baseApplicationId}`;
     if (changingDiacritics.has(operationKey)) return;
     changingDiacritics.add(operationKey);
@@ -2098,6 +2153,7 @@ export async function getTracedRunesmithEntries(actor) {
 }
 
 export async function removeTracedRunesmithApplication({ actor, applicationId, onChanged, onBeforeUpdate }) {
+    if (!isRunesmithChangesEnabled()) return false;
     if (removingApplications.has(applicationId)) return;
     if (actor?.type !== "character" || !isRunesmith(actor) || !canUpdate(actor)) { ui.notifications.error(localize("error.noPermission")); return; }
     const latest = readTraced(actor);
@@ -2127,6 +2183,7 @@ export async function removeTracedRunesmithApplication({ actor, applicationId, o
 }
 
 export async function removeEtchedRunesmithApplication({ actor, applicationId, onChanged, onBeforeUpdate, updateOptions = {} }) {
+    if (!isRunesmithChangesEnabled()) return false;
     if (removingApplications.has(applicationId)) return false;
     if (actor?.type !== "character" || !isRunesmith(actor) || !canUpdate(actor)) { ui.notifications.error(localize("error.noPermission")); return false; }
     const application = readEtched(actor).find((entry) => entry?.applicationId === applicationId);

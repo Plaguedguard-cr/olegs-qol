@@ -39,7 +39,11 @@ import {
     replaceEtchedRunesmithDiacritic,
 } from "./runesmith/etched-runes.mjs";
 import {
+    applyRunesmithPreparedResistanceAdjustments,
+    getAtrylResistanceReduction,
+    getCamonicaPassiveDamage,
     getRanshuPassiveDamage,
+    getThullaxResistanceReduction,
     removePassiveRuneEffects,
     reconcilePassiveRuneEffects,
     synchronizePassiveRuneEffects,
@@ -61,11 +65,21 @@ const PF2E_SUPPORTED_VERSION = Object.freeze([8, 4, 0]);
 const RUNESMITH_CLASS_SLUG = "runesmith";
 const ESVADIR_CONTENT_ID = "runesmith.rune.esvadir";
 const RANSHU_CONTENT_ID = "runesmith.rune.ranshu";
+const ATRYL_CONTENT_ID = "runesmith.rune.atryl";
+const THULLAX_CONTENT_ID = "runesmith.rune.thullax";
+const CAMONICA_CONTENT_ID = "runesmith.rune.camonica";
 const ESVADIR_INVOCATION_FLAG = "esvadirInvocation";
 const ESVADIR_INVOCATION_OPTION_PREFIX = "olegs-qol:esvadir-invocation:";
 const RANSHU_INVOCATION_FLAG = "ranshuInvocation";
 const RANSHU_INVOCATION_OPTION_PREFIX = "olegs-qol:ranshu-invocation:";
 const RANSHU_REMINDER_FLAG = "ranshuTurnReminder";
+const CAMONICA_INVOCATION_FLAG = "camonicaInvocation";
+const CAMONICA_INVOCATION_OPTION_PREFIX = "olegs-qol:camonica-invocation:";
+const CAMONICA_REMINDER_FLAG = "camonicaTurnReminder";
+const ATRYL_INVOCATION_FLAG = "atrylInvocation";
+const ATRYL_INVOCATION_OPTION_PREFIX = "olegs-qol:atryl-invocation:";
+const THULLAX_INVOCATION_FLAG = "thullaxInvocation";
+const THULLAX_INVOCATION_OPTION_PREFIX = "olegs-qol:thullax-invocation:";
 const pendingEsvadirInvocations = new Set();
 const pendingEsvadirDamage = new Set();
 const pendingEsvadirSaveResolutionRequests = new Set();
@@ -74,8 +88,21 @@ const pendingRanshuInvocations = new Set();
 const pendingRanshuSaveResolutionRequests = new Set();
 const pendingRanshuDamageDialogClaims = new Set();
 const pendingRanshuTurnReminders = new Set();
+const pendingCamonicaInvocations = new Set();
+const pendingCamonicaSaveResolutionRequests = new Set();
+const pendingCamonicaDamageDialogClaims = new Set();
+const pendingCamonicaTurnReminders = new Set();
+const pendingAtrylInvocations = new Set();
+const pendingAtrylSaveResolutionRequests = new Set();
+const pendingAtrylDamageDialogClaims = new Set();
+const pendingThullaxInvocations = new Set();
+const pendingThullaxSaveResolutionRequests = new Set();
+const pendingThullaxSaveResolutions = new Set();
+const pendingThullaxDamageDialogClaims = new Set();
+const RUNESMITH_PREPARE_WRAPPER_MARKER = Symbol.for("olegs-qol-runesmith-prepare-wrapper");
 const RUNIC_ENTRY_DEBUG_PREFIX = "[Oleg's QoL][Runic Entry Debug]";
 const RUNESMITH_HIDE_EMPTY_LEVELS_SETTING = "hideEmptyRunicLevels";
+const RUNESMITH_CHANGES_ENABLED_SETTING = "runesmithChangesEnabled";
 const RUNESMITH_LEVELS = Object.freeze([1, 5, 9, 13, 17]);
 const RUNIC_ENTRY_TEMPLATE =
     `modules/${MODULE_ID}/templates/runesmith/runic-entry.hbs`;
@@ -97,6 +124,107 @@ function debugRunicEntryError(message, error, details = {}) {
         error,
         stack: error?.stack,
     });
+}
+
+function isRunesmithChangesEnabled() {
+    try {
+        return Boolean(game.settings.get(MODULE_ID, RUNESMITH_CHANGES_ENABLED_SETTING));
+    } catch {
+        return false;
+    }
+}
+
+function isModuleRunesmithEffect(effect) {
+    if (effect?.type !== "effect") return false;
+    const flags = effect.flags?.[MODULE_ID] ?? {};
+    const passive = flags.passiveRuneEffect;
+    const traced = flags.tracedRunePlaceholder;
+    return Boolean(
+        (typeof passive?.applicationId === "string" &&
+            typeof passive.contentId === "string" &&
+            typeof passive.sourceActorUuid === "string" &&
+            typeof passive.bearerActorUuid === "string" &&
+            passive.contentId.startsWith("runesmith.rune.")) ||
+        (traced?.type === "traced-rune-placeholder" &&
+            typeof traced.applicationId === "string" &&
+            typeof traced.contentId === "string" &&
+            traced.contentId.startsWith("runesmith.rune.")) ||
+        (typeof flags.atrylDazzled?.invocationId === "string" &&
+            typeof flags.atrylDazzled?.sourceActorUuid === "string") ||
+        (typeof flags.camonicaStupefied?.invocationId === "string" &&
+            typeof flags.camonicaStupefied?.sourceActorUuid === "string") ||
+        flags.pluunaStealthPenaltyTemplate?.feature === "runesmith.rune.pluuna" ||
+        flags.yudiciAcBonusTemplate?.feature === "runesmith.rune.yudici"
+    );
+}
+
+async function removeModuleRunesmithEffects() {
+    if (!game.user?.isGM || game.users?.activeGM !== game.user) return;
+    const actors = new Map();
+    for (const actor of game.actors ?? []) actors.set(actor.uuid, actor);
+    for (const combat of game.combats ?? []) {
+        for (const combatant of combat.combatants ?? []) {
+            if (combatant.actor?.uuid) actors.set(combatant.actor.uuid, combatant.actor);
+        }
+    }
+    for (const token of globalThis.canvas?.tokens?.placeables ?? []) {
+        if (token.actor?.uuid) actors.set(token.actor.uuid, token.actor);
+    }
+    for (const actor of actors.values()) {
+        const effectIds = [...(actor.items ?? [])]
+            .filter(isModuleRunesmithEffect)
+            .map((effect) => effect.id)
+            .filter(Boolean);
+        if (effectIds.length) await actor.deleteEmbeddedDocuments("Item", effectIds);
+    }
+}
+
+function refreshRunesmithSheets() {
+    for (const [actorUuid, sheet] of runicEntrySheets) {
+        if (!sheet?.actor || sheet.actor.uuid !== actorUuid) {
+            runicEntrySheets.delete(actorUuid);
+            continue;
+        }
+        sheet.render?.(false);
+    }
+}
+
+async function reconcileRunesmithChanges() {
+    if (!game.user?.isGM || game.users?.activeGM !== game.user) return;
+    await runeRegistry.initialize();
+    await reconcileTracedRunesmithPlaceholdersAuthorityImpl();
+    await reconcilePassiveRuneEffects({ localize: localizeModule });
+}
+
+async function handleRunesmithChangesSettingChange() {
+    if (isRunesmithChangesEnabled()) {
+        try {
+            await reconcileRunesmithChanges();
+        } catch (error) {
+            console.error(`${MODULE_TITLE} | Runesmith reconciliation after enabling changes failed.`, error);
+        }
+    } else {
+        closeAllRunesmithRepertoireApplications();
+        try {
+            await removeModuleRunesmithEffects();
+        } catch (error) {
+            console.error(`${MODULE_TITLE} | Runesmith Effect removal after disabling changes failed.`, error);
+        }
+    }
+    refreshRunesmithSheets();
+}
+
+function installRunesmithPreparedResistanceAdjustments() {
+    const actorPrototype = globalThis.CONFIG?.Actor?.documentClass?.prototype;
+    const prepareData = actorPrototype?.prepareData;
+    if (typeof prepareData !== "function" || prepareData[RUNESMITH_PREPARE_WRAPPER_MARKER]) return;
+    const wrappedPrepareData = function (...args) {
+        const result = prepareData.apply(this, args);
+        if (isRunesmithChangesEnabled()) applyRunesmithPreparedResistanceAdjustments(this);
+        return result;
+    };
+    Object.defineProperty(wrappedPrepareData, RUNESMITH_PREPARE_WRAPPER_MARKER, { value: true });
+    actorPrototype.prepareData = wrappedPrepareData;
 }
 
 debugRunicEntry("Module entry script evaluated.", {
@@ -444,6 +572,7 @@ function isActiveGameMasterUser(userId) {
 }
 
 async function processTracedRunesmithCombatTurnAuthority({ requestingUserId, ...payload }) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     if (!isActiveGameMasterUser(requestingUserId)) return { ok: false, code: "not-active-gm" };
     const combat = game.combats?.get(payload.combatId);
     if (!combat?.combatants?.get?.(payload.sourceCombatantId)) {
@@ -453,8 +582,14 @@ async function processTracedRunesmithCombatTurnAuthority({ requestingUserId, ...
 }
 
 async function reconcileTracedRunesmithPlaceholdersAuthority({ requestingUserId, ...payload }) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     if (!isActiveGameMasterUser(requestingUserId)) return { ok: false, code: "not-active-gm" };
     return reconcileTracedRunesmithPlaceholdersAuthorityImpl(payload);
+}
+
+async function guardRunesmithAuthority(authority, payload) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
+    return authority(payload);
 }
 
 initializeSocketLibAuthority({
@@ -474,19 +609,29 @@ initializeSocketLibAuthority({
         ["removePassiveRuneEffects", removePassiveRuneEffectsAuthority],
         ["invokeEsvadir", invokeEsvadirAuthority],
         ["invokeRanshu", invokeRanshuAuthority],
+        ["invokeAtryl", invokeAtrylAuthority],
+        ["invokeThullax", invokeThullaxAuthority],
+        ["invokeCamonica", invokeCamonicaAuthority],
         ["resolveEsvadirInvocationSave", resolveEsvadirInvocationSaveAuthority],
         ["resolveRanshuInvocationSave", resolveRanshuInvocationSaveAuthority],
+        ["resolveAtrylInvocationSave", resolveAtrylInvocationSaveAuthority],
+        ["resolveThullaxInvocationSave", resolveThullaxInvocationSaveAuthority],
+        ["resolveCamonicaInvocationSave", resolveCamonicaInvocationSaveAuthority],
         ["claimEsvadirDamageDialog", claimEsvadirDamageDialogAuthority],
         ["claimRanshuDamageDialog", claimRanshuDamageDialogAuthority],
+        ["claimAtrylDamageDialog", claimAtrylDamageDialogAuthority],
+        ["claimThullaxDamageDialog", claimThullaxDamageDialogAuthority],
+        ["claimCamonicaDamageDialog", claimCamonicaDamageDialogAuthority],
         ["postRanshuTurnReminder", postRanshuTurnReminderAuthority],
-        ["prepareTracedRune", prepareTracedRuneAuthority],
-        ["applyTracedRune", applyTracedRuneAuthority],
-        ["synchronizeTracedRunePlaceholder", synchronizeTracedRunePlaceholderAuthority],
-        ["removeTracedRunePlaceholder", removeTracedRunePlaceholderAuthority],
+        ["postCamonicaTurnReminder", postCamonicaTurnReminderAuthority],
+        ["prepareTracedRune", (payload) => guardRunesmithAuthority(prepareTracedRuneAuthority, payload)],
+        ["applyTracedRune", (payload) => guardRunesmithAuthority(applyTracedRuneAuthority, payload)],
+        ["synchronizeTracedRunePlaceholder", (payload) => guardRunesmithAuthority(synchronizeTracedRunePlaceholderAuthority, payload)],
+        ["removeTracedRunePlaceholder", (payload) => guardRunesmithAuthority(removeTracedRunePlaceholderAuthority, payload)],
         ["processTracedRuneCombatTurn", processTracedRunesmithCombatTurnAuthority],
         ["reconcileTracedRunePlaceholders", reconcileTracedRunesmithPlaceholdersAuthority],
-        ["clearTracedRunesAfterCombat", clearTracedRunesmithCombatAuthority],
-        ["keepTracedRunesAfterCombat", keepTracedRunesmithCombatAuthority],
+        ["clearTracedRunesAfterCombat", (payload) => guardRunesmithAuthority(clearTracedRunesmithCombatAuthority, payload)],
+        ["keepTracedRunesAfterCombat", (payload) => guardRunesmithAuthority(keepTracedRunesmithCombatAuthority, payload)],
     ],
     getLocale: getModuleLanguage,
     localize: localizeModule,
@@ -496,6 +641,7 @@ async function synchronizePassiveRuneEffectsAuthority({
     sourceActorUuid,
     applicationId = null,
 }) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     if (typeof sourceActorUuid !== "string" || !sourceActorUuid ||
         (applicationId !== null && (typeof applicationId !== "string" || !applicationId))) {
         return { ok: false, code: "invalid-passive-rune-request" };
@@ -518,6 +664,7 @@ async function synchronizePassiveRuneEffectsAuthority({
 }
 
 async function removePassiveRuneEffectsAuthority({ sourceActorUuid, applicationId }) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     if (![sourceActorUuid, applicationId].every((value) => typeof value === "string" && value)) return { ok: false, code: "invalid-passive-rune-request" };
     const sourceActor = await fromUuid(sourceActorUuid);
     if (sourceActor?.documentName !== "Actor" || !getRunesmithPrimaryClass(sourceActor)) return { ok: false, code: "invalid-passive-rune-source" };
@@ -527,6 +674,7 @@ async function removePassiveRuneEffectsAuthority({ sourceActorUuid, applicationI
 }
 
 async function invokeEsvadirAuthority({ sourceActorUuid, runeUuid, contentId, applicationId, placement, targetTokenUuid, requestingUserId }) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     if (!game.user?.isGM || game.users?.activeGM !== game.user ||
         contentId !== ESVADIR_CONTENT_ID || !["etched", "traced"].includes(placement) ||
         ![sourceActorUuid, runeUuid, applicationId, targetTokenUuid].every((value) => typeof value === "string" && value)) {
@@ -604,6 +752,7 @@ async function invokeEsvadirAuthority({ sourceActorUuid, runeUuid, contentId, ap
 }
 
 async function resolveEsvadirInvocationSaveAuthority({ invocationId, saveMessageId }) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     if (!game.user?.isGM || game.users?.activeGM !== game.user ||
         ![invocationId, saveMessageId].every((value) => typeof value === "string" && value)) {
         return { ok: false, code: "invalid-esvadir-save-result" };
@@ -657,6 +806,7 @@ async function resolveEsvadirInvocationSaveAuthority({ invocationId, saveMessage
 }
 
 async function claimEsvadirDamageDialogAuthority({ sourceActorUuid, invocationId, requestingUserId }) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     if (!game.user?.isGM || game.users?.activeGM !== game.user ||
         ![sourceActorUuid, invocationId, requestingUserId].every((value) => typeof value === "string" && value)) {
         return { ok: false, code: "invalid-esvadir-damage-dialog" };
@@ -677,6 +827,7 @@ async function claimEsvadirDamageDialogAuthority({ sourceActorUuid, invocationId
 }
 
 async function invokeRanshuAuthority({ sourceActorUuid, runeUuid, contentId, applicationId, placement, requestingUserId }) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     if (!game.user?.isGM || game.users?.activeGM !== game.user || contentId !== RANSHU_CONTENT_ID ||
         !["etched", "traced"].includes(placement) || ![sourceActorUuid, runeUuid, applicationId].every((value) => typeof value === "string" && value)) {
         return { ok: false, code: "invalid-ranshu-invocation" };
@@ -742,6 +893,7 @@ async function invokeRanshuAuthority({ sourceActorUuid, runeUuid, contentId, app
 }
 
 async function resolveRanshuInvocationSaveAuthority({ invocationId, saveMessageId }) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     if (!game.user?.isGM || game.users?.activeGM !== game.user || ![invocationId, saveMessageId].every((value) => typeof value === "string" && value)) return { ok: false, code: "invalid-ranshu-save-result" };
     const message = game.messages?.get(saveMessageId) ?? null;
     const invocationMessage = game.messages?.contents?.find((entry) => entry?.flags?.[MODULE_ID]?.[RANSHU_INVOCATION_FLAG]?.invocationId === invocationId) ?? null;
@@ -765,6 +917,7 @@ async function resolveRanshuInvocationSaveAuthority({ invocationId, saveMessageI
 }
 
 async function claimRanshuDamageDialogAuthority({ sourceActorUuid, invocationId, requestingUserId }) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     if (!game.user?.isGM || game.users?.activeGM !== game.user || ![sourceActorUuid, invocationId, requestingUserId].every((value) => typeof value === "string" && value)) return { ok: false, code: "invalid-ranshu-damage-dialog" };
     const message = game.messages?.contents?.find((entry) => entry?.flags?.[MODULE_ID]?.[RANSHU_INVOCATION_FLAG]?.invocationId === invocationId) ?? null;
     const invocation = message?.flags?.[MODULE_ID]?.[RANSHU_INVOCATION_FLAG];
@@ -773,7 +926,353 @@ async function claimRanshuDamageDialogAuthority({ sourceActorUuid, invocationId,
     return { ok: true };
 }
 
+async function invokeCamonicaAuthority({ sourceActorUuid, runeUuid, contentId, applicationId, placement, requestingUserId }) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
+    if (!game.user?.isGM || game.users?.activeGM !== game.user || contentId !== CAMONICA_CONTENT_ID ||
+        !["etched", "traced"].includes(placement) || ![sourceActorUuid, runeUuid, applicationId].every((value) => typeof value === "string" && value)) {
+        return { ok: false, code: "invalid-camonica-invocation" };
+    }
+    const lockKey = `${sourceActorUuid}:${placement}:${applicationId}`;
+    if (pendingCamonicaInvocations.has(lockKey)) return { ok: false, code: "camonica-invocation-busy" };
+    pendingCamonicaInvocations.add(lockKey);
+    try {
+        const sourceActor = await fromUuid(sourceActorUuid);
+        if (!getRunesmithPrimaryClass(sourceActor) || !getCamonicaInvocationData(sourceActor)) return { ok: false, code: "invalid-camonica-invocation" };
+        await runeRegistry.initialize();
+        const record = getCamonicaRecord(runeUuid);
+        const applications = sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.[placement];
+        const application = Array.isArray(applications) ? applications.find((entry) => entry?.applicationId === applicationId && entry?.contentId === CAMONICA_CONTENT_ID) : null;
+        const normalized = (await getAvailableRunicApplications(sourceActor)).find((entry) =>
+            entry.applicationId === applicationId && entry.placement === placement && entry.rune?.uuid === record?.uuid
+        );
+        if (!record || !application || !normalized) return { ok: false, code: "camonica-application-unavailable" };
+
+        const targetActor = typeof application.bearerActorUuid === "string" ? await fromUuid(application.bearerActorUuid) : null;
+        const targetCanSave = Boolean(targetActor?.documentName === "Actor" && targetActor.getStatistic?.("will")?.roll);
+        const linkedEffect = targetActor?.documentName !== "Actor" || [...(targetActor.items ?? [])].some((item) => placement === "etched"
+            ? item?.flags?.[MODULE_ID]?.passiveRuneEffect?.applicationId === applicationId &&
+                item.flags[MODULE_ID].passiveRuneEffect.contentId === CAMONICA_CONTENT_ID &&
+                item.flags[MODULE_ID].passiveRuneEffect.sourceActorUuid === sourceActor.uuid &&
+                item.flags[MODULE_ID].passiveRuneEffect.bearerActorUuid === targetActor.uuid
+            : item?.flags?.[MODULE_ID]?.tracedRunePlaceholder?.applicationId === applicationId &&
+                item.flags[MODULE_ID].tracedRunePlaceholder.contentId === CAMONICA_CONTENT_ID &&
+                item.flags[MODULE_ID].tracedRunePlaceholder.sourceActorUuid === sourceActor.uuid
+        );
+        if (!linkedEffect) return { ok: false, code: "camonica-application-unavailable" };
+        let effectRemoved = false;
+        if (placement === "etched") {
+            const removal = await removeEtchedRunesmithApplicationAndEffect({ actor: sourceActor, applicationId, force: true });
+            effectRemoved = Boolean(removal?.ok && !(sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.etched ?? []).some((entry) => entry?.applicationId === applicationId));
+        } else {
+            const nextFlags = foundry.utils.deepClone(sourceActor.flags?.[MODULE_ID]?.runesmith ?? {});
+            nextFlags.applications = { ...(nextFlags.applications && typeof nextFlags.applications === "object" ? nextFlags.applications : {}), traced: applications.filter((entry) => entry?.applicationId !== applicationId) };
+            await sourceActor.update({ [`flags.${MODULE_ID}.runesmith`]: nextFlags }, { olegsQolRunesmithInvocation: "camonica", olegsQolOperationId: foundry.utils.randomID() });
+            effectRemoved = targetActor?.documentName !== "Actor"
+                ? true
+                : Boolean((await removeTracedRunePlaceholderAuthority({ sourceActorUuid: sourceActor.uuid, targetActorUuid: targetActor.uuid, applicationId }))?.ok);
+        }
+        if (!effectRemoved) return { ok: false, code: "camonica-effect-removal-failed" };
+        const invocationId = foundry.utils.randomID();
+        await createCamonicaInvocationMessage({
+            sourceActor, record,
+            invocation: { invocationId, sourceActorUuid: sourceActor.uuid, targetActorUuid: targetCanSave ? targetActor.uuid : null, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId, controllerUserId: requestingUserId },
+            placement,
+        });
+        return { ok: true, invocationId };
+    } catch (error) {
+        console.error("Oleg's QoL | Camonica invocation authority failed.", { sourceActorUuid, applicationId, placement, error });
+        return { ok: false, code: "camonica-invocation-failed" };
+    } finally { pendingCamonicaInvocations.delete(lockKey); }
+}
+
+async function applyCamonicaStupefied({ targetActor, sourceActor, invocationId, value }) {
+    if (targetActor?.documentName !== "Actor" || !invocationId || ![1, 2].includes(value)) return false;
+    if ([...(targetActor.items ?? [])].some((item) => item?.flags?.[MODULE_ID]?.camonicaStupefied?.invocationId === invocationId)) return true;
+    const template = await findPf2eSystemItem({ cacheKey: "condition-stupefied", preferredCollections: ["pf2e.conditionitems"], names: ["Stupefied"], slugs: ["stupefied"], types: ["condition"] });
+    if (!template?.uuid) return false;
+    const [effect] = await targetActor.createEmbeddedDocuments("Item", [{
+        name: localizeModule("Runesmith.camonicaStupefiedName", { value }), type: "effect", img: template.img,
+        system: {
+            description: { value: localizeModule("Runesmith.camonicaStupefiedDescription", { value }), gm: "" },
+            rules: [{ key: "GrantItem", uuid: template.uuid, flag: "camonicaStupefied", allowDuplicate: true, alterations: [{ mode: "override", property: "badge-value", value }], onDeleteActions: { grantee: "cascade", granter: "cascade" } }],
+            slug: "camonica-temporary-stupefied", level: { value: 1 }, traits: { value: [], otherTags: [] },
+            duration: { value: 1, unit: "rounds", expiry: "turn-start", sustained: false }, tokenIcon: { show: false }, unidentified: false, fromSpell: false, badge: null, context: { origin: { actor: sourceActor.uuid, token: null, item: null, spellcasting: null, rollOptions: [] } },
+        }, flags: { [MODULE_ID]: { camonicaStupefied: { invocationId, sourceActorUuid: sourceActor.uuid, value } } },
+    }]);
+    return Boolean(effect);
+}
+
+async function resolveCamonicaInvocationSaveAuthority({ invocationId, saveMessageId }) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
+    if (!game.user?.isGM || game.users?.activeGM !== game.user || ![invocationId, saveMessageId].every((value) => typeof value === "string" && value)) return { ok: false, code: "invalid-camonica-save-result" };
+    const message = game.messages?.get(saveMessageId) ?? null;
+    const invocationMessage = game.messages?.contents?.find((entry) => entry?.flags?.[MODULE_ID]?.[CAMONICA_INVOCATION_FLAG]?.invocationId === invocationId) ?? null;
+    const invocation = invocationMessage?.flags?.[MODULE_ID]?.[CAMONICA_INVOCATION_FLAG];
+    const context = message?.flags?.pf2e?.context ?? null;
+    const isWill = collectEsvadirStructuredStrings(context).some((entry) => entry === "will" || entry.endsWith(":will"));
+    if (!invocation || invocation.processed || invocation.contentId !== CAMONICA_CONTENT_ID || !["etched", "traced"].includes(invocation.placement) || typeof invocation.sourceActorUuid !== "string" || typeof invocation.targetActorUuid !== "string") return { ok: false, code: "invalid-camonica-save-result" };
+    const sourceActor = await fromUuid(invocation.sourceActorUuid);
+    const targetActor = await fromUuid(invocation.targetActorUuid);
+    if (!getRunesmithPrimaryClass(sourceActor) || !getCamonicaInvocationData(sourceActor) || !targetActor?.getStatistic?.("will")?.roll || getCamonicaInvocationIdFromSave(message) !== invocationId || context?.type !== "saving-throw" || !isWill || getMessageSpeakerActor(message)?.uuid !== invocation.targetActorUuid) return { ok: false, code: "invalid-camonica-save-result" };
+    const outcome = degreeOfSuccessStringFromRoll(message?.rolls?.[0]);
+    if (!outcome) return { ok: false, code: "invalid-camonica-save-result" };
+    const stupefied = outcome === "failure" ? 1 : outcome === "criticalFailure" ? 2 : 0;
+    if (stupefied && !await applyCamonicaStupefied({ targetActor, sourceActor, invocationId, value: stupefied })) return { ok: false, code: "camonica-stupefied-failed" };
+    await invocationMessage.update({
+        [`flags.${MODULE_ID}.${CAMONICA_INVOCATION_FLAG}.processed`]: true,
+        [`flags.${MODULE_ID}.${CAMONICA_INVOCATION_FLAG}.outcome`]: outcome,
+        ...(outcome === "criticalSuccess" ? {} : { [`flags.${MODULE_ID}.${CAMONICA_INVOCATION_FLAG}.damageDialogState`]: "requested", [`flags.${MODULE_ID}.${CAMONICA_INVOCATION_FLAG}.damageDialogUserId`]: invocation.controllerUserId ?? message.user?.id ?? null }),
+    });
+    return { ok: true, outcome, damageDialogRequested: outcome !== "criticalSuccess" };
+}
+
+async function claimCamonicaDamageDialogAuthority({ sourceActorUuid, invocationId, requestingUserId }) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
+    if (!game.user?.isGM || game.users?.activeGM !== game.user || ![sourceActorUuid, invocationId, requestingUserId].every((value) => typeof value === "string" && value)) return { ok: false, code: "invalid-camonica-damage-dialog" };
+    const message = game.messages?.contents?.find((entry) => entry?.flags?.[MODULE_ID]?.[CAMONICA_INVOCATION_FLAG]?.invocationId === invocationId) ?? null;
+    const invocation = message?.flags?.[MODULE_ID]?.[CAMONICA_INVOCATION_FLAG];
+    if (!invocation || invocation.sourceActorUuid !== sourceActorUuid || invocation.damageDialogState !== "requested" || invocation.damageDialogUserId !== requestingUserId || !invocation.processed) return { ok: false, code: "camonica-damage-dialog-unavailable" };
+    await message.update({ [`flags.${MODULE_ID}.${CAMONICA_INVOCATION_FLAG}.damageDialogState`]: "opened" });
+    return { ok: true };
+}
+
+async function invokeAtrylAuthority({ sourceActorUuid, runeUuid, contentId, applicationId, placement, requestingUserId }) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
+    if (!game.user?.isGM || game.users?.activeGM !== game.user || contentId !== ATRYL_CONTENT_ID ||
+        !["etched", "traced"].includes(placement) || ![sourceActorUuid, runeUuid, applicationId].every((value) => typeof value === "string" && value)) {
+        return { ok: false, code: "invalid-atryl-invocation" };
+    }
+    const lockKey = `${sourceActorUuid}:${placement}:${applicationId}`;
+    if (pendingAtrylInvocations.has(lockKey)) return { ok: false, code: "atryl-invocation-busy" };
+    pendingAtrylInvocations.add(lockKey);
+    try {
+        const sourceActor = await fromUuid(sourceActorUuid);
+        if (!getRunesmithPrimaryClass(sourceActor) || !getAtrylInvocationData(sourceActor)) return { ok: false, code: "invalid-atryl-invocation" };
+        await runeRegistry.initialize();
+        const record = getAtrylRecord(runeUuid);
+        const applications = sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.[placement];
+        const application = Array.isArray(applications) ? applications.find((entry) => entry?.applicationId === applicationId && entry?.contentId === ATRYL_CONTENT_ID) : null;
+        const normalized = (await getAvailableRunicApplications(sourceActor)).find((entry) =>
+            entry.applicationId === applicationId && entry.placement === placement && entry.rune?.uuid === record?.uuid
+        );
+        if (!record || !application || !normalized) return { ok: false, code: "atryl-application-unavailable" };
+
+        const targetActor = typeof application.bearerActorUuid === "string" ? await fromUuid(application.bearerActorUuid) : null;
+        const targetCanSave = Boolean(targetActor?.documentName === "Actor" && targetActor.getStatistic?.("fortitude")?.roll);
+        const linkedEffect = [...(targetActor?.items ?? [])].some((item) => placement === "etched"
+            ? item?.flags?.[MODULE_ID]?.passiveRuneEffect?.applicationId === applicationId &&
+                item.flags[MODULE_ID].passiveRuneEffect.contentId === ATRYL_CONTENT_ID &&
+                item.flags[MODULE_ID].passiveRuneEffect.sourceActorUuid === sourceActor.uuid
+            : item?.flags?.[MODULE_ID]?.tracedRunePlaceholder?.applicationId === applicationId &&
+                item.flags[MODULE_ID].tracedRunePlaceholder.sourceActorUuid === sourceActor.uuid
+        );
+        if (!linkedEffect) return { ok: false, code: "atryl-application-unavailable" };
+        let effectRemoved = false;
+        if (placement === "etched") {
+            const removal = await removeEtchedRunesmithApplicationAndEffect({ actor: sourceActor, applicationId, force: true });
+            effectRemoved = Boolean(removal?.ok && !(sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.etched ?? []).some((entry) => entry?.applicationId === applicationId));
+        } else {
+            const nextFlags = foundry.utils.deepClone(sourceActor.flags?.[MODULE_ID]?.runesmith ?? {});
+            nextFlags.applications = { ...(nextFlags.applications && typeof nextFlags.applications === "object" ? nextFlags.applications : {}), traced: applications.filter((entry) => entry?.applicationId !== applicationId) };
+            await sourceActor.update({ [`flags.${MODULE_ID}.runesmith`]: nextFlags }, { olegsQolRunesmithInvocation: "atryl", olegsQolOperationId: foundry.utils.randomID() });
+            effectRemoved = targetActor?.documentName !== "Actor"
+                ? true
+                : Boolean((await removeTracedRunePlaceholderAuthority({ sourceActorUuid: sourceActor.uuid, targetActorUuid: targetActor.uuid, applicationId }))?.ok);
+        }
+        if (!effectRemoved) return { ok: false, code: "atryl-effect-removal-failed" };
+
+        const invocationId = foundry.utils.randomID();
+        await createAtrylInvocationMessage({
+            sourceActor, record,
+            invocation: { invocationId, sourceActorUuid: sourceActor.uuid, targetActorUuid: targetCanSave ? targetActor.uuid : null, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId, controllerUserId: requestingUserId },
+            placement,
+        });
+        return { ok: true, invocationId };
+    } catch (error) {
+        console.error("Oleg's QoL | Atryl invocation authority failed.", { sourceActorUuid, applicationId, placement, error });
+        return { ok: false, code: "atryl-invocation-failed" };
+    } finally { pendingAtrylInvocations.delete(lockKey); }
+}
+
+async function applyAtrylDazzled({ targetActor, sourceActor, invocationId }) {
+    if (targetActor?.documentName !== "Actor" || !invocationId) return false;
+    if ([...(targetActor.items ?? [])].some((item) => item?.flags?.[MODULE_ID]?.atrylDazzled?.invocationId === invocationId)) return true;
+    const template = await findPf2eSystemItem({ cacheKey: "condition-dazzled", preferredCollections: ["pf2e.conditionitems"], names: ["Dazzled"], slugs: ["dazzled"], types: ["condition"] });
+    if (!template?.uuid) return false;
+    const [effect] = await targetActor.createEmbeddedDocuments("Item", [{
+        name: localizeModule("Runesmith.atrylDazzledName"), type: "effect", img: template.img,
+        system: {
+            description: { value: localizeModule("Runesmith.atrylDazzledDescription"), gm: "" },
+            rules: [{ key: "GrantItem", uuid: template.uuid, flag: "atrylDazzled", allowDuplicate: true, onDeleteActions: { grantee: "cascade", granter: "cascade" } }],
+            slug: "atryl-temporary-dazzled", level: { value: 1 }, traits: { value: [], otherTags: [] },
+            duration: { value: 1, unit: "rounds", expiry: "turn-start", sustained: false }, tokenIcon: { show: false }, unidentified: false, fromSpell: false, badge: null, context: { origin: { actor: sourceActor.uuid, token: null, item: null, spellcasting: null, rollOptions: [] } },
+        }, flags: { [MODULE_ID]: { atrylDazzled: { invocationId, sourceActorUuid: sourceActor.uuid } } },
+    }]);
+    return Boolean(effect);
+}
+
+async function clearAtrylDazzledAfterCombat(combat) {
+    if (!game.user?.isGM || game.users?.activeGM !== game.user) return;
+    const actors = new Map([...(game.actors ?? [])].map((actor) => [actor.uuid, actor]));
+    for (const combatant of combat?.combatants ?? []) {
+        if (combatant?.actor?.uuid) actors.set(combatant.actor.uuid, combatant.actor);
+    }
+    for (const actor of actors.values()) {
+        const effectIds = [...(actor.items ?? [])]
+            .filter((item) => item?.type === "effect" && item?.flags?.[MODULE_ID]?.atrylDazzled?.invocationId)
+            .map((item) => item.id);
+        if (effectIds.length) await actor.deleteEmbeddedDocuments("Item", effectIds);
+    }
+}
+
+async function clearCamonicaStupefiedAfterCombat(combat) {
+    if (!game.user?.isGM || game.users?.activeGM !== game.user) return;
+    const actors = new Map([...(game.actors ?? [])].map((actor) => [actor.uuid, actor]));
+    for (const combatant of combat?.combatants ?? []) {
+        if (combatant?.actor?.uuid) actors.set(combatant.actor.uuid, combatant.actor);
+    }
+    for (const actor of actors.values()) {
+        const effectIds = [...(actor.items ?? [])]
+            .filter((item) => item?.type === "effect" && item?.flags?.[MODULE_ID]?.camonicaStupefied?.invocationId)
+            .map((item) => item.id);
+        if (effectIds.length) await actor.deleteEmbeddedDocuments("Item", effectIds);
+    }
+}
+
+async function resolveAtrylInvocationSaveAuthority({ invocationId, saveMessageId }) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
+    if (!game.user?.isGM || game.users?.activeGM !== game.user || ![invocationId, saveMessageId].every((value) => typeof value === "string" && value)) return { ok: false, code: "invalid-atryl-save-result" };
+    const message = game.messages?.get(saveMessageId) ?? null;
+    const invocationMessage = game.messages?.contents?.find((entry) => entry?.flags?.[MODULE_ID]?.[ATRYL_INVOCATION_FLAG]?.invocationId === invocationId) ?? null;
+    const invocation = invocationMessage?.flags?.[MODULE_ID]?.[ATRYL_INVOCATION_FLAG];
+    const context = message?.flags?.pf2e?.context ?? null;
+    const isFortitude = collectEsvadirStructuredStrings(context).some((value) => value === "fortitude" || value.endsWith(":fortitude"));
+    if (!invocation || invocation.processed || invocation.contentId !== ATRYL_CONTENT_ID || !["etched", "traced"].includes(invocation.placement) ||
+        typeof invocation.sourceActorUuid !== "string" || typeof invocation.targetActorUuid !== "string") return { ok: false, code: "invalid-atryl-save-result" };
+    const sourceActor = await fromUuid(invocation?.sourceActorUuid);
+    const targetActor = await fromUuid(invocation?.targetActorUuid);
+    if (!getRunesmithPrimaryClass(sourceActor) || !getAtrylInvocationData(sourceActor) || !targetActor?.getStatistic?.("fortitude")?.roll || getAtrylInvocationIdFromSave(message) !== invocationId || context?.type !== "saving-throw" || !isFortitude || getMessageSpeakerActor(message)?.uuid !== invocation.targetActorUuid) return { ok: false, code: "invalid-atryl-save-result" };
+    const outcome = degreeOfSuccessStringFromRoll(message?.rolls?.[0]);
+    if (!outcome) return { ok: false, code: "invalid-atryl-save-result" };
+    if (outcome === "criticalFailure" && !await applyAtrylDazzled({ targetActor, sourceActor, invocationId })) return { ok: false, code: "atryl-dazzled-failed" };
+    await invocationMessage.update({
+        [`flags.${MODULE_ID}.${ATRYL_INVOCATION_FLAG}.processed`]: true,
+        [`flags.${MODULE_ID}.${ATRYL_INVOCATION_FLAG}.outcome`]: outcome,
+        ...(outcome === "criticalSuccess" ? {} : { [`flags.${MODULE_ID}.${ATRYL_INVOCATION_FLAG}.damageDialogState`]: "requested", [`flags.${MODULE_ID}.${ATRYL_INVOCATION_FLAG}.damageDialogUserId`]: invocation.controllerUserId ?? message.user?.id ?? null }),
+    });
+    return { ok: true, outcome, damageDialogRequested: outcome !== "criticalSuccess" };
+}
+
+async function claimAtrylDamageDialogAuthority({ sourceActorUuid, invocationId, requestingUserId }) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
+    if (!game.user?.isGM || game.users?.activeGM !== game.user || ![sourceActorUuid, invocationId, requestingUserId].every((value) => typeof value === "string" && value)) return { ok: false, code: "invalid-atryl-damage-dialog" };
+    const message = game.messages?.contents?.find((entry) => entry?.flags?.[MODULE_ID]?.[ATRYL_INVOCATION_FLAG]?.invocationId === invocationId) ?? null;
+    const invocation = message?.flags?.[MODULE_ID]?.[ATRYL_INVOCATION_FLAG];
+    if (!invocation || invocation.sourceActorUuid !== sourceActorUuid || invocation.damageDialogState !== "requested" || invocation.damageDialogUserId !== requestingUserId || !invocation.processed) return { ok: false, code: "atryl-damage-dialog-unavailable" };
+    await message.update({ [`flags.${MODULE_ID}.${ATRYL_INVOCATION_FLAG}.damageDialogState`]: "opened" });
+    return { ok: true };
+}
+
+async function invokeThullaxAuthority({ sourceActorUuid, runeUuid, contentId, applicationId, placement, requestingUserId }) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
+    if (!game.user?.isGM || game.users?.activeGM !== game.user || contentId !== THULLAX_CONTENT_ID || !["etched", "traced"].includes(placement) || ![sourceActorUuid, runeUuid, applicationId].every((value) => typeof value === "string" && value)) return { ok: false, code: "invalid-thullax-invocation" };
+    const lockKey = `${sourceActorUuid}:${placement}:${applicationId}`;
+    if (pendingThullaxInvocations.has(lockKey)) return { ok: false, code: "thullax-invocation-busy" };
+    pendingThullaxInvocations.add(lockKey);
+    try {
+        const sourceActor = await fromUuid(sourceActorUuid);
+        if (!getRunesmithPrimaryClass(sourceActor) || !getThullaxInvocationData(sourceActor)) return { ok: false, code: "invalid-thullax-invocation" };
+        await runeRegistry.initialize();
+        const record = getThullaxRecord(runeUuid);
+        const applications = sourceActor?.flags?.[MODULE_ID]?.runesmith?.applications?.[placement];
+        const application = Array.isArray(applications) ? applications.find((entry) => entry?.applicationId === applicationId && entry?.contentId === THULLAX_CONTENT_ID) : null;
+        const normalized = (await getAvailableRunicApplications(sourceActor)).find((entry) => entry.applicationId === applicationId && entry.placement === placement && entry.rune?.uuid === record?.uuid);
+        if (!record || !application || !normalized) return { ok: false, code: "thullax-application-unavailable" };
+        const bearer = typeof application.bearerActorUuid === "string" ? await fromUuid(application.bearerActorUuid) : null;
+        const targetActor = bearer?.documentName === "Actor" ? bearer : null;
+        const targetCanSave = Boolean(targetActor?.getStatistic?.("fortitude")?.roll);
+        if (targetActor) {
+            const linkedEffect = [...(targetActor.items ?? [])].some((item) => placement === "etched"
+                ? item?.flags?.[MODULE_ID]?.passiveRuneEffect?.applicationId === applicationId && item.flags[MODULE_ID].passiveRuneEffect.contentId === THULLAX_CONTENT_ID && item.flags[MODULE_ID].passiveRuneEffect.sourceActorUuid === sourceActor.uuid
+                : item?.flags?.[MODULE_ID]?.tracedRunePlaceholder?.applicationId === applicationId && item.flags[MODULE_ID].tracedRunePlaceholder.contentId === THULLAX_CONTENT_ID && item.flags[MODULE_ID].tracedRunePlaceholder.sourceActorUuid === sourceActor.uuid);
+            if (!linkedEffect) return { ok: false, code: "thullax-application-unavailable" };
+        }
+        let effectRemoved = false;
+        if (placement === "etched") {
+            const removal = await removeEtchedRunesmithApplicationAndEffect({ actor: sourceActor, applicationId, force: true });
+            effectRemoved = Boolean(removal?.ok && !(sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.etched ?? []).some((entry) => entry?.applicationId === applicationId));
+        } else {
+            const nextFlags = foundry.utils.deepClone(sourceActor.flags?.[MODULE_ID]?.runesmith ?? {});
+            nextFlags.applications = { ...(nextFlags.applications && typeof nextFlags.applications === "object" ? nextFlags.applications : {}), traced: applications.filter((entry) => entry?.applicationId !== applicationId) };
+            await sourceActor.update({ [`flags.${MODULE_ID}.runesmith`]: nextFlags }, { olegsQolRunesmithInvocation: "thullax", olegsQolOperationId: foundry.utils.randomID() });
+            effectRemoved = !targetActor || Boolean((await removeTracedRunePlaceholderAuthority({ sourceActorUuid: sourceActor.uuid, targetActorUuid: targetActor.uuid, applicationId }))?.ok);
+        }
+        if (!effectRemoved) return { ok: false, code: "thullax-effect-removal-failed" };
+        const invocationId = foundry.utils.randomID();
+        await createThullaxInvocationMessage({ sourceActor, record, invocation: { invocationId, sourceActorUuid: sourceActor.uuid, targetActorUuid: targetCanSave ? targetActor.uuid : null, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId, controllerUserId: requestingUserId }, placement });
+        return { ok: true, invocationId };
+    } catch (error) {
+        console.error("Oleg's QoL | Thullax invocation authority failed.", { sourceActorUuid, applicationId, placement, error });
+        return { ok: false, code: "thullax-invocation-failed" };
+    } finally { pendingThullaxInvocations.delete(lockKey); }
+}
+
+async function applyThullaxPersistentAcid({ sourceActor, targetActor, invocationId, value }) {
+    if (targetActor?.documentName !== "Actor" || typeof invocationId !== "string" || !Number.isInteger(value) || value < 1) return false;
+    if ([...(targetActor.items ?? [])].some((item) => item?.flags?.[MODULE_ID]?.thullaxPersistentAcid?.invocationId === invocationId)) return true;
+    const DamageRollClass = game.pf2e?.DamageRoll ?? CONFIG.Dice?.rolls?.find?.((RollClass) => RollClass.name === "DamageRoll") ?? null;
+    if (typeof DamageRollClass !== "function") return false;
+    const roll = await new DamageRollClass(`${value}[persistent,acid]`).evaluate();
+    await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), flavor: localizeModule("Runesmith.thullaxPersistentDamage", { value }), flags: { pf2e: { suppressDamageButtons: true }, [MODULE_ID]: { thullaxPersistentAcid: { invocationId, sourceActorUuid: sourceActor.uuid, targetActorUuid: targetActor.uuid, value } } } });
+    const existingIds = new Set([...(targetActor.items ?? [])].map((item) => item.id));
+    const damageData = { damage: roll, token: null, item: null, rollOptions: new Set(["item:type:spell", "item:slug:thullax", "item:magical", "origin:action:slug:thullax"]), skipIWR: false, shieldBlockRequest: false, breakdown: ["Thullax persistent acid"], notes: [], outcome: null, final: false };
+    if (typeof originalApplyDamage === "function") await originalApplyDamage.call(targetActor, damageData);
+    else if (typeof targetActor.applyDamage === "function") await targetActor.applyDamage(damageData);
+    else return false;
+    const created = [...(targetActor.items ?? [])].filter((item) => !existingIds.has(item.id) && item?.type === "condition" && item?.system?.persistent?.damageType === "acid");
+    if (created.length) await targetActor.updateEmbeddedDocuments("Item", created.map((item) => ({ _id: item.id, [`flags.${MODULE_ID}.thullaxPersistentAcid`]: { invocationId, sourceActorUuid: sourceActor.uuid, value } })));
+    return true;
+}
+
+async function resolveThullaxInvocationSaveAuthority({ invocationId, saveMessageId }) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
+    if (!game.user?.isGM || game.users?.activeGM !== game.user || ![invocationId, saveMessageId].every((value) => typeof value === "string" && value)) return { ok: false, code: "invalid-thullax-save-result" };
+    if (pendingThullaxSaveResolutions.has(invocationId)) return { ok: true, alreadyProcessed: true };
+    pendingThullaxSaveResolutions.add(invocationId);
+    try {
+    const message = game.messages?.get(saveMessageId) ?? null;
+    const invocationMessage = game.messages?.contents?.find((entry) => entry?.flags?.[MODULE_ID]?.[THULLAX_INVOCATION_FLAG]?.invocationId === invocationId) ?? null;
+    const invocation = invocationMessage?.flags?.[MODULE_ID]?.[THULLAX_INVOCATION_FLAG];
+    const context = message?.flags?.pf2e?.context ?? null;
+    const isFortitude = collectEsvadirStructuredStrings(context).some((value) => value === "fortitude" || value.endsWith(":fortitude"));
+    if (!invocation || invocation.processed || invocation.contentId !== THULLAX_CONTENT_ID || !["etched", "traced"].includes(invocation.placement) || typeof invocation.sourceActorUuid !== "string" || typeof invocation.targetActorUuid !== "string") return { ok: false, code: "invalid-thullax-save-result" };
+    const sourceActor = await fromUuid(invocation.sourceActorUuid);
+    const targetActor = await fromUuid(invocation.targetActorUuid);
+    if (!getRunesmithPrimaryClass(sourceActor) || !getThullaxInvocationData(sourceActor) || !targetActor?.getStatistic?.("fortitude")?.roll || getThullaxInvocationIdFromSave(message) !== invocationId || context?.type !== "saving-throw" || !isFortitude || getMessageSpeakerActor(message)?.uuid !== invocation.targetActorUuid) return { ok: false, code: "invalid-thullax-save-result" };
+    const outcome = degreeOfSuccessStringFromRoll(message?.rolls?.[0]);
+    if (!outcome) return { ok: false, code: "invalid-thullax-save-result" };
+    const data = getThullaxInvocationData(sourceActor);
+    if (outcome === "criticalFailure" && !await applyThullaxPersistentAcid({ sourceActor, targetActor, invocationId, value: data.scaling })) return { ok: false, code: "thullax-persistent-acid-failed" };
+    await invocationMessage.update({ [`flags.${MODULE_ID}.${THULLAX_INVOCATION_FLAG}.processed`]: true, [`flags.${MODULE_ID}.${THULLAX_INVOCATION_FLAG}.outcome`]: outcome, ...(outcome === "criticalFailure" ? { [`flags.${MODULE_ID}.${THULLAX_INVOCATION_FLAG}.persistentDamageState`]: "applied" } : {}), ...(outcome === "criticalSuccess" ? {} : { [`flags.${MODULE_ID}.${THULLAX_INVOCATION_FLAG}.damageDialogState`]: "requested", [`flags.${MODULE_ID}.${THULLAX_INVOCATION_FLAG}.damageDialogUserId`]: invocation.controllerUserId ?? message.user?.id ?? null }) });
+    return { ok: true, outcome, damageDialogRequested: outcome !== "criticalSuccess" };
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to resolve Thullax invocation save.", { invocationId, saveMessageId, error });
+        return { ok: false, code: "thullax-save-resolution-failed" };
+    } finally { pendingThullaxSaveResolutions.delete(invocationId); }
+}
+
+async function claimThullaxDamageDialogAuthority({ sourceActorUuid, invocationId, requestingUserId }) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
+    if (!game.user?.isGM || game.users?.activeGM !== game.user || ![sourceActorUuid, invocationId, requestingUserId].every((value) => typeof value === "string" && value)) return { ok: false, code: "invalid-thullax-damage-dialog" };
+    const message = game.messages?.contents?.find((entry) => entry?.flags?.[MODULE_ID]?.[THULLAX_INVOCATION_FLAG]?.invocationId === invocationId) ?? null;
+    const invocation = message?.flags?.[MODULE_ID]?.[THULLAX_INVOCATION_FLAG];
+    if (!invocation || invocation.sourceActorUuid !== sourceActorUuid || invocation.damageDialogState !== "requested" || invocation.damageDialogUserId !== requestingUserId || !invocation.processed) return { ok: false, code: "thullax-damage-dialog-unavailable" };
+    await message.update({ [`flags.${MODULE_ID}.${THULLAX_INVOCATION_FLAG}.damageDialogState`]: "opened" });
+    return { ok: true };
+}
+
 async function postRanshuTurnReminderAuthority({ sourceActorUuid, applicationId, combatId, round, turn, combatantId, reminderKey, requestingUserId }) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     if (!game.user?.isGM || game.users?.activeGM !== game.user || !isActiveGameMasterUser(requestingUserId) ||
         ![sourceActorUuid, applicationId, combatId, combatantId, reminderKey].every((value) => typeof value === "string" && value) || !Number.isInteger(round) || !Number.isInteger(turn)) {
         return { ok: false, code: "invalid-ranshu-reminder" };
@@ -798,7 +1297,40 @@ async function postRanshuTurnReminderAuthority({ sourceActorUuid, applicationId,
     return { ok: true };
 }
 
+async function postCamonicaTurnReminderAuthority({ sourceActorUuid, applicationId, combatId, round, turn, combatantId, reminderKey, requestingUserId }) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
+    if (!game.user?.isGM || game.users?.activeGM !== game.user || !isActiveGameMasterUser(requestingUserId) ||
+        ![sourceActorUuid, applicationId, combatId, combatantId, reminderKey].every((value) => typeof value === "string" && value) || !Number.isInteger(round) || !Number.isInteger(turn)) {
+        return { ok: false, code: "invalid-camonica-reminder" };
+    }
+    const combat = game.combats?.get(combatId);
+    const combatant = combat?.combatant ?? combat?.turns?.[combat?.turn] ?? null;
+    if (!combat?.started || combat.active === false || combat?.round !== round || combat?.turn !== turn || combatant?.id !== combatantId) return { ok: false, code: "stale-camonica-reminder" };
+    if (game.messages?.contents?.some((message) => message?.flags?.[MODULE_ID]?.[CAMONICA_REMINDER_FLAG]?.reminderKey === reminderKey)) return { ok: true, duplicate: true };
+    const sourceActor = await fromUuid(sourceActorUuid);
+    const applications = ["etched", "traced"].flatMap((placement) => (sourceActor?.flags?.[MODULE_ID]?.runesmith?.applications?.[placement] ?? []).map((application) => ({ application, placement })));
+    const current = applications.find(({ application }) => application?.applicationId === applicationId && application?.contentId === CAMONICA_CONTENT_ID);
+    if (!getRunesmithPrimaryClass(sourceActor) || !current || current.application.bearerActorUuid !== combatant.actor?.uuid) return { ok: false, code: "camonica-reminder-unavailable" };
+    const bearerActor = await fromUuid(current.application.bearerActorUuid);
+    const hasLinkedEffect = bearerActor?.documentName === "Actor" && [...(bearerActor.items ?? [])].some((item) => current.placement === "etched"
+        ? item?.flags?.[MODULE_ID]?.passiveRuneEffect?.applicationId === applicationId && item.flags[MODULE_ID].passiveRuneEffect.contentId === CAMONICA_CONTENT_ID && item.flags[MODULE_ID].passiveRuneEffect.sourceActorUuid === sourceActor.uuid
+        : item?.flags?.[MODULE_ID]?.tracedRunePlaceholder?.applicationId === applicationId && item.flags[MODULE_ID].tracedRunePlaceholder.contentId === CAMONICA_CONTENT_ID && item.flags[MODULE_ID].tracedRunePlaceholder.sourceActorUuid === sourceActor.uuid
+    );
+    if (!hasLinkedEffect) return { ok: false, code: "camonica-reminder-unavailable" };
+    const record = getCamonicaRecord();
+    const damage = getCamonicaPassiveDamage(sourceActor);
+    if (!record || !Number.isInteger(damage) || damage < 1) return { ok: false, code: "camonica-reminder-unavailable" };
+    const formula = `${damage}[mental]`;
+    const content = `<article class="olegs-qol-esvadir-invocation"><p>${escapeHtml(localizeModule("Runesmith.camonicaTurnReminder", { value: damage }))}</p><div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--chat olegs-qol-ranshu-actions olegs-qol-ranshu-reminder-actions"><button type="button" class="blue olegs-qol-esvadir-action" data-olegs-qol-camonica-action="damage" data-olegs-qol-camonica-damage-formula="${escapeHtml(formula)}" data-olegs-qol-source-actor-uuid="${escapeHtml(sourceActor.uuid)}" data-olegs-qol-rune-uuid="${escapeHtml(record.uuid)}">${escapeHtml(localizeModule("Runesmith.camonicaPassiveDamage", { value: damage }))}</button></div></article>`;
+    await ChatMessage.create({
+        speaker: ChatMessage.getSpeaker({ actor: sourceActor }), content,
+        flags: { [MODULE_ID]: { [CAMONICA_REMINDER_FLAG]: { reminderKey, sourceActorUuid, applicationId, combatId, round, turn, combatantId, type: "turn-start" } } },
+    });
+    return { ok: true };
+}
+
 async function requestPassiveRuneEffectsSynchronization(actor, applicationId = null) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     if (!getRunesmithPrimaryClass(actor)) return { ok: false, code: "invalid-source" };
     try {
         const direct = await synchronizePassiveRuneEffects({
@@ -825,7 +1357,21 @@ async function requestPassiveRuneEffectsSynchronization(actor, applicationId = n
     }
 }
 
+async function requestPreparedResistanceRuneTracedEffectSynchronization(actor) {
+    if (!isRunesmithChangesEnabled()) return;
+    const applicationIds = (actor?.flags?.[MODULE_ID]?.runesmith?.applications?.traced ?? [])
+        .filter((application) => [ATRYL_CONTENT_ID, THULLAX_CONTENT_ID].includes(application?.contentId) && typeof application.applicationId === "string")
+        .map((application) => application.applicationId);
+    for (const applicationId of applicationIds) {
+        await executeAuthorityAsGM("synchronizeTracedRunePlaceholder", {
+            sourceActorUuid: actor.uuid,
+            applicationId,
+        }, { notify: false });
+    }
+}
+
 async function requestPassiveRuneEffectRemoval(actor, application) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     const applicationId = application?.applicationId;
     if (!getRunesmithPrimaryClass(actor) || typeof applicationId !== "string" || !applicationId) return { ok: false, code: "invalid-source" };
     const direct = await removePassiveRuneEffects({ sourceActor: actor, application, applicationId });
@@ -834,6 +1380,7 @@ async function requestPassiveRuneEffectRemoval(actor, application) {
 }
 
 async function removeEtchedRunesmithApplicationAndEffect({ actor, applicationId, onChanged, onBeforeUpdate, updateOptions = {}, force = false }) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     const current = (actor?.flags?.[MODULE_ID]?.runesmith?.applications?.etched ?? []).find((entry) => entry?.applicationId === applicationId) ?? null;
     const application = current ? foundry.utils.deepClone(current) : null;
     if (!application) return { ok: false, code: "application-not-found" };
@@ -862,6 +1409,7 @@ function hasRunesmithLevelChange(changes) {
 }
 
 function handlePassiveRuneEffectsActorUpdate(actor, changes, options, userId) {
+    if (!isRunesmithChangesEnabled()) return;
     if (options?.olegsQolSkipPassiveRuneSync) return;
     if (!getRunesmithPrimaryClass(actor) || (!hasEtchedApplicationChange(changes) && !hasRunesmithLevelChange(changes))) return;
     if (userId !== game.user?.id) return;
@@ -869,6 +1417,11 @@ function handlePassiveRuneEffectsActorUpdate(actor, changes, options, userId) {
     requestPassiveRuneEffectsSynchronization(actor).catch((error) => {
         console.error(`${MODULE_TITLE} | Passive rune Effect update hook failed.`, error);
     });
+    if (hasRunesmithLevelChange(changes)) {
+        requestPreparedResistanceRuneTracedEffectSynchronization(actor).catch((error) => {
+            console.error(`${MODULE_TITLE} | Prepared resistance rune traced Effect update hook failed.`, error);
+        });
+    }
 }
 
 function getRunesmithSourcesReferencingItem(item) {
@@ -883,6 +1436,7 @@ function getRunesmithSourcesReferencingItem(item) {
 }
 
 function handlePassiveRuneEffectsItemChange(item, _changes, optionsOrUserId, maybeUserId) {
+    if (!isRunesmithChangesEnabled()) return;
     const userId = maybeUserId ?? optionsOrUserId;
     const activeGM = game.user?.isGM && game.users?.activeGM === game.user;
     if (!activeGM && userId !== game.user?.id) return;
@@ -948,10 +1502,12 @@ function getTracedCombatApplications(actor, combatId) {
 }
 
 function captureTracedRuneCombatSnapshot(combat) {
+    if (!isRunesmithChangesEnabled()) return;
     if (combat?.id) tracedRuneCombatSnapshots.set(combat.id, getTracedCombatSnapshot(combat));
 }
 
 async function requestTracedRuneCombatReconciliation(combatId = null) {
+    if (!isRunesmithChangesEnabled()) return;
     if (!game.user?.isGM || game.users?.activeGM !== game.user) return;
     const result = await executeAuthorityAsGM(
         "reconcileTracedRunePlaceholders",
@@ -962,6 +1518,7 @@ async function requestTracedRuneCombatReconciliation(combatId = null) {
 }
 
 async function handleTracedRuneCombatUpdate(combat, changes) {
+    if (!isRunesmithChangesEnabled()) return;
     const previous = tracedRuneCombatSnapshots.get(combat?.id) ?? null;
     const current = getTracedCombatSnapshot(combat);
     if (combat?.id) tracedRuneCombatSnapshots.set(combat.id, current);
@@ -987,6 +1544,7 @@ async function handleTracedRuneCombatUpdate(combat, changes) {
 }
 
 function handleTracedRuneCombatantUpdate(combatant) {
+    if (!isRunesmithChangesEnabled()) return;
     void requestTracedRuneCombatReconciliation(combatant?.combat?.id);
 }
 
@@ -998,6 +1556,7 @@ function selectTracedRuneCombatOwner(actor) {
 }
 
 function presentTracedRuneCombatEndDialogs(combatId) {
+    if (!isRunesmithChangesEnabled()) return;
     if (typeof combatId !== "string" || !combatId) return;
     for (const actor of game.actors ?? []) {
         if (!getRunesmithPrimaryClass(actor)) continue;
@@ -1097,11 +1656,12 @@ function getRunicEntryInsertionPoint(root) {
 }
 
 function isRunicEntryEnabled(actor) {
+    if (!isRunesmithChangesEnabled()) return false;
     return actor?.flags?.[MODULE_ID]?.runesmith?.entry?.enabled !== false;
 }
 
 function canManageRunicEntry(actor) {
-    return Boolean(getRunesmithPrimaryClass(actor) && actor?.isOwner);
+    return Boolean(isRunesmithChangesEnabled() && getRunesmithPrimaryClass(actor) && actor?.isOwner);
 }
 
 function getRunicEntryFlagUpdate(enabled) {
@@ -1169,6 +1729,7 @@ function applyRunicEntryEmptyLevelVisibility(root, hideEmptyLevels) {
 }
 
 function bindRunicEntryEmptyLevelToggle(root) {
+    if (!isRunesmithChangesEnabled()) return;
     const toggle = root.querySelector(
         '[data-olegs-qol-action="toggle-empty-runic-levels"]'
     );
@@ -1176,6 +1737,7 @@ function bindRunicEntryEmptyLevelToggle(root) {
 
     toggle.dataset.olegsQolBound = "true";
     toggle.addEventListener("click", async () => {
+        if (!isRunesmithChangesEnabled()) return;
         if (toggle.dataset.olegsQolBusy === "true") return;
 
         toggle.dataset.olegsQolBusy = "true";
@@ -1206,6 +1768,7 @@ function bindRunicEntryEmptyLevelToggle(root) {
 }
 
 function bindRunicEntryManageRepertoire(root, actor) {
+    if (!isRunesmithChangesEnabled()) return;
     const button = root.querySelector(
         '[data-olegs-qol-action="manage-repertoire"]'
     );
@@ -1213,6 +1776,7 @@ function bindRunicEntryManageRepertoire(root, actor) {
 
     button.dataset.olegsQolBound = "true";
     button.addEventListener("click", () => {
+        if (!isRunesmithChangesEnabled()) return;
         void openRunesmithRepertoire(actor);
     });
 }
@@ -1338,6 +1902,7 @@ function updateRunicEntryEtchAvailability(actor) {
 }
 
 async function refreshRunicEntryForActor(actor) {
+    if (!isRunesmithChangesEnabled()) return;
     const sheet = runicEntrySheets.get(actor?.uuid);
     const sheetRoot = getApplicationElement(sheet?.element);
     if (!sheet || !sheetRoot) return;
@@ -1411,6 +1976,7 @@ function confirmRunicEntryRemoval() {
 }
 
 function bindRunicEntryVisibilityControls(root, sheet, actor) {
+    if (!isRunesmithChangesEnabled()) return;
     const bind = (selector, enabled, errorKey, confirm = false) => {
         const button = root.matches?.(selector)
             ? root
@@ -1420,6 +1986,7 @@ function bindRunicEntryVisibilityControls(root, sheet, actor) {
         button.dataset.olegsQolBound = "true";
         button.addEventListener("click", async (event) => {
             event.preventDefault();
+            if (!isRunesmithChangesEnabled()) return;
             if (button.dataset.olegsQolBusy === "true") return;
             button.dataset.olegsQolBusy = "true";
             button.disabled = true;
@@ -1471,6 +2038,7 @@ function bindRunicEntryVisibilityControls(root, sheet, actor) {
 }
 
 function refreshRunicEntryCombatState() {
+    if (!isRunesmithChangesEnabled()) return;
     for (const [actorUuid, sheet] of runicEntrySheets) {
         const actor = sheet?.actor;
         if (!actor || actor.uuid !== actorUuid || !getApplicationElement(sheet.element)?.isConnected) {
@@ -1482,6 +2050,7 @@ function refreshRunicEntryCombatState() {
 }
 
 async function handleRunesmithTurnStartReminders(combat) {
+    if (!isRunesmithChangesEnabled()) return;
     if (!game.user?.isGM || game.users?.activeGM !== game.user || !combat?.started || combat.active === false) return;
     const combatant = combat.combatant ?? combat.turns?.[combat.turn] ?? null;
     const round = Number(combat.round);
@@ -1492,23 +2061,44 @@ async function handleRunesmithTurnStartReminders(combat) {
         for (const placement of ["etched", "traced"]) {
             const applications = sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.[placement];
             for (const application of Array.isArray(applications) ? applications : []) {
-                if (application?.contentId !== RANSHU_CONTENT_ID || application?.bearerActorUuid !== combatant.actor.uuid || typeof application.applicationId !== "string") continue;
-                const reminderKey = `${combat.id}:${round}:${turn}:${combatant.id}:${application.applicationId}:turn-start`;
-                if (pendingRanshuTurnReminders.has(reminderKey)) continue;
-                pendingRanshuTurnReminders.add(reminderKey);
+                if (application?.contentId === RANSHU_CONTENT_ID && application?.bearerActorUuid === combatant.actor.uuid && typeof application.applicationId === "string") {
+                    const reminderKey = `${combat.id}:${round}:${turn}:${combatant.id}:${application.applicationId}:turn-start`;
+                    if (pendingRanshuTurnReminders.has(reminderKey)) continue;
+                    pendingRanshuTurnReminders.add(reminderKey);
+                    try {
+                        await executeAuthorityAsGM("postRanshuTurnReminder", {
+                            sourceActorUuid: sourceActor.uuid,
+                            applicationId: application.applicationId,
+                            combatId: combat.id,
+                            round,
+                            turn,
+                            combatantId: combatant.id,
+                            reminderKey,
+                        }, { notify: false });
+                    } catch (error) {
+                        console.error("Oleg's QoL | Failed to post Ranshu turn reminder.", { reminderKey, error });
+                    } finally { pendingRanshuTurnReminders.delete(reminderKey); }
+                }
+                if (application?.contentId !== CAMONICA_CONTENT_ID || application?.bearerActorUuid !== combatant.actor.uuid || typeof application.applicationId !== "string") continue;
+                // Deliberately omit turn and combatant from this key: a bearer
+                // with an additional turn still receives only one reminder for
+                // this application in the current round.
+                const camonicaReminderKey = `${combat.id}:${round}:${application.applicationId}:turn-start`;
+                if (pendingCamonicaTurnReminders.has(camonicaReminderKey)) continue;
+                pendingCamonicaTurnReminders.add(camonicaReminderKey);
                 try {
-                    await executeAuthorityAsGM("postRanshuTurnReminder", {
+                    await executeAuthorityAsGM("postCamonicaTurnReminder", {
                         sourceActorUuid: sourceActor.uuid,
                         applicationId: application.applicationId,
                         combatId: combat.id,
                         round,
                         turn,
                         combatantId: combatant.id,
-                        reminderKey,
+                        reminderKey: camonicaReminderKey,
                     }, { notify: false });
                 } catch (error) {
-                    console.error("Oleg's QoL | Failed to post Ranshu turn reminder.", { reminderKey, error });
-                } finally { pendingRanshuTurnReminders.delete(reminderKey); }
+                    console.error("Oleg's QoL | Failed to post Camonica turn reminder.", { reminderKey: camonicaReminderKey, error });
+                } finally { pendingCamonicaTurnReminders.delete(camonicaReminderKey); }
             }
         }
     }
@@ -1643,6 +2233,7 @@ async function openRanshuDamageDialog({ sourceActor, root, formula = null }) {
 }
 
 async function runRanshuManualAction({ sourceActorUuid, runeUuid, action, saveMode = null, invocationId = null, damageFormula = null, root = null }) {
+    if (!isRunesmithChangesEnabled()) return;
     if (!['save', 'damage'].includes(action) || typeof sourceActorUuid !== 'string') return;
     const sourceActor = await fromUuid(sourceActorUuid);
     await runeRegistry.initialize();
@@ -1669,6 +2260,307 @@ function bindRanshuManualActions(root) {
             event.preventDefault(); event.stopPropagation();
             const actionRoot = button.closest("li.chat-message, .sheet") ?? button.parentElement;
             void runRanshuManualAction({ sourceActorUuid: button.dataset.olegsQolSourceActorUuid, runeUuid: button.dataset.olegsQolRuneUuid, action: button.dataset.olegsQolRanshuAction, saveMode: button.dataset.olegsQolRanshuSaveMode, invocationId: button.dataset.olegsQolRanshuInvocationId, damageFormula: button.dataset.olegsQolRanshuDamageFormula, root: actionRoot });
+        });
+    });
+}
+
+function getCamonicaInvocationData(sourceActor) {
+    const level = Number(getRunesmithCharacterLevel(sourceActor));
+    const dc = getRunicEntryClassDC(sourceActor).value;
+    if (!Number.isInteger(level) || level < 1 || level > 20 || !Number.isInteger(dc) || dc < 1) return null;
+    const dice = Math.ceil(level / 2);
+    return { dc, dice, formula: `${dice}d4[mental]`, displayFormula: `${dice}d4` };
+}
+
+function getCamonicaRecord(runeUuid = null) {
+    const record = runeRegistry.get(CAMONICA_CONTENT_ID);
+    return record?.kind === "rune" && (!runeUuid || record.uuid === runeUuid) ? record : null;
+}
+
+function camonicaInvocationMarker(invocationId) { return `${CAMONICA_INVOCATION_OPTION_PREFIX}${invocationId}`; }
+
+function getCamonicaActionButtons({ sourceActor, record, invocationId = null, saveMode, targetCanSave = true, layout = "chat" }) {
+    const data = getCamonicaInvocationData(sourceActor);
+    if (!data) throw new Error("Camonica invocation data is unavailable.");
+    const invocationAttribute = typeof invocationId === "string" && invocationId ? ` data-olegs-qol-camonica-invocation-id="${escapeHtml(invocationId)}"` : "";
+    const disabled = targetCanSave ? "" : " disabled";
+    const attributes = `data-olegs-qol-source-actor-uuid="${escapeHtml(sourceActor.uuid)}" data-olegs-qol-rune-uuid="${escapeHtml(record.uuid)}"${invocationAttribute}`;
+    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)}"><button type="button" class="blue olegs-qol-esvadir-action" data-olegs-qol-camonica-action="save" data-olegs-qol-camonica-save-mode="${escapeHtml(saveMode)}" ${attributes}${disabled}>${escapeHtml(localizeModule("Runesmith.camonicaWillSaveButton", { dc: data.dc }))}</button><button type="button" class="blue olegs-qol-esvadir-action" data-olegs-qol-camonica-action="damage" ${attributes}>${escapeHtml(localizeModule("Runesmith.camonicaInvokeDamage", { formula: data.displayFormula }))}</button></div>`;
+}
+
+async function createCamonicaInvocationMessage({ sourceActor, record, invocation = null, placement = "repertoire" }) {
+    const data = getCamonicaInvocationData(sourceActor);
+    if (!data) throw new Error("Camonica invocation data is unavailable.");
+    const targetCanSave = !invocation || Boolean(invocation.targetActorUuid);
+    const unavailable = invocation && !targetCanSave ? `<p class="hint">${escapeHtml(localizeModule("Runesmith.camonicaSaveUnavailable"))}</p>` : "";
+    const content = `<article class="olegs-qol-esvadir-invocation"><h2>${escapeHtml(record.name)}</h2>${localizeModule("Runesmith.camonicaInvocationDescription")}${unavailable}${getCamonicaActionButtons({ sourceActor, record, invocationId: invocation?.invocationId ?? null, saveMode: "dialog", targetCanSave })}</article>`;
+    return ChatMessage.create({
+        speaker: ChatMessage.getSpeaker({ actor: sourceActor }), content,
+        flags: { [MODULE_ID]: {
+            [CAMONICA_INVOCATION_FLAG]: invocation ? { ...invocation, runeUuid: record.uuid, contentId: record.contentId, processed: false } : undefined,
+            runesmithInvoke: { sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId: invocation?.applicationId ?? null },
+        } },
+    });
+}
+
+async function postCamonicaManualSaveLink({ sourceActor }) {
+    const data = getCamonicaInvocationData(sourceActor);
+    if (!data) throw new Error("Camonica invocation data is unavailable.");
+    const content = await TextEditor.enrichHTML(`@Check[type:will|dc:${data.dc}|basic:true]`, { rollData: sourceActor.getRollData?.() ?? {} });
+    return ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), content });
+}
+
+async function openCamonicaSaveDialog({ sourceActor, targetActor = null, invocationId = null }) {
+    const data = getCamonicaInvocationData(sourceActor);
+    const actors = targetActor ? [targetActor] : getRanshuManualSaveActors();
+    if (!data || !actors.length) { ui.notifications.info(targetActor ? localizeModule("Runesmith.camonicaSaveUnavailable") : game.i18n.localize("PF2E.ErrorMessage.NoTokenSelected")); return; }
+    const options = ["basic", invocationId ? camonicaInvocationMarker(invocationId) : null].filter(Boolean);
+    for (const actor of actors) {
+        const statistic = actor?.getStatistic?.("will") ?? null;
+        if (!statistic?.roll || (!game.user?.isGM && !actor.isOwner)) { ui.notifications.info(localizeModule("Runesmith.camonicaSaveUnavailable")); continue; }
+        await statistic.roll({ dc: { value: data.dc, label: localizeModule("Runesmith.camonicaWillSaveButton", { dc: data.dc }) }, origin: sourceActor, extraRollOptions: options, skipDialog: false });
+    }
+}
+
+async function openCamonicaDamageDialog({ sourceActor, root, formula = null }) {
+    const data = getCamonicaInvocationData(sourceActor);
+    if (!data || !(root instanceof HTMLElement)) throw new Error("Camonica damage dialog is unavailable.");
+    const damageFormula = typeof formula === "string" && /^\d+\[mental\]$/.test(formula) ? formula : data.formula;
+    const enriched = await TextEditor.enrichHTML(`@Damage[${damageFormula}|baseFormula:${damageFormula}|immutable:true]`, { relativeTo: sourceActor, rollData: sourceActor.getRollData?.() ?? {} });
+    const container = document.createElement("div"); container.innerHTML = enriched;
+    const link = container.querySelector("a[data-damage-roll]");
+    if (!(link instanceof HTMLElement)) throw new Error("PF2e damage link is unavailable.");
+    link.classList.add("olegs-qol-esvadir-hidden-roll"); root.append(link);
+    try { await TextEditor._onClickInlineRoll({ target: link, ctrlKey: false, metaKey: false, shiftKey: !game.user?.settings?.showDamageDialogs }); }
+    finally { link.remove(); }
+}
+
+async function runCamonicaManualAction({ sourceActorUuid, runeUuid, action, saveMode = null, invocationId = null, damageFormula = null, root = null }) {
+    if (!isRunesmithChangesEnabled()) return;
+    if (!["save", "damage"].includes(action) || typeof sourceActorUuid !== "string") return;
+    const sourceActor = await fromUuid(sourceActorUuid);
+    await runeRegistry.initialize();
+    const record = getCamonicaRecord(runeUuid);
+    if (!getRunesmithPrimaryClass(sourceActor) || !record || !getCamonicaInvocationData(sourceActor)) { ui.notifications.error(localizeModule("Runesmith.error.invokeUnavailable")); return; }
+    try {
+        const message = invocationId ? game.messages?.contents?.find((entry) => entry?.flags?.[MODULE_ID]?.[CAMONICA_INVOCATION_FLAG]?.invocationId === invocationId) : null;
+        const invocation = message?.flags?.[MODULE_ID]?.[CAMONICA_INVOCATION_FLAG] ?? null;
+        if (invocation && (invocation.sourceActorUuid !== sourceActor.uuid || invocation.runeUuid !== record.uuid || invocation.processed)) throw new Error("Camonica invocation is unavailable.");
+        if (action === "damage") await openCamonicaDamageDialog({ sourceActor, root, formula: damageFormula });
+        else if (saveMode === "inline") await postCamonicaManualSaveLink({ sourceActor });
+        else await openCamonicaSaveDialog({ sourceActor, targetActor: invocation?.targetActorUuid ? await fromUuid(invocation.targetActorUuid) : null, invocationId });
+    } catch (error) { console.error("Oleg's QoL | Failed to run Camonica invocation action.", error); ui.notifications.error(localizeModule("Runesmith.error.invokeFailed")); }
+}
+
+function bindCamonicaManualActions(root) {
+    root.querySelectorAll("[data-olegs-qol-camonica-action]").forEach((button) => {
+        if (button.dataset.olegsQolBound === "true") return;
+        button.dataset.olegsQolBound = "true";
+        button.addEventListener("click", (event) => {
+            event.preventDefault(); event.stopPropagation();
+            const actionRoot = button.closest("li.chat-message, .sheet") ?? button.parentElement;
+            void runCamonicaManualAction({ sourceActorUuid: button.dataset.olegsQolSourceActorUuid, runeUuid: button.dataset.olegsQolRuneUuid, action: button.dataset.olegsQolCamonicaAction, saveMode: button.dataset.olegsQolCamonicaSaveMode, invocationId: button.dataset.olegsQolCamonicaInvocationId, damageFormula: button.dataset.olegsQolCamonicaDamageFormula, root: actionRoot });
+        });
+    });
+}
+
+function getAtrylInvocationData(sourceActor) {
+    const level = Number(getRunesmithCharacterLevel(sourceActor));
+    const dc = getRunicEntryClassDC(sourceActor).value;
+    if (!Number.isInteger(level) || level < 1 || level > 20 || !Number.isInteger(dc) || dc < 1) return null;
+    const dice = Math.ceil(level / 2);
+    return { dc, dice, formula: `${dice}d8[fire]`, displayFormula: `${dice}d8`, reduction: getAtrylResistanceReduction(sourceActor) };
+}
+
+function getAtrylRecord(runeUuid = null) {
+    const record = runeRegistry.get(ATRYL_CONTENT_ID);
+    return record?.kind === "rune" && (!runeUuid || record.uuid === runeUuid) ? record : null;
+}
+
+function atrylInvocationMarker(invocationId) { return `${ATRYL_INVOCATION_OPTION_PREFIX}${invocationId}`; }
+
+function getAtrylActionButtons({ sourceActor, record, invocationId = null, saveMode, targetCanSave = true, layout = "chat" }) {
+    const data = getAtrylInvocationData(sourceActor);
+    if (!data) throw new Error("Atryl invocation data is unavailable.");
+    const invocationAttribute = typeof invocationId === "string" && invocationId ? ` data-olegs-qol-atryl-invocation-id="${escapeHtml(invocationId)}"` : "";
+    const disabled = targetCanSave ? "" : " disabled";
+    const attributes = `data-olegs-qol-source-actor-uuid="${escapeHtml(sourceActor.uuid)}" data-olegs-qol-rune-uuid="${escapeHtml(record.uuid)}"${invocationAttribute}`;
+    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)}"><button type="button" class="blue olegs-qol-esvadir-action" data-olegs-qol-atryl-action="save" data-olegs-qol-atryl-save-mode="${escapeHtml(saveMode)}" ${attributes}${disabled}>${escapeHtml(localizeModule("Runesmith.atrylFortitudeSaveButton", { dc: data.dc }))}</button><button type="button" class="blue olegs-qol-esvadir-action" data-olegs-qol-atryl-action="damage" ${attributes}>${escapeHtml(localizeModule("Runesmith.atrylInvokeDamage", { formula: data.displayFormula }))}</button></div>`;
+}
+
+async function createAtrylInvocationMessage({ sourceActor, record, invocation = null, placement = "repertoire" }) {
+    const data = getAtrylInvocationData(sourceActor);
+    if (!data) throw new Error("Atryl invocation data is unavailable.");
+    const targetCanSave = !invocation || Boolean(invocation.targetActorUuid);
+    const unavailable = invocation && !targetCanSave ? `<p class="hint">${escapeHtml(localizeModule("Runesmith.ranshuSaveUnavailable"))}</p>` : "";
+    const excerpt = await getRuneInvocationExcerpt(record, sourceActor);
+    const fallback = `<p><strong>${escapeHtml(localizeModule("Runesmith.invocation"))}</strong></p><p>${escapeHtml(localizeModule("Runesmith.atrylInvocationLevel", { value: data.reduction }))}</p>`;
+    return ChatMessage.create({
+        speaker: ChatMessage.getSpeaker({ actor: sourceActor }),
+        content: `<article class="olegs-qol-esvadir-invocation"><h2>${escapeHtml(record.name)}</h2>${excerpt || fallback}${unavailable}${getAtrylActionButtons({ sourceActor, record, invocationId: invocation?.invocationId ?? null, saveMode: "dialog", targetCanSave })}</article>`,
+        flags: { [MODULE_ID]: {
+            [ATRYL_INVOCATION_FLAG]: invocation ? { ...invocation, runeUuid: record.uuid, contentId: record.contentId, processed: false } : undefined,
+            runesmithInvoke: { sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId: invocation?.applicationId ?? null },
+        } },
+    });
+}
+
+async function postAtrylManualSaveLink({ sourceActor }) {
+    const data = getAtrylInvocationData(sourceActor);
+    if (!data) throw new Error("Atryl invocation data is unavailable.");
+    const content = await TextEditor.enrichHTML(`@Check[type:fortitude|dc:${data.dc}|basic:true]`, { rollData: sourceActor.getRollData?.() ?? {} });
+    return ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), content });
+}
+
+async function openAtrylSaveDialog({ sourceActor, targetActor = null, invocationId = null }) {
+    const data = getAtrylInvocationData(sourceActor);
+    const actors = targetActor ? [targetActor] : getRanshuManualSaveActors();
+    if (!data || !actors.length) { ui.notifications.info(targetActor ? localizeModule("Runesmith.ranshuSaveUnavailable") : game.i18n.localize("PF2E.ErrorMessage.NoTokenSelected")); return; }
+    const options = ["basic", invocationId ? atrylInvocationMarker(invocationId) : null].filter(Boolean);
+    for (const actor of actors) {
+        const statistic = actor?.getStatistic?.("fortitude") ?? null;
+        if (!statistic?.roll || (!game.user?.isGM && !actor.isOwner)) { ui.notifications.info(localizeModule("Runesmith.ranshuSaveUnavailable")); continue; }
+        await statistic.roll({ dc: { value: data.dc, label: localizeModule("Runesmith.atrylFortitudeSaveButton", { dc: data.dc }) }, origin: sourceActor, extraRollOptions: options, skipDialog: false });
+    }
+}
+
+async function openAtrylDamageDialog({ sourceActor, root }) {
+    const data = getAtrylInvocationData(sourceActor);
+    if (!data || !(root instanceof HTMLElement)) throw new Error("Atryl damage dialog is unavailable.");
+    const enriched = await TextEditor.enrichHTML(`@Damage[${data.formula}|baseFormula:${data.formula}|immutable:true]`, { relativeTo: sourceActor, rollData: sourceActor.getRollData?.() ?? {} });
+    const container = document.createElement("div"); container.innerHTML = enriched;
+    const link = container.querySelector("a[data-damage-roll]");
+    if (!(link instanceof HTMLElement)) throw new Error("PF2e damage link is unavailable.");
+    link.classList.add("olegs-qol-esvadir-hidden-roll"); root.append(link);
+    try { await TextEditor._onClickInlineRoll({ target: link, ctrlKey: false, metaKey: false, shiftKey: !game.user?.settings?.showDamageDialogs }); }
+    finally { link.remove(); }
+}
+
+async function runAtrylManualAction({ sourceActorUuid, runeUuid, action, saveMode = null, invocationId = null, root = null }) {
+    if (!isRunesmithChangesEnabled()) return;
+    if (!["save", "damage"].includes(action) || typeof sourceActorUuid !== "string") return;
+    const sourceActor = await fromUuid(sourceActorUuid);
+    await runeRegistry.initialize();
+    const record = getAtrylRecord(runeUuid);
+    if (!getRunesmithPrimaryClass(sourceActor) || !record || !getAtrylInvocationData(sourceActor)) { ui.notifications.error(localizeModule("Runesmith.error.invokeUnavailable")); return; }
+    try {
+        const message = invocationId ? game.messages?.contents?.find((entry) => entry?.flags?.[MODULE_ID]?.[ATRYL_INVOCATION_FLAG]?.invocationId === invocationId) : null;
+        const invocation = message?.flags?.[MODULE_ID]?.[ATRYL_INVOCATION_FLAG] ?? null;
+        if (invocation && (invocation.sourceActorUuid !== sourceActor.uuid || invocation.runeUuid !== record.uuid || invocation.processed)) throw new Error("Atryl invocation is unavailable.");
+        if (action === "damage") await openAtrylDamageDialog({ sourceActor, root });
+        else if (saveMode === "inline") await postAtrylManualSaveLink({ sourceActor });
+        else await openAtrylSaveDialog({ sourceActor, targetActor: invocation?.targetActorUuid ? await fromUuid(invocation.targetActorUuid) : null, invocationId });
+    } catch (error) { console.error("Oleg's QoL | Failed to run Atryl invocation action.", error); ui.notifications.error(localizeModule("Runesmith.error.invokeFailed")); }
+}
+
+function bindAtrylManualActions(root) {
+    root.querySelectorAll("[data-olegs-qol-atryl-action]").forEach((button) => {
+        if (button.dataset.olegsQolBound === "true") return;
+        button.dataset.olegsQolBound = "true";
+        button.addEventListener("click", (event) => {
+            event.preventDefault(); event.stopPropagation();
+            const actionRoot = button.closest("li.chat-message, .sheet") ?? button.parentElement;
+            void runAtrylManualAction({ sourceActorUuid: button.dataset.olegsQolSourceActorUuid, runeUuid: button.dataset.olegsQolRuneUuid, action: button.dataset.olegsQolAtrylAction, saveMode: button.dataset.olegsQolAtrylSaveMode, invocationId: button.dataset.olegsQolAtrylInvocationId, root: actionRoot });
+        });
+    });
+}
+
+function getThullaxInvocationData(sourceActor) {
+    const level = Number(getRunesmithCharacterLevel(sourceActor));
+    const dc = getRunicEntryClassDC(sourceActor).value;
+    if (!Number.isInteger(level) || level < 1 || level > 20 || !Number.isInteger(dc) || dc < 1) return null;
+    const scaling = Math.ceil(level / 2);
+    return { dc, scaling, formula: `${scaling}d6[acid]`, displayFormula: `${scaling}d6`, persistentFormula: `${scaling}[persistent,acid]`, reduction: getThullaxResistanceReduction(sourceActor) };
+}
+
+function getThullaxRecord(runeUuid = null) {
+    const record = runeRegistry.get(THULLAX_CONTENT_ID);
+    return record?.kind === "rune" && (!runeUuid || record.uuid === runeUuid) ? record : null;
+}
+
+function thullaxInvocationMarker(invocationId) { return `${THULLAX_INVOCATION_OPTION_PREFIX}${invocationId}`; }
+
+function getThullaxActionButtons({ sourceActor, record, invocationId = null, saveMode, targetCanSave = true, layout = "chat" }) {
+    const data = getThullaxInvocationData(sourceActor);
+    if (!data) throw new Error("Thullax invocation data is unavailable.");
+    const invocationAttribute = typeof invocationId === "string" && invocationId ? ` data-olegs-qol-thullax-invocation-id="${escapeHtml(invocationId)}"` : "";
+    const disabled = targetCanSave ? "" : " disabled";
+    const attributes = `data-olegs-qol-source-actor-uuid="${escapeHtml(sourceActor.uuid)}" data-olegs-qol-rune-uuid="${escapeHtml(record.uuid)}"${invocationAttribute}`;
+    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)}"><button type="button" class="blue olegs-qol-esvadir-action" data-olegs-qol-thullax-action="save" data-olegs-qol-thullax-save-mode="${escapeHtml(saveMode)}" ${attributes}${disabled}>${escapeHtml(localizeModule("Runesmith.thullaxFortitudeSaveButton", { dc: data.dc }))}</button><button type="button" class="blue olegs-qol-esvadir-action" data-olegs-qol-thullax-action="damage" ${attributes}>${escapeHtml(localizeModule("Runesmith.thullaxInvokeDamage", { formula: data.displayFormula }))}</button></div>`;
+}
+
+async function createThullaxInvocationMessage({ sourceActor, record, invocation = null, placement = "repertoire" }) {
+    const data = getThullaxInvocationData(sourceActor);
+    if (!data) throw new Error("Thullax invocation data is unavailable.");
+    const targetCanSave = !invocation || Boolean(invocation.targetActorUuid);
+    const unavailable = invocation && !targetCanSave ? `<p class="hint">${escapeHtml(localizeModule("Runesmith.ranshuSaveUnavailable"))}</p>` : "";
+    const excerpt = await getRuneInvocationExcerpt(record, sourceActor);
+    const fallback = `<p><strong>${escapeHtml(localizeModule("Runesmith.invocation"))}</strong></p><p>${escapeHtml(localizeModule("Runesmith.thullaxInvocationLevel", { value: data.reduction }))}</p>`;
+    return ChatMessage.create({
+        speaker: ChatMessage.getSpeaker({ actor: sourceActor }),
+        content: `<article class="olegs-qol-esvadir-invocation"><h2>${escapeHtml(record.name)}</h2>${excerpt || fallback}${unavailable}${getThullaxActionButtons({ sourceActor, record, invocationId: invocation?.invocationId ?? null, saveMode: "dialog", targetCanSave })}</article>`,
+        flags: { [MODULE_ID]: {
+            [THULLAX_INVOCATION_FLAG]: invocation ? { ...invocation, runeUuid: record.uuid, contentId: record.contentId, processed: false } : undefined,
+            runesmithInvoke: { sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId: invocation?.applicationId ?? null },
+        } },
+    });
+}
+
+async function postThullaxManualSaveLink({ sourceActor }) {
+    const data = getThullaxInvocationData(sourceActor);
+    if (!data) throw new Error("Thullax invocation data is unavailable.");
+    const content = await TextEditor.enrichHTML(`@Check[type:fortitude|dc:${data.dc}|basic:true]`, { rollData: sourceActor.getRollData?.() ?? {} });
+    return ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), content });
+}
+
+async function openThullaxSaveDialog({ sourceActor, targetActor = null, invocationId = null }) {
+    const data = getThullaxInvocationData(sourceActor);
+    const actors = targetActor ? [targetActor] : getRanshuManualSaveActors();
+    if (!data || !actors.length) { ui.notifications.info(targetActor ? localizeModule("Runesmith.ranshuSaveUnavailable") : game.i18n.localize("PF2E.ErrorMessage.NoTokenSelected")); return; }
+    const options = ["basic", invocationId ? thullaxInvocationMarker(invocationId) : null].filter(Boolean);
+    for (const actor of actors) {
+        const statistic = actor?.getStatistic?.("fortitude") ?? null;
+        if (!statistic?.roll || (!game.user?.isGM && !actor.isOwner)) { ui.notifications.info(localizeModule("Runesmith.ranshuSaveUnavailable")); continue; }
+        await statistic.roll({ dc: { value: data.dc, label: localizeModule("Runesmith.thullaxFortitudeSaveButton", { dc: data.dc }) }, origin: sourceActor, extraRollOptions: options, skipDialog: false });
+    }
+}
+
+async function openThullaxDamageDialog({ sourceActor, root }) {
+    const data = getThullaxInvocationData(sourceActor);
+    if (!data || !(root instanceof HTMLElement)) throw new Error("Thullax damage dialog is unavailable.");
+    const enriched = await TextEditor.enrichHTML(`@Damage[${data.formula}|baseFormula:${data.formula}|immutable:true]`, { relativeTo: sourceActor, rollData: sourceActor.getRollData?.() ?? {} });
+    const container = document.createElement("div"); container.innerHTML = enriched;
+    const link = container.querySelector("a[data-damage-roll]");
+    if (!(link instanceof HTMLElement)) throw new Error("PF2e damage link is unavailable.");
+    link.classList.add("olegs-qol-esvadir-hidden-roll"); root.append(link);
+    try { await TextEditor._onClickInlineRoll({ target: link, ctrlKey: false, metaKey: false, shiftKey: !game.user?.settings?.showDamageDialogs }); }
+    finally { link.remove(); }
+}
+
+async function runThullaxManualAction({ sourceActorUuid, runeUuid, action, saveMode = null, invocationId = null, root = null }) {
+    if (!isRunesmithChangesEnabled() || !["save", "damage"].includes(action) || typeof sourceActorUuid !== "string") return;
+    const sourceActor = await fromUuid(sourceActorUuid);
+    await runeRegistry.initialize();
+    const record = getThullaxRecord(runeUuid);
+    if (!getRunesmithPrimaryClass(sourceActor) || !record || !getThullaxInvocationData(sourceActor)) { ui.notifications.error(localizeModule("Runesmith.error.invokeUnavailable")); return; }
+    try {
+        const message = invocationId ? game.messages?.contents?.find((entry) => entry?.flags?.[MODULE_ID]?.[THULLAX_INVOCATION_FLAG]?.invocationId === invocationId) : null;
+        const invocation = message?.flags?.[MODULE_ID]?.[THULLAX_INVOCATION_FLAG] ?? null;
+        if (invocation && (invocation.sourceActorUuid !== sourceActor.uuid || invocation.runeUuid !== record.uuid || invocation.processed)) throw new Error("Thullax invocation is unavailable.");
+        if (action === "damage") await openThullaxDamageDialog({ sourceActor, root });
+        else if (saveMode === "inline") await postThullaxManualSaveLink({ sourceActor });
+        else await openThullaxSaveDialog({ sourceActor, targetActor: invocation?.targetActorUuid ? await fromUuid(invocation.targetActorUuid) : null, invocationId });
+    } catch (error) { console.error("Oleg's QoL | Failed to run Thullax invocation action.", error); ui.notifications.error(localizeModule("Runesmith.error.invokeFailed")); }
+}
+
+function bindThullaxManualActions(root) {
+    root.querySelectorAll("[data-olegs-qol-thullax-action]").forEach((button) => {
+        if (button.dataset.olegsQolBound === "true") return;
+        button.dataset.olegsQolBound = "true";
+        button.addEventListener("click", (event) => {
+            event.preventDefault(); event.stopPropagation();
+            const actionRoot = button.closest("li.chat-message, .sheet") ?? button.parentElement;
+            void runThullaxManualAction({ sourceActorUuid: button.dataset.olegsQolSourceActorUuid, runeUuid: button.dataset.olegsQolRuneUuid, action: button.dataset.olegsQolThullaxAction, saveMode: button.dataset.olegsQolThullaxSaveMode, invocationId: button.dataset.olegsQolThullaxInvocationId, root: actionRoot });
         });
     });
 }
@@ -1768,6 +2660,7 @@ async function openEsvadirDamageDialog({ sourceActor, root }) {
 }
 
 async function runEsvadirManualAction({ sourceActorUuid, runeUuid, action, saveMode = null, invocationId = null, root = null }) {
+    if (!isRunesmithChangesEnabled()) return;
     if (!["save", "damage"].includes(action) || typeof sourceActorUuid !== "string") { ui.notifications.error(localizeModule("Runesmith.error.invokeUnavailable")); return; }
     const sourceActor = await fromUuid(sourceActorUuid);
     if (!getRunesmithPrimaryClass(sourceActor) || !(game.user?.isGM || sourceActor?.isOwner)) { ui.notifications.error(localizeModule("Runesmith.error.invokeUnavailable")); return; }
@@ -1808,10 +2701,14 @@ function bindEsvadirManualActions(root) {
 }
 
 function bindEsvadirChatActions(message, html) {
+    if (!isRunesmithChangesEnabled()) return;
     const root = getApplicationElement(html);
-    if (root) { bindEsvadirManualActions(root); bindRanshuManualActions(root); }
+    if (root) { bindEsvadirManualActions(root); bindRanshuManualActions(root); bindCamonicaManualActions(root); bindAtrylManualActions(root); bindThullaxManualActions(root); }
     void handleEsvadirDamageDialogRequest(message);
     void handleRanshuDamageDialogRequest(message);
+    void handleAtrylDamageDialogRequest(message);
+    void handleThullaxDamageDialogRequest(message);
+    void handleCamonicaDamageDialogRequest(message);
 }
 
 function getSingleEsvadirTarget() {
@@ -1821,6 +2718,7 @@ function getSingleEsvadirTarget() {
 }
 
 async function invokeRunesmithRune({ sourceActor, runeUuid, applicationId = null, placement }) {
+    if (!isRunesmithChangesEnabled()) return;
     const applicationPlacements = new Set(["etched", "traced"]);
     const sourceIsUsable = Boolean(getRunesmithPrimaryClass(sourceActor) && (game.user?.isGM || sourceActor?.isOwner));
     const hasValidRequest = typeof runeUuid === "string" && runeUuid &&
@@ -1894,6 +2792,45 @@ async function invokeRunesmithRune({ sourceActor, runeUuid, applicationId = null
         return;
     }
 
+    if (record.contentId === CAMONICA_CONTENT_ID) {
+        if (placement === "repertoire") {
+            try { await createCamonicaInvocationMessage({ sourceActor, record, placement }); }
+            catch (error) { console.error("Oleg's QoL | Failed to post Camonica repertoire invocation.", error); ui.notifications.error(localizeModule("Runesmith.error.invokeFailed")); }
+            return;
+        }
+        const result = await executeAuthorityAsGM("invokeCamonica", {
+            sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, applicationId, placement,
+        }, { notify: false });
+        if (!result?.ok) ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+        return;
+    }
+
+    if (record.contentId === ATRYL_CONTENT_ID) {
+        if (placement === "repertoire") {
+            try { await createAtrylInvocationMessage({ sourceActor, record, placement }); }
+            catch (error) { console.error("Oleg's QoL | Failed to post Atryl repertoire invocation.", error); ui.notifications.error(localizeModule("Runesmith.error.invokeFailed")); }
+            return;
+        }
+        const result = await executeAuthorityAsGM("invokeAtryl", {
+            sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, applicationId, placement,
+        }, { notify: false });
+        if (!result?.ok) ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+        return;
+    }
+
+    if (record.contentId === THULLAX_CONTENT_ID) {
+        if (placement === "repertoire") {
+            try { await createThullaxInvocationMessage({ sourceActor, record, placement }); }
+            catch (error) { console.error("Oleg's QoL | Failed to post Thullax repertoire invocation.", error); ui.notifications.error(localizeModule("Runesmith.error.invokeFailed")); }
+            return;
+        }
+        const result = await executeAuthorityAsGM("invokeThullax", {
+            sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, applicationId, placement,
+        }, { notify: false });
+        if (!result?.ok) ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+        return;
+    }
+
     try {
         await ChatMessage.create({
             speaker: ChatMessage.getSpeaker({ actor: sourceActor }),
@@ -1922,6 +2859,7 @@ async function invokeRunesmithRune({ sourceActor, runeUuid, applicationId = null
 }
 
 function bindRunicEntryRuneInteractions(root, actor, groups, etchedEntries = [], tracedEntries = []) {
+    if (!isRunesmithChangesEnabled()) return;
     const recordsByDescriptionKey = new Map(
         groups.flatMap((group) =>
             group.records.map((record) => [record.contentId, record])
@@ -1961,6 +2899,7 @@ function bindRunicEntryRuneInteractions(root, actor, groups, etchedEntries = [],
         button.addEventListener("click", async (event) => {
             event.preventDefault();
             event.stopPropagation();
+            if (!isRunesmithChangesEnabled()) return;
             const contentId = button.dataset.olegsQolContentId;
             const descriptionKey = button.dataset.olegsQolDescriptionKey ?? contentId;
             const source = recordsByDescriptionKey.get(descriptionKey);
@@ -1979,6 +2918,9 @@ function bindRunicEntryRuneInteractions(root, actor, groups, etchedEntries = [],
             if (cachedDescription !== undefined) {
                 description.innerHTML = cachedDescription;
                 bindEsvadirManualActions(description);
+                bindRanshuManualActions(description);
+                bindCamonicaManualActions(description);
+                bindAtrylManualActions(description);
                 setDescriptionExpanded(button, description, true);
                 return;
             }
@@ -2023,11 +2965,23 @@ function bindRunicEntryRuneInteractions(root, actor, groups, etchedEntries = [],
                 if (record.contentId === RANSHU_CONTENT_ID && descriptionKey === RANSHU_CONTENT_ID) {
                     if (getRanshuInvocationData(actor)) combinedDescription += getRanshuActionButtons({ sourceActor: actor, record, saveMode: "inline", layout: "repertoire" });
                 }
+                if (record.contentId === CAMONICA_CONTENT_ID && descriptionKey === CAMONICA_CONTENT_ID) {
+                    if (getCamonicaInvocationData(actor)) combinedDescription += getCamonicaActionButtons({ sourceActor: actor, record, saveMode: "inline", layout: "repertoire" });
+                }
+                if (record.contentId === ATRYL_CONTENT_ID && descriptionKey === ATRYL_CONTENT_ID) {
+                    if (getAtrylInvocationData(actor)) combinedDescription += getAtrylActionButtons({ sourceActor: actor, record, saveMode: "inline", layout: "repertoire" });
+                }
+                if (record.contentId === THULLAX_CONTENT_ID && descriptionKey === THULLAX_CONTENT_ID) {
+                    if (getThullaxInvocationData(actor)) combinedDescription += getThullaxActionButtons({ sourceActor: actor, record, saveMode: "inline", layout: "repertoire" });
+                }
                 enrichedDescriptions.set(descriptionKey, combinedDescription);
                 if (!root.contains(description)) return;
                 description.innerHTML = combinedDescription;
                 bindEsvadirManualActions(description);
                 bindRanshuManualActions(description);
+                bindCamonicaManualActions(description);
+                bindAtrylManualActions(description);
+                bindThullaxManualActions(description);
                 setDescriptionExpanded(button, description, true);
             } catch (error) {
                 console.error(
@@ -2050,6 +3004,7 @@ function bindRunicEntryRuneInteractions(root, actor, groups, etchedEntries = [],
         button.addEventListener("click", (event) => {
             event.preventDefault();
             event.stopPropagation();
+            if (!isRunesmithChangesEnabled()) return;
             const applicationId = button.dataset.olegsQolEtchedApplicationId ?? button.dataset.olegsQolTracedApplicationId;
             const applicationEntry = applicationId
                 ? etchedEntries.find((entry) => entry.applicationId === button.dataset.olegsQolEtchedApplicationId)
@@ -2075,6 +3030,7 @@ function bindRunicEntryRuneInteractions(root, actor, groups, etchedEntries = [],
         button.dataset.olegsQolBound = "true";
         button.addEventListener("click", (event) => {
             event.preventDefault();
+            if (!isRunesmithChangesEnabled()) return;
             void openEtchRunesmithRune({ actor, contentId: button.dataset.olegsQolContentId, onChanged: refreshRunicEntryForActor, onBeforeUpdate: captureRunicEntrySheetState });
         });
     });
@@ -2083,6 +3039,7 @@ function bindRunicEntryRuneInteractions(root, actor, groups, etchedEntries = [],
         button.dataset.olegsQolBound = "true";
         button.addEventListener("click", (event) => {
             event.preventDefault();
+            if (!isRunesmithChangesEnabled()) return;
             void openTraceRunesmithRune({ actor, contentId: button.dataset.olegsQolContentId, onChanged: refreshRunicEntryForActor, onBeforeUpdate: captureRunicEntrySheetState });
         });
     });
@@ -2091,6 +3048,7 @@ function bindRunicEntryRuneInteractions(root, actor, groups, etchedEntries = [],
         button.dataset.olegsQolBound = "true";
         button.addEventListener("click", (event) => {
             event.preventDefault();
+            if (!isRunesmithChangesEnabled()) return;
             if (button.disabled) return;
             const placement = button.dataset.olegsQolInvokePlacement;
             const applicationId = button.dataset.olegsQolApplicationId ?? null;
@@ -2107,6 +3065,7 @@ function bindRunicEntryRuneInteractions(root, actor, groups, etchedEntries = [],
         button.dataset.olegsQolBound = "true";
         button.addEventListener("click", async (event) => {
             event.preventDefault();
+            if (!isRunesmithChangesEnabled()) return;
             if (button.disabled) return;
             button.disabled = true;
             try {
@@ -2123,6 +3082,7 @@ function bindRunicEntryRuneInteractions(root, actor, groups, etchedEntries = [],
         button.dataset.olegsQolBound = "true";
         button.addEventListener("click", async (event) => {
             event.preventDefault();
+            if (!isRunesmithChangesEnabled()) return;
             if (button.disabled) return;
             button.disabled = true;
             try {
@@ -2137,6 +3097,7 @@ function bindRunicEntryRuneInteractions(root, actor, groups, etchedEntries = [],
         button.dataset.olegsQolBound = "true";
         button.addEventListener("click", async (event) => {
             event.preventDefault();
+            if (!isRunesmithChangesEnabled()) return;
             if (button.disabled) return;
             button.disabled = true;
             try {
@@ -2154,6 +3115,7 @@ function bindRunicEntryRuneInteractions(root, actor, groups, etchedEntries = [],
         button.dataset.olegsQolBound = "true";
         button.addEventListener("click", async (event) => {
             event.preventDefault();
+            if (!isRunesmithChangesEnabled()) return;
             if (button.disabled) return;
             button.disabled = true;
             try {
@@ -2168,6 +3130,7 @@ function bindRunicEntryRuneInteractions(root, actor, groups, etchedEntries = [],
         button.dataset.olegsQolBound = "true";
         button.addEventListener("click", async (event) => {
             event.preventDefault();
+            if (!isRunesmithChangesEnabled()) return;
             if (button.disabled) return;
             button.disabled = true;
             try {
@@ -2229,11 +3192,12 @@ async function injectRunicEntry(sheet, html, hookName = "unknown") {
         )
         .forEach((element) => element.remove());
 
-    if (!isRunesmith) {
-        runicEntrySheets.delete(sheet.actor?.uuid);
+    if (!isRunesmithChangesEnabled() || !isRunesmith) {
+        if (isRunesmith) runicEntrySheets.set(sheet.actor.uuid, sheet);
+        else runicEntrySheets.delete(sheet.actor?.uuid);
         debugRunicEntry("Runic Entry insertion skipped.", {
             hookName,
-            reason: "actor-is-not-runesmith",
+            reason: !isRunesmithChangesEnabled() ? "runesmith-changes-disabled" : "actor-is-not-runesmith",
             existingRootCountBeforeCleanup: existingBeforeCleanup,
         });
         return;
@@ -5104,6 +6068,7 @@ class OlegsQolSettings extends FormApplicationBase {
 
         const data = super.getData(options);
         const triggerMode = game.settings.get(MODULE_ID, "bloodsprayTriggerMode");
+        const runesmithChangesEnabled = isRunesmithChangesEnabled();
 
         return {
             ...data,
@@ -5111,6 +6076,7 @@ class OlegsQolSettings extends FormApplicationBase {
             triggerModeFirstPerRound: triggerMode === TRIGGER_MODES.FIRST_PER_ROUND,
             triggerModeAlways: triggerMode === TRIGGER_MODES.ALWAYS,
             debug: game.settings.get(MODULE_ID, "debug"),
+            runesmithChangesEnabled,
             i18n: game.i18n.translations?.[I18N_PREFIX] ?? {},
         };
     }
@@ -5128,6 +6094,11 @@ class OlegsQolSettings extends FormApplicationBase {
 
         await game.settings.set(MODULE_ID, "bloodsprayTriggerMode", triggerMode);
         await game.settings.set(MODULE_ID, "debug", Boolean(formData.debug));
+        await game.settings.set(
+            MODULE_ID,
+            RUNESMITH_CHANGES_ENABLED_SETTING,
+            Boolean(formData.runesmithChangesEnabled)
+        );
 
         ui.notifications.info(localizeModule("settings.devMode.saved"));
     }
@@ -5143,6 +6114,16 @@ class OlegsQolSettings extends FormApplicationBase {
 }
 
 Hooks.once("init", () => {
+    game.settings.register(MODULE_ID, RUNESMITH_CHANGES_ENABLED_SETTING, {
+        name: localizeModule("settings.devMode.runesmithChanges.name"),
+        scope: "world",
+        config: false,
+        restricted: true,
+        type: Boolean,
+        default: false,
+        onChange: () => { void handleRunesmithChangesSettingChange(); },
+    });
+
     game.settings.register(MODULE_ID, RUNESMITH_HIDE_EMPTY_LEVELS_SETTING, {
         name: localizeModule("Runesmith.hideEmptyLevels"),
         scope: "client",
@@ -5217,6 +6198,7 @@ Hooks.once("init", () => {
 
     Hooks.on("renderSettingsConfig", filterDevModeMenuVisibility);
     debugRunicEntry("Runic Entry sheet-hook registration invoked from init.");
+    installRunesmithPreparedResistanceAdjustments();
     registerRunicEntrySheetHook();
     Hooks.on("deleteActor", closeRunesmithRepertoireForActor);
     Hooks.on("shutdown", closeAllRunesmithRepertoireApplications);
@@ -5235,9 +6217,18 @@ Hooks.once("init", () => {
     Hooks.on("createChatMessage", handleBloodspraySavingThrowMessage);
     Hooks.on("createChatMessage", handleEsvadirInvocationSaveMessage);
     Hooks.on("createChatMessage", handleRanshuInvocationSaveMessage);
+    Hooks.on("createChatMessage", handleAtrylInvocationSaveMessage);
+    Hooks.on("createChatMessage", handleThullaxInvocationSaveMessage);
+    Hooks.on("createChatMessage", handleCamonicaInvocationSaveMessage);
     Hooks.on("updateChatMessage", handleEsvadirInvocationSaveMessage);
     Hooks.on("updateChatMessage", handleRanshuInvocationSaveMessage);
+    Hooks.on("updateChatMessage", handleAtrylInvocationSaveMessage);
+    Hooks.on("updateChatMessage", handleThullaxInvocationSaveMessage);
+    Hooks.on("updateChatMessage", handleCamonicaInvocationSaveMessage);
     Hooks.on("updateChatMessage", handleEsvadirDamageDialogRequest);
+    Hooks.on("updateChatMessage", handleAtrylDamageDialogRequest);
+    Hooks.on("updateChatMessage", handleThullaxDamageDialogRequest);
+    Hooks.on("updateChatMessage", handleCamonicaDamageDialogRequest);
     Hooks.on("createItem", handleGuidingShotItemCreated);
     Hooks.on("createItem", handleSharedStratagemItemCreated);
     Hooks.on("createItem", handlePassiveRuneEffectsItemChange);
@@ -5264,6 +6255,8 @@ Hooks.once("init", () => {
     Hooks.on("createCombat", captureTracedRuneCombatSnapshot);
     Hooks.on("updateCombat", handleTracedRuneCombatUpdate);
     Hooks.on("deleteCombat", handleTracedRuneCombatDeleted);
+    Hooks.on("deleteCombat", clearAtrylDazzledAfterCombat);
+    Hooks.on("deleteCombat", clearCamonicaStupefiedAfterCombat);
     Hooks.on("createCombatant", handleTracedRuneCombatantUpdate);
     Hooks.on("updateCombatant", handleTracedRuneCombatantUpdate);
     Hooks.on("deleteCombatant", handleTracedRuneCombatantUpdate);
@@ -5296,7 +6289,7 @@ Hooks.once("ready", async () => {
         return;
     }
 
-    await runeRegistry.initialize();
+    if (isRunesmithChangesEnabled()) await runeRegistry.initialize();
 
     const module = game.modules.get(MODULE_ID);
     if (module) {
@@ -5327,12 +6320,19 @@ Hooks.once("ready", async () => {
         await removeLegacyWhispersWorldMacro();
         await rebuildGuidingShotActivationRegistry();
         await rebuildSharedStratagemActivationRegistry();
-        for (const combat of game.combats ?? []) captureTracedRuneCombatSnapshot(combat);
-        await requestTracedRuneCombatReconciliation();
-        try {
-            await reconcilePassiveRuneEffects({ localize: localizeModule });
-        } catch (error) {
-            console.error(`${MODULE_TITLE} | Passive rune Effect reconciliation failed.`, error);
+        if (isRunesmithChangesEnabled()) {
+            for (const combat of game.combats ?? []) captureTracedRuneCombatSnapshot(combat);
+            try {
+                await reconcileRunesmithChanges();
+            } catch (error) {
+                console.error(`${MODULE_TITLE} | Runesmith Effect reconciliation failed.`, error);
+            }
+        } else {
+            try {
+                await removeModuleRunesmithEffects();
+            } catch (error) {
+                console.error(`${MODULE_TITLE} | Runesmith Effect cleanup failed.`, error);
+            }
         }
     }
 
@@ -14220,6 +15220,7 @@ function getMessageSpeakerActor(message) {
 }
 
 async function handleEsvadirInvocationSaveMessage(message) {
+    if (!isRunesmithChangesEnabled()) return;
     if (!message?.isCheckRoll || message?.flags?.pf2e?.context?.type !== "saving-throw") return;
     const invocationId = getEsvadirInvocationIdFromSave(message);
     if (!invocationId || pendingEsvadirSaveResolutionRequests.has(invocationId)) return;
@@ -14241,6 +15242,7 @@ function getEsvadirInvocationChatRoot(messageId) {
 }
 
 async function handleEsvadirDamageDialogRequest(message) {
+    if (!isRunesmithChangesEnabled()) return;
     const invocation = message?.flags?.[MODULE_ID]?.[ESVADIR_INVOCATION_FLAG] ?? null;
     const invocationId = invocation?.invocationId ?? null;
     if (!invocationId || invocation.damageDialogState !== "requested" ||
@@ -14284,6 +15286,7 @@ function getRanshuInvocationIdFromSave(message) {
 }
 
 async function handleRanshuInvocationSaveMessage(message) {
+    if (!isRunesmithChangesEnabled()) return;
     if (!message?.isCheckRoll || message?.flags?.pf2e?.context?.type !== "saving-throw") return;
     const invocationId = getRanshuInvocationIdFromSave(message);
     if (!invocationId || pendingRanshuSaveResolutionRequests.has(invocationId)) return;
@@ -14294,6 +15297,7 @@ async function handleRanshuInvocationSaveMessage(message) {
 }
 
 async function handleRanshuDamageDialogRequest(message) {
+    if (!isRunesmithChangesEnabled()) return;
     const invocation = message?.flags?.[MODULE_ID]?.[RANSHU_INVOCATION_FLAG] ?? null;
     const invocationId = invocation?.invocationId ?? null;
     if (!invocationId || invocation.damageDialogState !== "requested" || invocation.damageDialogUserId !== game.user?.id || pendingRanshuDamageDialogClaims.has(invocationId)) return;
@@ -14310,6 +15314,146 @@ async function handleRanshuDamageDialogRequest(message) {
         console.error("Oleg's QoL | Failed to open Ranshu invocation damage dialog.", { invocationId, error });
         ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
     } finally { pendingRanshuDamageDialogClaims.delete(invocationId); }
+}
+
+function findAtrylInvocationMarker(value, seen = new Set()) {
+    if (typeof value === "string") return value.startsWith(ATRYL_INVOCATION_OPTION_PREFIX) ? value : null;
+    if (!value || typeof value !== "object" || seen.has(value)) return null;
+    seen.add(value);
+    for (const entry of Array.isArray(value) ? value : Object.values(value)) {
+        const marker = findAtrylInvocationMarker(entry, seen);
+        if (marker) return marker;
+    }
+    return null;
+}
+
+function getAtrylInvocationIdFromSave(message) {
+    const marker = findAtrylInvocationMarker(message?.rolls?.[0]?.options) ?? findAtrylInvocationMarker(message?.flags?.pf2e?.context);
+    return marker?.slice(ATRYL_INVOCATION_OPTION_PREFIX.length) || null;
+}
+
+async function handleAtrylInvocationSaveMessage(message) {
+    if (!isRunesmithChangesEnabled()) return;
+    if (!message?.isCheckRoll || message?.flags?.pf2e?.context?.type !== "saving-throw") return;
+    const invocationId = getAtrylInvocationIdFromSave(message);
+    if (!invocationId || pendingAtrylSaveResolutionRequests.has(invocationId)) return;
+    pendingAtrylSaveResolutionRequests.add(invocationId);
+    try { await executeAuthorityAsGM("resolveAtrylInvocationSave", { invocationId, saveMessageId: message.id }, { notify: false }); }
+    catch (error) { console.error("Oleg's QoL | Failed to request Atryl invocation save resolution.", { invocationId, error }); }
+    finally { pendingAtrylSaveResolutionRequests.delete(invocationId); }
+}
+
+async function handleAtrylDamageDialogRequest(message) {
+    if (!isRunesmithChangesEnabled()) return;
+    const invocation = message?.flags?.[MODULE_ID]?.[ATRYL_INVOCATION_FLAG] ?? null;
+    const invocationId = invocation?.invocationId ?? null;
+    if (!invocationId || invocation.damageDialogState !== "requested" || invocation.damageDialogUserId !== game.user?.id || pendingAtrylDamageDialogClaims.has(invocationId)) return;
+    const root = getEsvadirInvocationChatRoot(message.id);
+    if (!root) return;
+    pendingAtrylDamageDialogClaims.add(invocationId);
+    try {
+        const claimed = await executeAuthorityAsGM("claimAtrylDamageDialog", { sourceActorUuid: invocation.sourceActorUuid, invocationId }, { notify: false });
+        if (!claimed?.ok) return;
+        const sourceActor = await fromUuid(invocation.sourceActorUuid);
+        if (!getRunesmithPrimaryClass(sourceActor)) throw new Error("Atryl invocation source is unavailable.");
+        await openAtrylDamageDialog({ sourceActor, root });
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to open Atryl invocation damage dialog.", { invocationId, error });
+        ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+    } finally { pendingAtrylDamageDialogClaims.delete(invocationId); }
+}
+
+function findThullaxInvocationMarker(value, seen = new Set()) {
+    if (typeof value === "string") return value.startsWith(THULLAX_INVOCATION_OPTION_PREFIX) ? value : null;
+    if (!value || typeof value !== "object" || seen.has(value)) return null;
+    seen.add(value);
+    for (const entry of Array.isArray(value) ? value : Object.values(value)) {
+        const marker = findThullaxInvocationMarker(entry, seen);
+        if (marker) return marker;
+    }
+    return null;
+}
+
+function getThullaxInvocationIdFromSave(message) {
+    const marker = findThullaxInvocationMarker(message?.rolls?.[0]?.options) ?? findThullaxInvocationMarker(message?.flags?.pf2e?.context);
+    return marker?.slice(THULLAX_INVOCATION_OPTION_PREFIX.length) || null;
+}
+
+async function handleThullaxInvocationSaveMessage(message) {
+    if (!isRunesmithChangesEnabled() || !message?.isCheckRoll || message?.flags?.pf2e?.context?.type !== "saving-throw") return;
+    const invocationId = getThullaxInvocationIdFromSave(message);
+    if (!invocationId || pendingThullaxSaveResolutionRequests.has(invocationId)) return;
+    pendingThullaxSaveResolutionRequests.add(invocationId);
+    try { await executeAuthorityAsGM("resolveThullaxInvocationSave", { invocationId, saveMessageId: message.id }, { notify: false }); }
+    catch (error) { console.error("Oleg's QoL | Failed to request Thullax invocation save resolution.", { invocationId, error }); }
+    finally { pendingThullaxSaveResolutionRequests.delete(invocationId); }
+}
+
+async function handleThullaxDamageDialogRequest(message) {
+    if (!isRunesmithChangesEnabled()) return;
+    const invocation = message?.flags?.[MODULE_ID]?.[THULLAX_INVOCATION_FLAG] ?? null;
+    const invocationId = invocation?.invocationId ?? null;
+    if (!invocationId || invocation.damageDialogState !== "requested" || invocation.damageDialogUserId !== game.user?.id || pendingThullaxDamageDialogClaims.has(invocationId)) return;
+    const root = getEsvadirInvocationChatRoot(message.id);
+    if (!root) return;
+    pendingThullaxDamageDialogClaims.add(invocationId);
+    try {
+        const claimed = await executeAuthorityAsGM("claimThullaxDamageDialog", { sourceActorUuid: invocation.sourceActorUuid, invocationId }, { notify: false });
+        if (!claimed?.ok) return;
+        const sourceActor = await fromUuid(invocation.sourceActorUuid);
+        if (!getRunesmithPrimaryClass(sourceActor)) throw new Error("Thullax invocation source is unavailable.");
+        await openThullaxDamageDialog({ sourceActor, root });
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to open Thullax invocation damage dialog.", { invocationId, error });
+        ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+    } finally { pendingThullaxDamageDialogClaims.delete(invocationId); }
+}
+
+function findCamonicaInvocationMarker(value, seen = new Set()) {
+    if (typeof value === "string") return value.startsWith(CAMONICA_INVOCATION_OPTION_PREFIX) ? value : null;
+    if (!value || typeof value !== "object" || seen.has(value)) return null;
+    seen.add(value);
+    for (const entry of Array.isArray(value) ? value : Object.values(value)) {
+        const marker = findCamonicaInvocationMarker(entry, seen);
+        if (marker) return marker;
+    }
+    return null;
+}
+
+function getCamonicaInvocationIdFromSave(message) {
+    const marker = findCamonicaInvocationMarker(message?.rolls?.[0]?.options) ?? findCamonicaInvocationMarker(message?.flags?.pf2e?.context);
+    return marker?.slice(CAMONICA_INVOCATION_OPTION_PREFIX.length) || null;
+}
+
+async function handleCamonicaInvocationSaveMessage(message) {
+    if (!isRunesmithChangesEnabled()) return;
+    if (!message?.isCheckRoll || message?.flags?.pf2e?.context?.type !== "saving-throw") return;
+    const invocationId = getCamonicaInvocationIdFromSave(message);
+    if (!invocationId || pendingCamonicaSaveResolutionRequests.has(invocationId)) return;
+    pendingCamonicaSaveResolutionRequests.add(invocationId);
+    try { await executeAuthorityAsGM("resolveCamonicaInvocationSave", { invocationId, saveMessageId: message.id }, { notify: false }); }
+    catch (error) { console.error("Oleg's QoL | Failed to request Camonica invocation save resolution.", { invocationId, error }); }
+    finally { pendingCamonicaSaveResolutionRequests.delete(invocationId); }
+}
+
+async function handleCamonicaDamageDialogRequest(message) {
+    if (!isRunesmithChangesEnabled()) return;
+    const invocation = message?.flags?.[MODULE_ID]?.[CAMONICA_INVOCATION_FLAG] ?? null;
+    const invocationId = invocation?.invocationId ?? null;
+    if (!invocationId || invocation.damageDialogState !== "requested" || invocation.damageDialogUserId !== game.user?.id || pendingCamonicaDamageDialogClaims.has(invocationId)) return;
+    const root = getEsvadirInvocationChatRoot(message.id);
+    if (!root) return;
+    pendingCamonicaDamageDialogClaims.add(invocationId);
+    try {
+        const claimed = await executeAuthorityAsGM("claimCamonicaDamageDialog", { sourceActorUuid: invocation.sourceActorUuid, invocationId }, { notify: false });
+        if (!claimed?.ok) return;
+        const sourceActor = await fromUuid(invocation.sourceActorUuid);
+        if (!getRunesmithPrimaryClass(sourceActor)) throw new Error("Camonica invocation source is unavailable.");
+        await openCamonicaDamageDialog({ sourceActor, root });
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to open Camonica invocation damage dialog.", { invocationId, error });
+        ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+    } finally { pendingCamonicaDamageDialogClaims.delete(invocationId); }
 }
 
 function getBloodsprayCastRank({
