@@ -609,6 +609,16 @@ function buildDescription(application, sourceActor, carrier, localize) {
     }
 }
 
+// Kept public for complete Traced Effects: they use the same single passive
+// Effect source as Etched applications, rather than a second mechanical Effect.
+export function getPassiveRuneDescription(application, sourceActor, carrier, localize) {
+    return buildDescription(application, sourceActor, carrier, localize);
+}
+
+export function getPassiveRuneRules(application, sourceActor, carrier) {
+    return buildRules(application, sourceActor, carrier);
+}
+
 function buildEffectSource({ sourceActor, application, carrier, record, localize }) {
     const nameKey = effectNameKey(application.contentId);
     const flags = {

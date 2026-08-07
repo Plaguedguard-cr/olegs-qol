@@ -258,3 +258,42 @@ Before completing a rune task, the final report must state:
 - which Esvadir helpers, UI components, and execution paths were reused;
 - which new shared components were added;
 - which rune-specific exceptions were required and why.
+
+When a live Foundry client is available through CDP, use it to verify runtime behavior for changes involving PF2e hooks, chat messages, effects, combat lifecycle, or actor preparation. Static checks are not sufficient evidence that runtime mechanics work. Do not report implementation as working until the relevant live test passes.
+
+### Live Foundry CDP testing
+
+- When a running Foundry client is available through CDP, use it for live runtime validation of changes that affect PF2e mechanics, hooks, effects, chat messages, combat lifecycle, actor preparation, or similar runtime behavior.
+- Static checks such as `node --check`, JSON parsing, and `git diff --check` validate syntax and file integrity only. They are not a substitute for a relevant live Foundry test.
+- Keep Foundry running during implementation, debugging, and live-test iterations when useful.
+- After every Foundry client reload, query `http://127.0.0.1:9222/json/list` again and resolve the current `/game` page target. Do not reuse a `webSocketDebuggerUrl` or CDP session obtained before the reload.
+- For raw CDP WebSocket communication, send every command with a unique `id` and wait for the response carrying that same `id`. Do not rely on ordering of unrelated CDP events or responses.
+- Prefer a simple `Runtime.enable` followed by a minimal read-only `Runtime.evaluate` as a connection sanity check before running a larger live-test scenario.
+- If a custom PowerShell WebSocket wrapper behaves unreliably, treat the wrapper as suspect before assuming that Foundry, PF2e, or the module is broken. Use a more reliable CDP client if needed.
+- Do not claim that a live test passed unless the scenario was actually executed and its expected runtime state was observed.
+- If live testing is unavailable or blocked, report that explicitly instead of presenting static analysis as runtime verification.
+- Never modify Foundry LevelDB data directly as a substitute for exercising the normal Foundry/PF2e runtime APIs.
+- Before restoring or cleaning LevelDB-backed pack files, or before final Git staging/commit cleanup, fully close Foundry first.
+
+- Errors in the CDP test harness itself (for example JavaScript syntax errors, malformed Runtime.evaluate expressions, or wrapper bugs) are not implementation blockers. Fix the test harness and continue the required live-test automatically unless the error may have modified world data or left runtime state uncertain.
+
+### Autonomous live-test troubleshooting
+
+- Treat live-test automation as an engineering task, not as a single scripted attempt. When a test step fails, diagnose the failure, repair the test path, and continue automatically.
+- A failure of one testing technique is not a live-test blocker if another reasonable runtime, UI, API, or temporary test-harness path is available.
+- Do not stop for routine test-harness problems such as JavaScript syntax errors, stale CDP targets, WebSocket wrapper failures, inaccessible private module symbols, missing global references, DOM selector changes, or the need to locate a different runtime entry point.
+- When a private internal symbol is unavailable from CDP, inspect the module's normal execution path and prefer, in order: the real UI path, an existing public/runtime-accessible function, data already exposed through application/effect/runtime state, or a minimal temporary test bridge.
+- A temporary test bridge is allowed when necessary for live validation. It must call the existing implementation rather than duplicate game logic, must be narrowly scoped to testing, and must be removed before the final diff.
+- Before reporting a live-test blocker, try all reasonable alternatives available with the current tools. A blocker report must state what approaches were attempted and why each failed.
+- Do not send intermediate reports for recoverable test-harness failures. Continue working until the required live scenarios pass or a genuine unrecoverable blocker is reached.
+
+### Autonomous test-fix loop
+
+- Finding a runtime bug in Oleg's QoL during live validation is not a blocker. It is part of the task: diagnose it, fix it, reload Foundry when necessary, and rerun the affected live test.
+- Do not stop or report back merely because the current implementation throws an exception, a SocketLib handler is missing, an Effect is incorrect, a hook does not fire, expected state is absent, or another module-owned runtime behavior fails.
+- Continue the test -> diagnose -> fix -> reload -> retest cycle autonomously until the required scenarios pass.
+- A problem is a blocker only when it cannot reasonably be fixed or worked around within the current repository and available Foundry/CDP tooling. Bugs in code being modified by the current task are never blockers by themselves.
+- Do not send intermediate progress reports for recoverable implementation bugs or test-harness problems.
+- Before reporting an actual blocker, make multiple reasonable attempts to diagnose and resolve it and state why further progress requires something unavailable outside the current tools or repository.
+- Return to the user after live validation succeeds, not after the first failed live-test step.
+- Do not return a partial validation report while required live-test scenarios remain unfinished. Passing one scenario or completing static checks does not complete a task whose live validation matrix is still incomplete.

@@ -64,10 +64,13 @@ const MODULE_VERSION = "0.0.40";
 const PF2E_SUPPORTED_VERSION = Object.freeze([8, 4, 0]);
 const RUNESMITH_CLASS_SLUG = "runesmith";
 const ESVADIR_CONTENT_ID = "runesmith.rune.esvadir";
+const REHGOG_CONTENT_ID = "runesmith.rune.rehgog";
 const RANSHU_CONTENT_ID = "runesmith.rune.ranshu";
+const SERTUM_CONTENT_ID = "runesmith.rune.sertum";
 const ATRYL_CONTENT_ID = "runesmith.rune.atryl";
 const THULLAX_CONTENT_ID = "runesmith.rune.thullax";
 const CAMONICA_CONTENT_ID = "runesmith.rune.camonica";
+const HOLTRIK_CONTENT_ID = "runesmith.rune.holtrik";
 const ESVADIR_INVOCATION_FLAG = "esvadirInvocation";
 const ESVADIR_INVOCATION_OPTION_PREFIX = "olegs-qol:esvadir-invocation:";
 const RANSHU_INVOCATION_FLAG = "ranshuInvocation";
@@ -80,11 +83,16 @@ const ATRYL_INVOCATION_FLAG = "atrylInvocation";
 const ATRYL_INVOCATION_OPTION_PREFIX = "olegs-qol:atryl-invocation:";
 const THULLAX_INVOCATION_FLAG = "thullaxInvocation";
 const THULLAX_INVOCATION_OPTION_PREFIX = "olegs-qol:thullax-invocation:";
+const NEXT_STRIKE_EFFECT_FLAG = "nextStrikeEffect";
+const REHGOG_INVOCATION_FLAG = "rehgogInvocation";
+const REHGOG_DAMAGE_RESERVATION_FLAG = "rehgogDamageReservation";
+const REHGOG_DEBUG_PREFIX = "[Oleg's QoL][RehgogDebug]";
 const pendingEsvadirInvocations = new Set();
 const pendingEsvadirDamage = new Set();
 const pendingEsvadirSaveResolutionRequests = new Set();
 const pendingEsvadirDamageDialogClaims = new Set();
 const pendingRanshuInvocations = new Set();
+const pendingSertumInvocations = new Set();
 const pendingRanshuSaveResolutionRequests = new Set();
 const pendingRanshuDamageDialogClaims = new Set();
 const pendingRanshuTurnReminders = new Set();
@@ -92,6 +100,7 @@ const pendingCamonicaInvocations = new Set();
 const pendingCamonicaSaveResolutionRequests = new Set();
 const pendingCamonicaDamageDialogClaims = new Set();
 const pendingCamonicaTurnReminders = new Set();
+const pendingHoltrikInvocations = new Set();
 const pendingAtrylInvocations = new Set();
 const pendingAtrylSaveResolutionRequests = new Set();
 const pendingAtrylDamageDialogClaims = new Set();
@@ -99,6 +108,10 @@ const pendingThullaxInvocations = new Set();
 const pendingThullaxSaveResolutionRequests = new Set();
 const pendingThullaxSaveResolutions = new Set();
 const pendingThullaxDamageDialogClaims = new Set();
+const pendingRehgogInvocations = new Set();
+const pendingNextStrikeEffectClaims = new Set();
+const processedNextStrikeEffectMessages = new Map();
+const pendingRehgogDamageReservations = new Set();
 const RUNESMITH_PREPARE_WRAPPER_MARKER = Symbol.for("olegs-qol-runesmith-prepare-wrapper");
 const RUNIC_ENTRY_DEBUG_PREFIX = "[Oleg's QoL][Runic Entry Debug]";
 const RUNESMITH_HIDE_EMPTY_LEVELS_SETTING = "hideEmptyRunicLevels";
@@ -154,7 +167,10 @@ function isModuleRunesmithEffect(effect) {
         (typeof flags.camonicaStupefied?.invocationId === "string" &&
             typeof flags.camonicaStupefied?.sourceActorUuid === "string") ||
         flags.pluunaStealthPenaltyTemplate?.feature === "runesmith.rune.pluuna" ||
-        flags.yudiciAcBonusTemplate?.feature === "runesmith.rune.yudici"
+        flags.yudiciAcBonusTemplate?.feature === "runesmith.rune.yudici" ||
+        (typeof flags.holtrikInvocation?.sourceActorUuid === "string") ||
+        (typeof flags[NEXT_STRIKE_EFFECT_FLAG]?.invocationId === "string" &&
+            typeof flags[NEXT_STRIKE_EFFECT_FLAG]?.sourceActorUuid === "string")
     );
 }
 
@@ -608,10 +624,13 @@ initializeSocketLibAuthority({
         ["synchronizePassiveRuneEffects", synchronizePassiveRuneEffectsAuthority],
         ["removePassiveRuneEffects", removePassiveRuneEffectsAuthority],
         ["invokeEsvadir", invokeEsvadirAuthority],
+        ["invokeRehgog", invokeRehgogAuthority],
         ["invokeRanshu", invokeRanshuAuthority],
+        ["invokeSertum", invokeSertumAuthority],
         ["invokeAtryl", invokeAtrylAuthority],
         ["invokeThullax", invokeThullaxAuthority],
         ["invokeCamonica", invokeCamonicaAuthority],
+        ["invokeHoltrik", invokeHoltrikAuthority],
         ["resolveEsvadirInvocationSave", resolveEsvadirInvocationSaveAuthority],
         ["resolveRanshuInvocationSave", resolveRanshuInvocationSaveAuthority],
         ["resolveAtrylInvocationSave", resolveAtrylInvocationSaveAuthority],
@@ -632,6 +651,9 @@ initializeSocketLibAuthority({
         ["reconcileTracedRunePlaceholders", reconcileTracedRunesmithPlaceholdersAuthority],
         ["clearTracedRunesAfterCombat", (payload) => guardRunesmithAuthority(clearTracedRunesmithCombatAuthority, payload)],
         ["keepTracedRunesAfterCombat", (payload) => guardRunesmithAuthority(keepTracedRunesmithCombatAuthority, payload)],
+        ["claimNextStrikeEffectAttempt", claimNextStrikeEffectAttemptAuthority],
+        ["prepareRehgogDamageReservation", prepareRehgogDamageReservationAuthority],
+        ["finalizeRehgogDamageReservation", finalizeRehgogDamageReservationAuthority],
     ],
     getLocale: getModuleLanguage,
     localize: localizeModule,
@@ -892,6 +914,54 @@ async function invokeRanshuAuthority({ sourceActorUuid, runeUuid, contentId, app
     }
 }
 
+async function invokeSertumAuthority({ sourceActorUuid, runeUuid, contentId, applicationId, placement }) {
+    if (!isRunesmithChangesEnabled() || !game.user?.isGM || game.users?.activeGM !== game.user ||
+        contentId !== SERTUM_CONTENT_ID || !["etched", "traced"].includes(placement) ||
+        ![sourceActorUuid, runeUuid, applicationId].every((value) => typeof value === "string" && value)) {
+        return { ok: false, code: "invalid-sertum-invocation" };
+    }
+    const lockKey = `${sourceActorUuid}:${placement}:${applicationId}`;
+    if (pendingSertumInvocations.has(lockKey)) return { ok: false, code: "sertum-invocation-busy" };
+    pendingSertumInvocations.add(lockKey);
+    try {
+        const sourceActor = await fromUuid(sourceActorUuid);
+        if (!getRunesmithPrimaryClass(sourceActor)) return { ok: false, code: "invalid-sertum-invocation" };
+        await runeRegistry.initialize();
+        const record = getSertumRecord(runeUuid);
+        const applications = sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.[placement];
+        const application = Array.isArray(applications) ? applications.find((entry) =>
+            entry?.applicationId === applicationId && entry?.contentId === SERTUM_CONTENT_ID) : null;
+        const normalized = (await getAvailableRunicApplications(sourceActor)).find((entry) =>
+            entry.applicationId === applicationId && entry.placement === placement && entry.rune?.uuid === record?.uuid
+        );
+        const bearerActor = await fromUuid(application?.bearerActorUuid ?? "");
+        if (!record || !application || !normalized || bearerActor?.documentName !== "Actor") {
+            return { ok: false, code: "sertum-application-unavailable" };
+        }
+
+        let removed = false;
+        if (placement === "etched") {
+            const result = await removeEtchedRunesmithApplicationAndEffect({ actor: sourceActor, applicationId, force: true });
+            removed = Boolean(result?.ok && !(sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.etched ?? [])
+                .some((entry) => entry?.applicationId === applicationId));
+        } else {
+            const nextFlags = foundry.utils.deepClone(sourceActor.flags?.[MODULE_ID]?.runesmith ?? {});
+            nextFlags.applications = { ...(nextFlags.applications && typeof nextFlags.applications === "object" ? nextFlags.applications : {}), traced: applications.filter((entry) => entry?.applicationId !== applicationId) };
+            await sourceActor.update({ [`flags.${MODULE_ID}.runesmith`]: nextFlags }, { olegsQolRunesmithInvocation: "sertum", olegsQolOperationId: foundry.utils.randomID() });
+            removed = Boolean((await removeTracedRunePlaceholderAuthority({ sourceActorUuid: sourceActor.uuid, targetActorUuid: bearerActor.uuid, applicationId }))?.ok);
+        }
+        if (!removed) return { ok: false, code: "sertum-effect-removal-failed" };
+
+        await createSertumInvocationMessage({ sourceActor, record, placement, applicationId });
+        return { ok: true };
+    } catch (error) {
+        console.error("Oleg's QoL | Sertum invocation authority failed.", { sourceActorUuid, applicationId, placement, error });
+        return { ok: false, code: "sertum-invocation-failed" };
+    } finally {
+        pendingSertumInvocations.delete(lockKey);
+    }
+}
+
 async function resolveRanshuInvocationSaveAuthority({ invocationId, saveMessageId }) {
     if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     if (!game.user?.isGM || game.users?.activeGM !== game.user || ![invocationId, saveMessageId].every((value) => typeof value === "string" && value)) return { ok: false, code: "invalid-ranshu-save-result" };
@@ -1036,6 +1106,96 @@ async function claimCamonicaDamageDialogAuthority({ sourceActorUuid, invocationI
     return { ok: true };
 }
 
+function getHoltrikRaiseAction(bearerActor, shield) {
+    if (shield?.isRaised || bearerActor?.heldShield?.id !== shield?.id) return null;
+    return (bearerActor.system?.actions ?? []).find((action) =>
+        action?.ready && action.item?.shield?.id === shield.id
+    )?.auxiliaryActions?.find((action) => action?.action === "raise-a-shield") ?? null;
+}
+
+async function createHoltrikInvocationEffect(bearerActor, sourceActor) {
+    const existing = [...(bearerActor?.items ?? [])].filter((item) => item?.flags?.[MODULE_ID]?.holtrikInvocation?.sourceActorUuid === sourceActor?.uuid);
+    if (existing.length) await bearerActor.deleteEmbeddedDocuments("Item", existing.map((item) => item.id));
+    const [effect] = await bearerActor.createEmbeddedDocuments("Item", [{
+        name: localizeModule("Runesmith.holtrikInvocationEffectName"), type: "effect", img: "systems/pf2e/icons/abilities/blue-rune-ancient.webp",
+        // PF2e anchors an owned Effect's turn expiry to context.origin.actor.
+        // The Effect belongs to the bearer, so its origin must be the bearer;
+        // retain the Runesmith only in module flags for source identification.
+        system: { description: { value: localizeModule("Runesmith.holtrikInvocationEffectDescription"), gm: "" }, rules: [{ key: "FlatModifier", selector: ["ac"], slug: "holtrik-invocation", type: "status", value: 1 }], slug: "holtrik-invocation", level: { value: 1 }, traits: { value: [], otherTags: [] }, duration: { value: 1, unit: "rounds", expiry: "turn-start", sustained: false }, tokenIcon: { show: true }, unidentified: false, fromSpell: false, badge: null, context: { origin: { actor: bearerActor.uuid, token: null, item: null, spellcasting: null, rollOptions: [] } } },
+        flags: { [MODULE_ID]: { holtrikInvocation: { sourceActorUuid: sourceActor.uuid } } },
+    }]);
+    return Boolean(effect);
+}
+
+async function invokeHoltrikAuthority({ sourceActorUuid, runeUuid, contentId, applicationId, placement }) {
+    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
+    if (!game.user?.isGM || game.users?.activeGM !== game.user || contentId !== HOLTRIK_CONTENT_ID ||
+        !["etched", "traced"].includes(placement) || ![sourceActorUuid, runeUuid, applicationId].every((value) => typeof value === "string" && value)) {
+        return { ok: false, code: "invalid-holtrik-invocation" };
+    }
+    const lockKey = `${sourceActorUuid}:${placement}:${applicationId}`;
+    if (pendingHoltrikInvocations.has(lockKey)) return { ok: false, code: "holtrik-invocation-busy" };
+    pendingHoltrikInvocations.add(lockKey);
+    try {
+        const sourceActor = await fromUuid(sourceActorUuid);
+        if (!getRunesmithPrimaryClass(sourceActor)) return { ok: false, code: "invalid-holtrik-invocation" };
+        await runeRegistry.initialize();
+        const record = runeRegistry.getAll().find((entry) => entry.uuid === runeUuid && entry.contentId === HOLTRIK_CONTENT_ID && entry.kind === "rune") ?? null;
+        const applications = sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.[placement];
+        const application = Array.isArray(applications)
+            ? applications.find((entry) => entry?.applicationId === applicationId && entry?.contentId === HOLTRIK_CONTENT_ID)
+            : null;
+        const normalized = (await getAvailableRunicApplications(sourceActor)).find((entry) =>
+            entry.applicationId === applicationId && entry.placement === placement && entry.rune?.uuid === record?.uuid
+        );
+        if (!record || !application || !normalized || application.targetKind !== "item" ||
+            typeof application.targetUuid !== "string" || typeof application.bearerActorUuid !== "string") {
+            return { ok: false, code: "holtrik-application-unavailable" };
+        }
+        const [shield, bearerActor] = await Promise.all([fromUuid(application.targetUuid), fromUuid(application.bearerActorUuid)]);
+        if (shield?.documentName !== "Item" || shield.type !== "shield" || shield.actor?.uuid !== bearerActor?.uuid ||
+            bearerActor?.documentName !== "Actor") return { ok: false, code: "holtrik-application-unavailable" };
+        const linkedEffect = [...(bearerActor.items ?? [])].some((item) => placement === "etched"
+            ? item?.flags?.[MODULE_ID]?.passiveRuneEffect?.applicationId === applicationId &&
+                item.flags[MODULE_ID].passiveRuneEffect.contentId === HOLTRIK_CONTENT_ID &&
+                item.flags[MODULE_ID].passiveRuneEffect.sourceActorUuid === sourceActor.uuid &&
+                item.flags[MODULE_ID].passiveRuneEffect.bearerActorUuid === bearerActor.uuid &&
+                item.flags[MODULE_ID].passiveRuneEffect.itemId === shield.id
+            : item?.flags?.[MODULE_ID]?.tracedRunePlaceholder?.applicationId === applicationId &&
+                item.flags[MODULE_ID].tracedRunePlaceholder.contentId === HOLTRIK_CONTENT_ID &&
+                item.flags[MODULE_ID].tracedRunePlaceholder.sourceActorUuid === sourceActor.uuid &&
+                item.flags[MODULE_ID].tracedRunePlaceholder.itemId === shield.id
+        );
+        if (!linkedEffect) return { ok: false, code: "holtrik-application-unavailable" };
+
+        const heldShield = bearerActor.heldShield;
+        const raiseAction = getHoltrikRaiseAction(bearerActor, heldShield);
+        if (!raiseAction) return { ok: false, code: "holtrik-shield-cannot-raise" };
+        await raiseAction.execute();
+        if (!heldShield?.isRaised || bearerActor.attributes?.shield?.itemId !== heldShield.id || !bearerActor.attributes?.shield?.raised) {
+            return { ok: false, code: "holtrik-shield-cannot-raise" };
+        }
+        if (!await createHoltrikInvocationEffect(bearerActor, sourceActor)) return { ok: false, code: "holtrik-invocation-effect-failed" };
+
+        let effectRemoved = false;
+        if (placement === "etched") {
+            const removal = await removeEtchedRunesmithApplicationAndEffect({ actor: sourceActor, applicationId, force: true });
+            effectRemoved = Boolean(removal?.ok && !(sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.etched ?? []).some((entry) => entry?.applicationId === applicationId));
+        } else {
+            const nextFlags = foundry.utils.deepClone(sourceActor.flags?.[MODULE_ID]?.runesmith ?? {});
+            nextFlags.applications = { ...(nextFlags.applications && typeof nextFlags.applications === "object" ? nextFlags.applications : {}), traced: applications.filter((entry) => entry?.applicationId !== applicationId) };
+            await sourceActor.update({ [`flags.${MODULE_ID}.runesmith`]: nextFlags }, { olegsQolRunesmithInvocation: "holtrik", olegsQolOperationId: foundry.utils.randomID() });
+            effectRemoved = Boolean((await removeTracedRunePlaceholderAuthority({ sourceActorUuid: sourceActor.uuid, targetActorUuid: bearerActor.uuid, applicationId }))?.ok);
+        }
+        return effectRemoved ? { ok: true } : { ok: false, code: "holtrik-effect-removal-failed" };
+    } catch (error) {
+        console.error("Oleg's QoL | Holtrik invocation authority failed.", { sourceActorUuid, applicationId, placement, error });
+        return { ok: false, code: "holtrik-invocation-failed" };
+    } finally {
+        pendingHoltrikInvocations.delete(lockKey);
+    }
+}
+
 async function invokeAtrylAuthority({ sourceActorUuid, runeUuid, contentId, applicationId, placement, requestingUserId }) {
     if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     if (!game.user?.isGM || game.users?.activeGM !== game.user || contentId !== ATRYL_CONTENT_ID ||
@@ -1171,6 +1331,414 @@ async function claimAtrylDamageDialogAuthority({ sourceActorUuid, invocationId, 
     if (!invocation || invocation.sourceActorUuid !== sourceActorUuid || invocation.damageDialogState !== "requested" || invocation.damageDialogUserId !== requestingUserId || !invocation.processed) return { ok: false, code: "atryl-damage-dialog-unavailable" };
     await message.update({ [`flags.${MODULE_ID}.${ATRYL_INVOCATION_FLAG}.damageDialogState`]: "opened" });
     return { ok: true };
+}
+
+function rehgogDebug(event, details = {}) {
+    console.info(`${REHGOG_DEBUG_PREFIX} ${event}`, {
+        userId: game.user?.id ?? null,
+        isActiveGM: game.user?.isGM && game.users?.activeGM === game.user,
+        ...details,
+    });
+}
+
+function getNextStrikeEffectData(effect) {
+    return effect?.flags?.[MODULE_ID]?.[NEXT_STRIKE_EFFECT_FLAG] ?? null;
+}
+
+function getNextStrikeEffects(actor) {
+    return [...(actor?.items ?? [])].filter((item) => item?.type === "effect" &&
+        typeof getNextStrikeEffectData(item)?.invocationId === "string");
+}
+
+function getCombatSourceTurn(sourceActor) {
+    const combat = game.combat;
+    const sourceCombatant = combat?.started && combat.active !== false
+        ? [...(combat.combatants ?? [])].find((combatant) => combatant?.actor?.uuid === sourceActor?.uuid) ?? null
+        : null;
+    return sourceCombatant ? {
+        combatId: combat.id,
+        sourceCombatantId: sourceCombatant.id,
+        createdRound: Number(combat.round),
+        createdTurn: Number(combat.turn),
+    } : null;
+}
+
+function nextStrikeEffectSource({ sourceActor, bearerActor, invocationId, feature, name, img, description }) {
+    const lifecycle = getCombatSourceTurn(sourceActor);
+    return {
+        name,
+        type: "effect",
+        img,
+        system: {
+            description: { value: description, gm: "" },
+            // PF2e uses the selected Strike's base damage die and damage type
+            // when these fields are omitted. The predicate keeps this native
+            // DamageDice synthetic to unarmed Strikes only.
+            rules: [{ key: "DamageDice", selector: "strike-damage", diceNumber: 1, predicate: ["item:category:unarmed"] }],
+            slug: "effect-next-unarmed-strike",
+            level: { value: 1 },
+            traits: { value: [], otherTags: [] },
+            duration: { value: -1, unit: "unlimited", expiry: null, sustained: false },
+            tokenIcon: { show: true }, unidentified: false, fromSpell: false, badge: null,
+            context: { origin: { actor: sourceActor.uuid, token: null, item: null, spellcasting: null, rollOptions: [] } },
+        },
+        flags: { [MODULE_ID]: { [NEXT_STRIKE_EFFECT_FLAG]: {
+            feature, invocationId, sourceActorUuid: sourceActor.uuid, bearerActorUuid: bearerActor.uuid,
+            state: "ready", lifecycle,
+        } } },
+    };
+}
+
+function getStrikeItemFromAttackContext(actor, context, message = null) {
+    const identifier = String(context?.identifier ?? "");
+    const itemId = identifier.split(".", 1)[0];
+    const messageStrike = message?._attack ?? null;
+    const matchingStrike = messageStrike?.item?.id === itemId
+        ? messageStrike
+        : [...(actor?.system?.actions ?? [])].find((strike) => strike?.item?.id === itemId) ?? null;
+    const item = actor?.items?.get?.(itemId) ?? matchingStrike?.item ?? null;
+    const traits = item?.traits ?? item?.system?.traits?.value ?? [];
+    const isUnarmed = item?.category === "unarmed" || traits?.has?.("unarmed") || traits?.includes?.("unarmed");
+    return item?.type === "weapon" && isUnarmed ? item : null;
+}
+
+async function invokeRehgogAuthority({ sourceActorUuid, runeUuid, contentId, applicationId, placement, requestingUserId }) {
+    if (!isRunesmithChangesEnabled() || !game.user?.isGM || game.users?.activeGM !== game.user ||
+        contentId !== REHGOG_CONTENT_ID || !["etched", "traced"].includes(placement) ||
+        ![sourceActorUuid, runeUuid, applicationId].every((value) => typeof value === "string" && value)) {
+        return { ok: false, code: "invalid-rehgog-invocation" };
+    }
+    const lockKey = `${sourceActorUuid}:${placement}:${applicationId}`;
+    if (pendingRehgogInvocations.has(lockKey)) return { ok: false, code: "rehgog-invocation-busy" };
+    pendingRehgogInvocations.add(lockKey);
+    try {
+        const sourceActor = await fromUuid(sourceActorUuid);
+        if (!getRunesmithPrimaryClass(sourceActor)) return { ok: false, code: "invalid-rehgog-invocation" };
+        await runeRegistry.initialize();
+        const record = getRehgogRecord(runeUuid);
+        const applications = sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.[placement];
+        const application = Array.isArray(applications) ? applications.find((entry) =>
+            entry?.applicationId === applicationId && entry?.contentId === REHGOG_CONTENT_ID) : null;
+        const normalized = (await getAvailableRunicApplications(sourceActor)).find((entry) =>
+            entry.applicationId === applicationId && entry.placement === placement && entry.rune?.uuid === record?.uuid);
+        const bearerActor = await fromUuid(application?.bearerActorUuid ?? "");
+        if (!record || !application || !normalized || bearerActor?.documentName !== "Actor") {
+            return { ok: false, code: "rehgog-application-unavailable" };
+        }
+        let removed = false;
+        if (placement === "etched") {
+            const result = await removeEtchedRunesmithApplicationAndEffect({ actor: sourceActor, applicationId, force: true });
+            removed = Boolean(result?.ok && !(sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.etched ?? [])
+                .some((entry) => entry?.applicationId === applicationId));
+        } else {
+            const nextFlags = foundry.utils.deepClone(sourceActor.flags?.[MODULE_ID]?.runesmith ?? {});
+            nextFlags.applications = { ...(nextFlags.applications && typeof nextFlags.applications === "object" ? nextFlags.applications : {}), traced: applications.filter((entry) => entry?.applicationId !== applicationId) };
+            await sourceActor.update({ [`flags.${MODULE_ID}.runesmith`]: nextFlags }, { olegsQolRunesmithInvocation: "rehgog", olegsQolOperationId: foundry.utils.randomID() });
+            removed = Boolean((await removeTracedRunePlaceholderAuthority({ sourceActorUuid: sourceActor.uuid, targetActorUuid: bearerActor.uuid, applicationId }))?.ok);
+        }
+        if (!removed) return { ok: false, code: "rehgog-effect-removal-failed" };
+        const invocationId = foundry.utils.randomID();
+        const effectSource = nextStrikeEffectSource({
+            sourceActor, bearerActor, invocationId, feature: REHGOG_CONTENT_ID,
+            name: localizeModule("Runesmith.rehgogInvocationEffectName"), img: record.img,
+            description: localizeModule("Runesmith.rehgogInvocationEffectDescription"),
+        });
+        rehgogDebug("invocation-effect-source", { authority: "active-gm-direct", invocationId, bearerActorUuid: bearerActor.uuid, source: foundry.utils.deepClone(effectSource), sourceJson: JSON.stringify(effectSource) });
+        const [effect] = await bearerActor.createEmbeddedDocuments("Item", [effectSource]);
+        if (!effect) return { ok: false, code: "rehgog-effect-create-failed" };
+        await effect.update({ [`flags.${MODULE_ID}.${NEXT_STRIKE_EFFECT_FLAG}.effectId`]: effect.id });
+        rehgogDebug("invocation-effect-created", { authority: "active-gm-direct", invocationId, bearerActorUuid: bearerActor.uuid, effectId: effect.id });
+        await createRehgogInvocationMessage({ sourceActor, record, invocation: {
+            invocationId, sourceActorUuid: sourceActor.uuid, bearerActorUuid: bearerActor.uuid,
+            runeUuid: record.uuid, contentId: record.contentId, placement, applicationId, controllerUserId: requestingUserId,
+        }, placement });
+        return { ok: true, invocationId };
+    } catch (error) {
+        console.error("Oleg's QoL | Rehgog invocation authority failed.", { sourceActorUuid, applicationId, placement, error });
+        return { ok: false, code: "rehgog-invocation-failed" };
+    } finally { pendingRehgogInvocations.delete(lockKey); }
+}
+
+function getRehgogDamageReservation(message) {
+    return message?.flags?.[MODULE_ID]?.[REHGOG_DAMAGE_RESERVATION_FLAG] ?? null;
+}
+
+function isRehgogDamageReservationExpired(reservation) {
+    const lifecycle = reservation?.lifecycle;
+    if (!lifecycle?.combatId || !lifecycle?.sourceCombatantId) return false;
+    const combat = game.combats?.get(lifecycle.combatId) ?? null;
+    if (!combat?.started || combat.active === false) return true;
+    return combat.combatant?.id === lifecycle.sourceCombatantId &&
+        (Number(combat.round) !== lifecycle.createdRound || Number(combat.turn) !== lifecycle.createdTurn);
+}
+
+function rehgogTemporaryDamageEffectSource({ reservation, img }) {
+    return {
+        name: "Rehgog Invocation Damage",
+        type: "effect",
+        img,
+        system: {
+            description: { value: "", gm: "" },
+            rules: [{ key: "DamageDice", selector: "strike-damage", diceNumber: 1, predicate: ["item:category:unarmed", `item:id:${reservation.strikeItemId}`] }],
+            slug: "effect-rehgog-invocation-damage",
+            level: { value: 1 }, traits: { value: [], otherTags: [] },
+            duration: { value: -1, unit: "unlimited", expiry: null, sustained: false },
+            tokenIcon: { show: false }, unidentified: false, fromSpell: false, badge: null,
+            context: null,
+        },
+        flags: { [MODULE_ID]: { rehgogTemporaryDamage: {
+            invocationId: reservation.invocationId, attackMessageId: reservation.attackMessageId,
+        } } },
+    };
+}
+
+async function claimNextStrikeEffectAttemptAuthority({ messageId, bearerActorUuid, requestingUserId }) {
+    if (!isRunesmithChangesEnabled() || !game.user?.isGM || game.users?.activeGM !== game.user ||
+        ![messageId, bearerActorUuid, requestingUserId].every((value) => typeof value === "string" && value)) return { ok: false, code: "invalid-next-strike-attempt" };
+    const message = game.messages?.get(messageId) ?? null;
+    const context = message?.flags?.pf2e?.context ?? null;
+    const requester = game.users?.get(requestingUserId) ?? null;
+    const bearerActor = await fromUuid(bearerActorUuid);
+    const origin = context?.origin ?? context?.self ?? null;
+    const validation = {
+        isRoll: Boolean(message?.isRoll), messageAuthorMatches: message?.author?.id === requestingUserId,
+        requesterFound: Boolean(requester), bearerOwner: Boolean(bearerActor?.testUserPermission?.(requester, CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER)),
+        originMatches: origin?.actor === bearerActorUuid, type: context?.type ?? null, action: context?.action ?? null,
+    };
+    rehgogDebug("attack-authority-validation", { authority: "socketlib-active-gm", messageId, bearerActorUuid, requestingUserId, validation });
+    if (!validation.isRoll || !validation.messageAuthorMatches || !validation.requesterFound || !validation.bearerOwner ||
+        !validation.originMatches || validation.type !== "attack-roll" || validation.action !== "strike") {
+        rehgogDebug("attack-authority-rejected", { authority: "socketlib-active-gm", messageId, bearerActorUuid, validation });
+        return { ok: false, code: "invalid-next-strike-attempt" };
+    }
+    const strikeItem = getStrikeItemFromAttackContext(bearerActor, context, message);
+    rehgogDebug("attack-chat", { authority: "socketlib-active-gm", messageId, bearerActorUuid, identifier: context?.identifier ?? null, strikeItemId: strikeItem?.id ?? null, unarmed: Boolean(strikeItem), outcome: context?.outcome ?? null });
+    if (!strikeItem) return { ok: true, ignored: true };
+    const outcome = normalizeDegreeOfSuccess(context?.outcome);
+    const effects = getNextStrikeEffects(bearerActor).filter((effect) => {
+        const data = getNextStrikeEffectData(effect);
+        return data?.state === "ready" && data?.bearerActorUuid === bearerActorUuid;
+    });
+    rehgogDebug("matching-invocation-effects", { authority: "socketlib-active-gm", messageId, bearerActorUuid, found: effects.map((effect) => ({ effectId: effect.id, invocationId: getNextStrikeEffectData(effect)?.invocationId, state: getNextStrikeEffectData(effect)?.state })) });
+    for (const effect of effects) {
+        const data = getNextStrikeEffectData(effect);
+        const claimKey = data.invocationId;
+        if (pendingNextStrikeEffectClaims.has(claimKey)) continue;
+        pendingNextStrikeEffectClaims.add(claimKey);
+        try {
+            if (["success", "criticalSuccess"].includes(outcome)) {
+                const reservation = {
+                    invocationId: claimKey,
+                    bearerActorUuid,
+                    sourceActorUuid: data.sourceActorUuid,
+                    attackMessageId: messageId,
+                    attackRollId: messageId,
+                    strikeItemId: strikeItem.id,
+                    outcome,
+                    lifecycle: data.lifecycle ?? null,
+                    effectId: effect.id,
+                    consumed: false,
+                    state: "ready",
+                };
+                await message.update({ [`flags.${MODULE_ID}.${REHGOG_DAMAGE_RESERVATION_FLAG}`]: reservation });
+                rehgogDebug("reservation-written", { authority: "socketlib-active-gm", messageId, reservation: foundry.utils.deepClone(reservation) });
+                rehgogDebug("invocation-effect-delete-attempt", { authority: "socketlib-active-gm", messageId, effectId: effect.id, invocationId: claimKey });
+                await effect.delete();
+                rehgogDebug("invocation-effect-delete-result", { authority: "socketlib-active-gm", effectId: effect.id, stillPresent: bearerActor.items?.has?.(effect.id) ?? null });
+            } else {
+                rehgogDebug("invocation-effect-delete-attempt", { authority: "socketlib-active-gm", messageId, effectId: effect.id, invocationId: claimKey, outcome });
+                await effect.delete();
+                rehgogDebug("invocation-effect-delete-result", { authority: "socketlib-active-gm", effectId: effect.id, stillPresent: bearerActor.items?.has?.(effect.id) ?? null });
+            }
+        } finally { pendingNextStrikeEffectClaims.delete(claimKey); }
+    }
+    return { ok: true, outcome, claimed: effects.map((effect) => getNextStrikeEffectData(effect)?.invocationId).filter(Boolean) };
+}
+
+async function prepareRehgogDamageReservationAuthority({ messageId, invocationId, requestingUserId }) {
+    if (!isRunesmithChangesEnabled() || !game.user?.isGM || game.users?.activeGM !== game.user ||
+        ![messageId, invocationId, requestingUserId].every((value) => typeof value === "string" && value)) return { ok: false, code: "invalid-rehgog-reservation" };
+    if (pendingRehgogDamageReservations.has(messageId)) return { ok: false, code: "rehgog-reservation-busy" };
+    pendingRehgogDamageReservations.add(messageId);
+    try {
+        const message = game.messages?.get(messageId) ?? null;
+        const reservation = getRehgogDamageReservation(message);
+        rehgogDebug("reservation-read", { authority: "socketlib-active-gm", messageId, invocationId, reservation: reservation ? foundry.utils.deepClone(reservation) : null });
+        const requester = game.users?.get(requestingUserId) ?? null;
+        const bearerActor = await fromUuid(reservation?.bearerActorUuid ?? "");
+        const sourceActor = await fromUuid(reservation?.sourceActorUuid ?? "");
+        if (!message?.isRoll || message.author?.id !== requestingUserId || !requester ||
+            !bearerActor?.testUserPermission?.(requester, CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER) ||
+            !getRunesmithPrimaryClass(sourceActor) || reservation?.invocationId !== invocationId ||
+            reservation?.attackMessageId !== messageId || reservation?.effectId === undefined) return { ok: false, code: "invalid-rehgog-reservation" };
+        if (reservation.consumed || reservation.state === "consumed") return { ok: true, consumed: true };
+        if (isRehgogDamageReservationExpired(reservation)) {
+            await message.update({ [`flags.${MODULE_ID}.${REHGOG_DAMAGE_RESERVATION_FLAG}.consumed`]: true, [`flags.${MODULE_ID}.${REHGOG_DAMAGE_RESERVATION_FLAG}.state`]: "expired" });
+            rehgogDebug("reservation-expired", { authority: "socketlib-active-gm", messageId, invocationId });
+            return { ok: true, expired: true };
+        }
+        if (reservation.state !== "ready") return { ok: false, code: "rehgog-reservation-unavailable" };
+        await message.update({ [`flags.${MODULE_ID}.${REHGOG_DAMAGE_RESERVATION_FLAG}.state`]: "processing", [`flags.${MODULE_ID}.${REHGOG_DAMAGE_RESERVATION_FLAG}.processingUserId`]: requestingUserId });
+        const temporaryEffectSource = rehgogTemporaryDamageEffectSource({ reservation, img: message.item?.img ?? "icons/svg/d20-grey.svg" });
+        rehgogDebug("temporary-damage-effect-source", { authority: "socketlib-active-gm", messageId, invocationId, source: foundry.utils.deepClone(temporaryEffectSource), sourceJson: JSON.stringify(temporaryEffectSource) });
+        const [temporaryEffect] = await bearerActor.createEmbeddedDocuments("Item", [temporaryEffectSource]);
+        if (!temporaryEffect) {
+            await message.update({ [`flags.${MODULE_ID}.${REHGOG_DAMAGE_RESERVATION_FLAG}.state`]: "ready" });
+            return { ok: false, code: "rehgog-temporary-effect-failed" };
+        }
+        await message.update({ [`flags.${MODULE_ID}.${REHGOG_DAMAGE_RESERVATION_FLAG}.temporaryEffectId`]: temporaryEffect.id });
+        rehgogDebug("temporary-damage-effect-created", { authority: "socketlib-active-gm", messageId, invocationId, effectId: temporaryEffect.id });
+        return { ok: true, temporaryEffectId: temporaryEffect.id };
+    } finally { pendingRehgogDamageReservations.delete(messageId); }
+}
+
+async function finalizeRehgogDamageReservationAuthority({ messageId, invocationId, temporaryEffectId, requestingUserId }) {
+    if (!isRunesmithChangesEnabled() || !game.user?.isGM || game.users?.activeGM !== game.user ||
+        ![messageId, invocationId, temporaryEffectId, requestingUserId].every((value) => typeof value === "string" && value)) return { ok: false, code: "invalid-rehgog-reservation" };
+    const message = game.messages?.get(messageId) ?? null;
+    const reservation = getRehgogDamageReservation(message);
+    rehgogDebug("reservation-finalize-read", { authority: "socketlib-active-gm", messageId, invocationId, temporaryEffectId, reservation: reservation ? foundry.utils.deepClone(reservation) : null });
+    const bearerActor = await fromUuid(reservation?.bearerActorUuid ?? "");
+    if (!message || reservation?.invocationId !== invocationId || reservation?.temporaryEffectId !== temporaryEffectId ||
+        reservation?.state !== "processing" || reservation?.processingUserId !== requestingUserId || bearerActor?.documentName !== "Actor") return { ok: true, alreadyProcessed: true };
+    const effect = bearerActor.items?.get?.(temporaryEffectId) ?? null;
+    if (effect?.flags?.[MODULE_ID]?.rehgogTemporaryDamage?.invocationId === invocationId) {
+        rehgogDebug("temporary-damage-effect-delete-attempt", { authority: "socketlib-active-gm", messageId, invocationId, effectId: effect.id });
+        await effect.delete();
+        rehgogDebug("temporary-damage-effect-delete-result", { authority: "socketlib-active-gm", effectId: effect.id, stillPresent: bearerActor.items?.has?.(effect.id) ?? null });
+    }
+    await message.update({
+        [`flags.${MODULE_ID}.${REHGOG_DAMAGE_RESERVATION_FLAG}.consumed`]: true,
+        [`flags.${MODULE_ID}.${REHGOG_DAMAGE_RESERVATION_FLAG}.state`]: "consumed",
+        [`flags.${MODULE_ID}.${REHGOG_DAMAGE_RESERVATION_FLAG}.-=temporaryEffectId`]: null,
+        [`flags.${MODULE_ID}.${REHGOG_DAMAGE_RESERVATION_FLAG}.-=processingUserId`]: null,
+    });
+    rehgogDebug("reservation-consumed", { authority: "socketlib-active-gm", messageId, invocationId });
+    return { ok: true };
+}
+
+async function processNextStrikeEffectAttackMessage(message, userId) {
+    const context = message?.flags?.pf2e?.context;
+    if (context?.type !== "attack-roll" || context?.action !== "strike") return;
+    rehgogDebug("attack-hook-received", {
+        authority: "client-socketlib-request", messageId: message?.id ?? null, hookUserId: userId ?? null,
+        localUserId: game.user?.id ?? null, messageAuthorId: message?.author?.id ?? null,
+        originActorUuid: context?.origin?.actor ?? null, alreadyProcessed: processedNextStrikeEffectMessages.has(message.id),
+    });
+    if (userId !== game.user?.id || message.author?.id !== game.user?.id || processedNextStrikeEffectMessages.has(message.id)) {
+        rehgogDebug("attack-hook-skipped-client-identity", {
+            authority: "client-socketlib-request", messageId: message?.id ?? null, hookUserId: userId ?? null,
+            localUserId: game.user?.id ?? null, messageAuthorId: message?.author?.id ?? null,
+            alreadyProcessed: processedNextStrikeEffectMessages.has(message.id),
+        });
+        return;
+    }
+    const bearerActorUuid = context?.origin?.actor;
+    if (typeof bearerActorUuid !== "string" || !bearerActorUuid) return;
+    const bearerActor = await fromUuid(bearerActorUuid);
+    const strikeItem = getStrikeItemFromAttackContext(bearerActor, context, message);
+    const hasEffect = getNextStrikeEffects(bearerActor).some((effect) => getNextStrikeEffectData(effect)?.state === "ready");
+    rehgogDebug("attack-hook", { authority: "client-socketlib-request", messageId: message.id, bearerActorUuid, identifier: context?.identifier ?? null, strikeItemId: strikeItem?.id ?? null, unarmed: Boolean(strikeItem), outcome: context?.outcome ?? null, matchingEffectFound: hasEffect });
+    if (!strikeItem || !hasEffect) return;
+    processedNextStrikeEffectMessages.set(message.id, Date.now());
+    try {
+        const result = await executeAuthorityAsGM("claimNextStrikeEffectAttempt", { messageId: message.id, bearerActorUuid }, { notify: false });
+        if (!result?.ok) processedNextStrikeEffectMessages.delete(message.id);
+        else if (Array.isArray(result.claimed) && result.claimed.length) message.render?.(true);
+    } finally {
+        for (const [id, timestamp] of processedNextStrikeEffectMessages) if (Date.now() - timestamp > 300000) processedNextStrikeEffectMessages.delete(id);
+    }
+}
+
+function bindNextStrikeEffectDamageActions(message, root) {
+    const context = message?.flags?.pf2e?.context;
+    if (!(root instanceof HTMLElement) || context?.type !== "attack-roll" || context?.action !== "strike") return;
+    const reservation = getRehgogDamageReservation(message);
+    if (!reservation?.invocationId || reservation?.attackMessageId !== message.id) return;
+    rehgogDebug("damage-buttons-bound", { authority: "client-render", messageId: message.id, invocationId: reservation.invocationId, state: reservation.state, consumed: reservation.consumed });
+    const damageButtons = [...root.querySelectorAll('button[data-action="strike-damage"]')];
+    damageButtons.forEach((button) => {
+        if (button.dataset.olegsQolNextStrikeBound === "true") return;
+        button.dataset.olegsQolNextStrikeBound = "true";
+        button.addEventListener("click", async (event) => {
+            const current = getRehgogDamageReservation(message);
+            if (!current || current.consumed || ["consumed", "expired"].includes(current.state)) return;
+            const attack = message._attack;
+            if (!attack) return;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            rehgogDebug("damage-button-intercepted", { authority: "client-socketlib-request", messageId: message.id, invocationId: current.invocationId, state: current.state, outcome: current.outcome });
+            if (current.state === "processing") return;
+            damageButtons.forEach((candidate) => { candidate.disabled = true; });
+            let temporaryEffectId = null;
+            try {
+                const method = current.outcome === "criticalSuccess" ? "critical" : "damage";
+                const rollDamage = async () => await attack[method]?.({
+                    event,
+                    altUsage: context.altUsage ?? null,
+                    mapIncreases: [0, 1, 2].includes(context.mapIncreases) ? context.mapIncreases : null,
+                    checkContext: context,
+                    target: message.target?.token?.object ?? null,
+                });
+                const prepared = await executeAuthorityAsGM("prepareRehgogDamageReservation", {
+                    messageId: message.id, invocationId: current.invocationId,
+                }, { notify: false });
+                if (prepared?.consumed || prepared?.expired) {
+                    rehgogDebug("damage-button-normal-path", { authority: "client-direct", messageId: message.id, invocationId: current.invocationId, reason: prepared.expired ? "expired" : "consumed" });
+                    await rollDamage();
+                    return;
+                }
+                if (!prepared?.ok || !prepared.temporaryEffectId) return;
+                temporaryEffectId = prepared.temporaryEffectId;
+                const bearerActor = fromUuidSync(current.bearerActorUuid);
+                bearerActor?.reset?.();
+                rehgogDebug("damage-button-pf2e-call", { authority: "client-direct", messageId: message.id, invocationId: current.invocationId, method });
+                await rollDamage();
+            } finally {
+                if (temporaryEffectId) await executeAuthorityAsGM("finalizeRehgogDamageReservation", {
+                    messageId: message.id, invocationId: current.invocationId, temporaryEffectId,
+                }, { notify: false });
+                damageButtons.filter((candidate) => candidate.isConnected).forEach((candidate) => { candidate.disabled = false; });
+                message.render?.(true);
+            }
+        }, { capture: true });
+    });
+}
+
+function handleNextStrikeEffectAttackMessage(message, _options, userId) {
+    void processNextStrikeEffectAttackMessage(message, userId).catch((error) =>
+        console.error("Oleg's QoL | Next-Strike effect attack processing failed.", error));
+}
+
+async function reconcileNextStrikeEffects(combat = game.combat) {
+    if (!isRunesmithChangesEnabled() || !game.user?.isGM || game.users?.activeGM !== game.user) return;
+    const actors = new Map([...(game.actors ?? [])].map((actor) => [actor.uuid, actor]));
+    for (const token of canvas?.scene?.tokens ?? []) if (token.actor) actors.set(token.actor.uuid, token.actor);
+    for (const combatant of combat?.combatants ?? []) if (combatant.actor) actors.set(combatant.actor.uuid, combatant.actor);
+    for (const actor of actors.values()) for (const effect of getNextStrikeEffects(actor)) {
+        const data = getNextStrikeEffectData(effect);
+        const lifecycle = data?.lifecycle;
+        const sourceCombatant = lifecycle?.combatId === combat?.id ? combat.combatants?.get?.(lifecycle.sourceCombatantId) : null;
+        const expired = !lifecycle || !sourceCombatant || combat.active === false || !combat.started ||
+            (combat.combatant?.id === lifecycle.sourceCombatantId &&
+                (Number(combat.round) !== lifecycle.createdRound || Number(combat.turn) !== lifecycle.createdTurn));
+        if (expired) await effect.delete();
+    }
+    for (const message of game.messages?.contents ?? []) {
+        const reservation = getRehgogDamageReservation(message);
+        if (reservation?.state !== "processing" || typeof reservation.temporaryEffectId !== "string") continue;
+        const bearerActor = await fromUuid(reservation.bearerActorUuid);
+        const temporaryEffect = bearerActor?.items?.get?.(reservation.temporaryEffectId) ?? null;
+        if (temporaryEffect?.flags?.[MODULE_ID]?.rehgogTemporaryDamage?.invocationId === reservation.invocationId) {
+            await temporaryEffect.delete();
+        }
+        await message.update({
+            [`flags.${MODULE_ID}.${REHGOG_DAMAGE_RESERVATION_FLAG}.consumed`]: true,
+            [`flags.${MODULE_ID}.${REHGOG_DAMAGE_RESERVATION_FLAG}.state`]: "consumed",
+            [`flags.${MODULE_ID}.${REHGOG_DAMAGE_RESERVATION_FLAG}.-=temporaryEffectId`]: null,
+            [`flags.${MODULE_ID}.${REHGOG_DAMAGE_RESERVATION_FLAG}.-=processingUserId`]: null,
+        });
+    }
 }
 
 async function invokeThullaxAuthority({ sourceActorUuid, runeUuid, contentId, applicationId, placement, requestingUserId }) {
@@ -2117,6 +2685,29 @@ function getEsvadirRecord(runeUuid = null) {
     return record?.kind === "rune" && (!runeUuid || record.uuid === runeUuid) ? record : null;
 }
 
+function getRehgogRecord(runeUuid = null) {
+    const record = runeRegistry.get(REHGOG_CONTENT_ID);
+    return record?.kind === "rune" && (!runeUuid || record.uuid === runeUuid) ? record : null;
+}
+
+async function getRehgogInvocationDescription(sourceActor) {
+    return await TextEditor.enrichHTML(localizeModule("Runesmith.rehgogInvocationDescription"), {
+        relativeTo: sourceActor,
+        rollData: sourceActor?.getRollData?.() ?? {},
+    });
+}
+
+async function createRehgogInvocationMessage({ sourceActor, record, invocation = null, placement = "repertoire" }) {
+    const content = `<article class="olegs-qol-esvadir-invocation"><h2>${escapeHtml(record.name)}</h2>${await getRehgogInvocationDescription(sourceActor)}</article>`;
+    return ChatMessage.create({
+        speaker: ChatMessage.getSpeaker({ actor: sourceActor }), content,
+        flags: { [MODULE_ID]: {
+            [REHGOG_INVOCATION_FLAG]: invocation ? { ...invocation, runeUuid: record.uuid, contentId: record.contentId } : undefined,
+            runesmithInvoke: { sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId: invocation?.applicationId ?? null },
+        } },
+    });
+}
+
 function getRanshuInvocationData(sourceActor) {
     const level = Number(getRunesmithCharacterLevel(sourceActor));
     const dc = getRunicEntryClassDC(sourceActor).value;
@@ -2128,6 +2719,29 @@ function getRanshuInvocationData(sourceActor) {
 function getRanshuRecord(runeUuid = null) {
     const record = runeRegistry.get(RANSHU_CONTENT_ID);
     return record?.kind === "rune" && (!runeUuid || record.uuid === runeUuid) ? record : null;
+}
+
+function getSertumRecord(runeUuid = null) {
+    const record = runeRegistry.get(SERTUM_CONTENT_ID);
+    return record?.kind === "rune" && (!runeUuid || record.uuid === runeUuid) ? record : null;
+}
+
+async function getSertumInvocationDescription(sourceActor) {
+    return TextEditor.enrichHTML(localizeModule("Runesmith.sertumInvocationDescription"), {
+        relativeTo: sourceActor,
+        rollData: sourceActor?.getRollData?.() ?? {},
+    });
+}
+
+async function createSertumInvocationMessage({ sourceActor, record, placement = "repertoire", applicationId = null }) {
+    const content = `<article class="olegs-qol-esvadir-invocation"><h2>${escapeHtml(record.name)}</h2>${await getSertumInvocationDescription(sourceActor)}</article>`;
+    return ChatMessage.create({
+        speaker: ChatMessage.getSpeaker({ actor: sourceActor }),
+        content,
+        flags: { [MODULE_ID]: {
+            runesmithInvoke: { sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId },
+        } },
+    });
 }
 
 function ranshuInvocationMarker(invocationId) {
@@ -2703,7 +3317,7 @@ function bindEsvadirManualActions(root) {
 function bindEsvadirChatActions(message, html) {
     if (!isRunesmithChangesEnabled()) return;
     const root = getApplicationElement(html);
-    if (root) { bindEsvadirManualActions(root); bindRanshuManualActions(root); bindCamonicaManualActions(root); bindAtrylManualActions(root); bindThullaxManualActions(root); }
+    if (root) { bindEsvadirManualActions(root); bindRanshuManualActions(root); bindCamonicaManualActions(root); bindAtrylManualActions(root); bindThullaxManualActions(root); bindNextStrikeEffectDamageActions(message, root); }
     void handleEsvadirDamageDialogRequest(message);
     void handleRanshuDamageDialogRequest(message);
     void handleAtrylDamageDialogRequest(message);
@@ -2752,6 +3366,19 @@ async function invokeRunesmithRune({ sourceActor, runeUuid, applicationId = null
         }
     }
 
+    if (record.contentId === REHGOG_CONTENT_ID) {
+        if (placement === "repertoire") {
+            try { await createRehgogInvocationMessage({ sourceActor, record, placement }); }
+            catch (error) { console.error("Oleg's QoL | Failed to post Rehgog repertoire invocation.", error); ui.notifications.error(localizeModule("Runesmith.error.invokeFailed")); }
+            return;
+        }
+        const result = await executeAuthorityAsGM("invokeRehgog", {
+            sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, applicationId, placement,
+        }, { notify: false });
+        if (!result?.ok) ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+        return;
+    }
+
     if (record.contentId === ESVADIR_CONTENT_ID) {
         if (placement === "repertoire") {
             try {
@@ -2786,6 +3413,19 @@ async function invokeRunesmithRune({ sourceActor, runeUuid, applicationId = null
             return;
         }
         const result = await executeAuthorityAsGM("invokeRanshu", {
+            sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, applicationId, placement,
+        }, { notify: false });
+        if (!result?.ok) ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+        return;
+    }
+
+    if (record.contentId === SERTUM_CONTENT_ID) {
+        if (placement === "repertoire") {
+            try { await createSertumInvocationMessage({ sourceActor, record, placement }); }
+            catch (error) { console.error("Oleg's QoL | Failed to post Sertum repertoire invocation.", error); ui.notifications.error(localizeModule("Runesmith.error.invokeFailed")); }
+            return;
+        }
+        const result = await executeAuthorityAsGM("invokeSertum", {
             sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, applicationId, placement,
         }, { notify: false });
         if (!result?.ok) ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
@@ -2828,6 +3468,31 @@ async function invokeRunesmithRune({ sourceActor, runeUuid, applicationId = null
             sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, applicationId, placement,
         }, { notify: false });
         if (!result?.ok) ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+        return;
+    }
+
+    if (record.contentId === HOLTRIK_CONTENT_ID) {
+        if (placement === "repertoire") {
+            try {
+                await ChatMessage.create({
+                    speaker: ChatMessage.getSpeaker({ actor: sourceActor }),
+                    content: `<p>${escapeHtml(localizeModule("Runesmith.invokeMessage", { name: record.name }))}</p>`,
+                    flags: { [MODULE_ID]: { runesmithInvoke: { runeUuid: record.uuid, applicationId: null, placement, sourceActorUuid: sourceActor.uuid } } },
+                });
+            } catch (error) {
+                console.error("Oleg's QoL | Failed to post Holtrik repertoire invocation.", error);
+                ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+            }
+            return;
+        }
+        const result = await executeAuthorityAsGM("invokeHoltrik", {
+            sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, applicationId, placement,
+        }, { notify: false });
+        if (!result?.ok) {
+            ui.notifications.warn(localizeModule(result?.code === "holtrik-shield-cannot-raise"
+                ? "Runesmith.error.holtrikShieldCannotRaise"
+                : "Runesmith.error.invokeUnavailable"));
+        }
         return;
     }
 
@@ -6207,6 +6872,7 @@ Hooks.once("init", () => {
     Hooks.on("preUpdateActor", captureAppliedDamage);
     Hooks.on("createItem", handleBloodsprayTemplateCreated);
     Hooks.on("createChatMessage", handleTelekineticManeuverMessage);
+    Hooks.on("createChatMessage", handleNextStrikeEffectAttackMessage);
     Hooks.on("createChatMessage", handleGuidingShotAttackMessage);
     Hooks.on("createChatMessage", handleSharedStratagemAttackMessage);
     Hooks.on(
@@ -6254,7 +6920,9 @@ Hooks.once("init", () => {
     Hooks.on("preUpdateCombat", captureTracedRuneCombatSnapshot);
     Hooks.on("createCombat", captureTracedRuneCombatSnapshot);
     Hooks.on("updateCombat", handleTracedRuneCombatUpdate);
+    Hooks.on("updateCombat", (combat) => { void reconcileNextStrikeEffects(combat); });
     Hooks.on("deleteCombat", handleTracedRuneCombatDeleted);
+    Hooks.on("deleteCombat", () => { void reconcileNextStrikeEffects(null); });
     Hooks.on("deleteCombat", clearAtrylDazzledAfterCombat);
     Hooks.on("deleteCombat", clearCamonicaStupefiedAfterCombat);
     Hooks.on("createCombatant", handleTracedRuneCombatantUpdate);
@@ -6279,6 +6947,7 @@ Hooks.once("init", () => {
     Hooks.on("canvasReady", rebuildGuidingShotActivationRegistry);
     Hooks.on("canvasReady", rebuildSharedStratagemActivationRegistry);
     Hooks.on("canvasReady", () => { void requestTracedRuneCombatReconciliation(); });
+    Hooks.on("canvasReady", () => { void reconcileNextStrikeEffects(); });
 });
 
 Hooks.once("ready", async () => {
@@ -6290,6 +6959,7 @@ Hooks.once("ready", async () => {
     }
 
     if (isRunesmithChangesEnabled()) await runeRegistry.initialize();
+    void reconcileNextStrikeEffects();
 
     const module = game.modules.get(MODULE_ID);
     if (module) {

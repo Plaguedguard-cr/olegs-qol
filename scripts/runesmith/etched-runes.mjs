@@ -3,13 +3,9 @@ import { getKnownRunesmithContentIds, getRunesmithCharacterLevel } from "./reper
 import { getEtchTargetProfile, validateEtchTargetProfiles } from "./etch-target-profiles.mjs";
 import { executeAuthorityAsGM } from "../authority/socketlib-authority.mjs";
 import {
-    getAtrylPassiveDescription,
     getAtrylResistanceReduction,
-    getCamonicaPassiveDescription,
-    getEsvadirPassiveDescription,
-    getEsvadirPassiveRules,
-    getRanshuPassiveDescription,
-    getThullaxPassiveDescription,
+    getPassiveRuneDescription,
+    getPassiveRuneRules,
     getThullaxResistanceReduction,
 } from "./passive-rune-effects.mjs";
 import {
@@ -894,6 +890,10 @@ function getTracedRuneExpiryDescription(application, sourceActor, existingDescri
 }
 
 async function getTracedPassiveCarrier(application, bearerActor) {
+    if (application?.contentId === "runesmith.rune.rehgog" &&
+        application.targetKind === "creature" && application.targetUuid === bearerActor?.uuid) {
+        return { actor: bearerActor, item: null, strike: null };
+    }
     if (["runesmith.rune.atryl", "runesmith.rune.thullax", "runesmith.rune.camonica"].includes(application?.contentId)) {
         if (application.targetKind === "creature" && application.targetUuid === bearerActor?.uuid) {
             return { actor: bearerActor, item: null, strike: null };
@@ -918,7 +918,7 @@ async function getTracedPassiveCarrier(application, bearerActor) {
         }
         return null;
     }
-    if (application?.contentId !== "runesmith.rune.esvadir") return null;
+    if (!["runesmith.rune.esvadir", "runesmith.rune.holtrik"].includes(application?.contentId)) return null;
     if (application.targetKind === "item") {
         const item = await resolveUuid(application.targetUuid);
         return item?.documentName === "Item" && item.actor?.uuid === bearerActor?.uuid
@@ -937,24 +937,16 @@ async function getTracedPassiveCarrier(application, bearerActor) {
 async function createTracedRunePlaceholderSource({ sourceActorUuid, sourceActor, application, presentation, bearerActor, existingDescription = null }) {
     const carrier = await getTracedPassiveCarrier(application, bearerActor);
     const localizePassive = (key, replacements) => game.i18n.format(`OLEGSQOL.${key}`, replacements);
-    const passiveDescription = application?.contentId === "runesmith.rune.esvadir" && carrier
-        ? getEsvadirPassiveDescription(carrier, localizePassive)
-        : application?.contentId === "runesmith.rune.atryl" && carrier
-            ? getAtrylPassiveDescription(sourceActor, localizePassive)
-        : application?.contentId === "runesmith.rune.thullax" && carrier
-            ? getThullaxPassiveDescription(sourceActor, localizePassive)
-        : application?.contentId === "runesmith.rune.ranshu" && carrier
-            ? getRanshuPassiveDescription(sourceActor, localizePassive)
-            : application?.contentId === "runesmith.rune.camonica" && carrier
-                ? getCamonicaPassiveDescription(sourceActor, localizePassive)
-            : null;
+    const passiveDescription = carrier
+        ? getPassiveRuneDescription(application, sourceActor, carrier, localizePassive)
+        : null;
     return {
         name: presentation.name,
         type: "effect",
         img: presentation.img,
         system: {
             description: getTracedRuneExpiryDescription(application, sourceActor, existingDescription, passiveDescription),
-            rules: application?.contentId === "runesmith.rune.esvadir" && carrier ? getEsvadirPassiveRules(carrier) : [],
+            rules: carrier ? getPassiveRuneRules(application, sourceActor, carrier) : [],
             slug: null,
             level: { value: 1 },
             traits: { value: [], otherTags: [] },
@@ -975,6 +967,8 @@ async function createTracedRunePlaceholderSource({ sourceActorUuid, sourceActor,
                     contentId: application.contentId,
                     ...(application.contentId === "runesmith.rune.atryl" ? { atrylReduction: getAtrylResistanceReduction(sourceActor) } : {}),
                     ...(application.contentId === "runesmith.rune.thullax" ? { thullaxReduction: getThullaxResistanceReduction(sourceActor) } : {}),
+                    ...(carrier?.item ? { itemId: carrier.item.id } : {}),
+                    ...(carrier?.strike ? { strikeId: application.strikeId } : {}),
                 },
             },
         },
