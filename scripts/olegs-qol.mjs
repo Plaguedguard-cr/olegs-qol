@@ -110,6 +110,7 @@ const NEXT_STRIKE_EFFECT_FLAG = "nextStrikeEffect";
 const REHGOG_INVOCATION_FLAG = "rehgogInvocation";
 const REHGOG_DAMAGE_RESERVATION_FLAG = "rehgogDamageReservation";
 const MARSSYL_INVOCATION_FLAG = "marssylInvocation";
+const MARSSYL_DAMAGE_RESERVATION_FLAG = "marssylDamageReservation";
 const MARSSYL_SAVE_OPTION_PREFIX = "olegs-qol:marssyl-invocation:";
 const REHGOG_DEBUG_PREFIX = "[Oleg's QoL][RehgogDebug]";
 const pendingEsvadirInvocations = new Set();
@@ -2305,6 +2306,31 @@ function getRehgogDamageReservation(message) {
     return message?.flags?.[MODULE_ID]?.[REHGOG_DAMAGE_RESERVATION_FLAG] ?? null;
 }
 
+function getMarssylDamageReservation(message) {
+    return message?.flags?.[MODULE_ID]?.[MARSSYL_DAMAGE_RESERVATION_FLAG] ?? null;
+}
+
+function getDamageReservationFlag(feature) {
+    return feature === MARSSYL_CONTENT_ID ? MARSSYL_DAMAGE_RESERVATION_FLAG : REHGOG_DAMAGE_RESERVATION_FLAG;
+}
+
+function getDamageReservation(message, feature) {
+    return feature === MARSSYL_CONTENT_ID
+        ? getMarssylDamageReservation(message)
+        : getRehgogDamageReservation(message);
+}
+
+function getDamageReservationByInvocation(message, invocationId) {
+    return [REHGOG_CONTENT_ID, MARSSYL_CONTENT_ID]
+        .map((feature) => getDamageReservation(message, feature))
+        .find((reservation) => reservation?.invocationId === invocationId) ?? null;
+}
+
+function getTemporaryDamageData(effect) {
+    return effect?.flags?.[MODULE_ID]?.runesmithTemporaryDamage ??
+        effect?.flags?.[MODULE_ID]?.rehgogTemporaryDamage ?? null;
+}
+
 function isRehgogDamageReservationExpired(reservation) {
     const lifecycle = reservation?.lifecycle;
     if (!lifecycle?.combatId || !lifecycle?.sourceCombatantId) return false;
@@ -2314,12 +2340,12 @@ function isRehgogDamageReservationExpired(reservation) {
         (Number(combat.round) !== lifecycle.createdRound || Number(combat.turn) !== lifecycle.createdTurn);
 }
 
-function rehgogTemporaryDamageEffectSource({ reservation, img }) {
+function runeDamageContributionEffectSource({ reservation, img }) {
     const predicate = reservation.feature === MARSSYL_CONTENT_ID
         ? [`item:id:${reservation.strikeItemId}`]
         : ["item:category:unarmed", `item:id:${reservation.strikeItemId}`];
     return {
-        name: "Rehgog Invocation Damage",
+        name: reservation.feature === MARSSYL_CONTENT_ID ? "Marssyl Invocation Damage" : "Rehgog Invocation Damage",
         type: "effect",
         img,
         system: {
@@ -2331,7 +2357,7 @@ function rehgogTemporaryDamageEffectSource({ reservation, img }) {
             tokenIcon: { show: false }, unidentified: false, fromSpell: false, badge: null,
             context: null,
         },
-        flags: { [MODULE_ID]: { rehgogTemporaryDamage: {
+        flags: { [MODULE_ID]: { runesmithTemporaryDamage: {
             invocationId: reservation.invocationId, attackMessageId: reservation.attackMessageId,
             feature: reservation.feature,
         } } },
@@ -2392,7 +2418,10 @@ async function claimNextStrikeEffectAttemptAuthority({ messageId, bearerActorUui
                     consumed: false,
                     state: "ready",
                 };
-                await message.update({ [`flags.${MODULE_ID}.${REHGOG_DAMAGE_RESERVATION_FLAG}`]: reservation });
+                const reservationFlag = data.feature === MARSSYL_CONTENT_ID
+                    ? MARSSYL_DAMAGE_RESERVATION_FLAG
+                    : REHGOG_DAMAGE_RESERVATION_FLAG;
+                await message.update({ [`flags.${MODULE_ID}.${reservationFlag}`]: reservation });
                 rehgogDebug("reservation-written", { authority: "socketlib-active-gm", messageId, reservation: foundry.utils.deepClone(reservation) });
                 rehgogDebug("invocation-effect-delete-attempt", { authority: "socketlib-active-gm", messageId, effectId: effect.id, invocationId: claimKey });
                 await effect.delete();
@@ -2459,16 +2488,16 @@ async function resolveMarssylInvocationSaveAuthority({ invocationId, saveMessage
     try {
         const saveMessage = game.messages?.get(saveMessageId) ?? null;
         const attackMessage = game.messages?.contents?.find((message) => {
-            const reservation = getRehgogDamageReservation(message);
+            const reservation = getMarssylDamageReservation(message);
             return reservation?.feature === MARSSYL_CONTENT_ID && reservation?.invocationId === invocationId;
         }) ?? null;
-        const reservation = getRehgogDamageReservation(attackMessage);
+        const reservation = getMarssylDamageReservation(attackMessage);
         const context = saveMessage?.flags?.pf2e?.context ?? null;
         const outcome = degreeOfSuccessStringFromRoll(saveMessage?.rolls?.[0]);
         const isFortitude = collectEsvadirStructuredStrings(context).some((value) => value === "fortitude" || value.endsWith(":fortitude"));
         if (!attackMessage || reservation?.marssylSaveResolved || getMarssylInvocationIdFromSave(saveMessage) !== invocationId ||
             context?.type !== "saving-throw" || !isFortitude || !outcome || getMessageSpeakerActor(saveMessage)?.uuid !== reservation.targetActorUuid) return { ok: false, code: "invalid-marssyl-save" };
-        await attackMessage.update({ [`flags.${MODULE_ID}.${REHGOG_DAMAGE_RESERVATION_FLAG}.marssylSaveResolved`]: true, [`flags.${MODULE_ID}.${REHGOG_DAMAGE_RESERVATION_FLAG}.marssylSaveOutcome`]: outcome });
+        await attackMessage.update({ [`flags.${MODULE_ID}.${MARSSYL_DAMAGE_RESERVATION_FLAG}.marssylSaveResolved`]: true, [`flags.${MODULE_ID}.${MARSSYL_DAMAGE_RESERVATION_FLAG}.marssylSaveOutcome`]: outcome });
         const distance = outcome === "failure" ? 10 : outcome === "criticalFailure" ? 20 : 0;
         if (!distance) return { ok: true, outcome, pushPosted: false };
         const sourceActor = await fromUuid(reservation.sourceActorUuid);
@@ -2489,7 +2518,7 @@ async function prepareRehgogDamageReservationAuthority({ messageId, invocationId
     pendingRehgogDamageReservations.add(messageId);
     try {
         const message = game.messages?.get(messageId) ?? null;
-        const reservation = getRehgogDamageReservation(message);
+        const reservation = getDamageReservationByInvocation(message, invocationId);
         rehgogDebug("reservation-read", { authority: "socketlib-active-gm", messageId, invocationId, reservation: reservation ? foundry.utils.deepClone(reservation) : null });
         const requester = game.users?.get(requestingUserId) ?? null;
         const bearerActor = await fromUuid(reservation?.bearerActorUuid ?? "");
@@ -2498,22 +2527,24 @@ async function prepareRehgogDamageReservationAuthority({ messageId, invocationId
             !bearerActor?.testUserPermission?.(requester, CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER) ||
             !getRunesmithPrimaryClass(sourceActor) || reservation?.invocationId !== invocationId ||
             reservation?.attackMessageId !== messageId || reservation?.effectId === undefined) return { ok: false, code: "invalid-rehgog-reservation" };
+        if (!reservation || ![REHGOG_CONTENT_ID, MARSSYL_CONTENT_ID].includes(reservation.feature)) return { ok: false, code: "invalid-rehgog-reservation" };
+        const reservationFlag = getDamageReservationFlag(reservation.feature);
         if (reservation.consumed || reservation.state === "consumed") return { ok: true, consumed: true };
         if (isRehgogDamageReservationExpired(reservation)) {
-            await message.update({ [`flags.${MODULE_ID}.${REHGOG_DAMAGE_RESERVATION_FLAG}.consumed`]: true, [`flags.${MODULE_ID}.${REHGOG_DAMAGE_RESERVATION_FLAG}.state`]: "expired" });
+            await message.update({ [`flags.${MODULE_ID}.${reservationFlag}.consumed`]: true, [`flags.${MODULE_ID}.${reservationFlag}.state`]: "expired" });
             rehgogDebug("reservation-expired", { authority: "socketlib-active-gm", messageId, invocationId });
             return { ok: true, expired: true };
         }
         if (reservation.state !== "ready") return { ok: false, code: "rehgog-reservation-unavailable" };
-        await message.update({ [`flags.${MODULE_ID}.${REHGOG_DAMAGE_RESERVATION_FLAG}.state`]: "processing", [`flags.${MODULE_ID}.${REHGOG_DAMAGE_RESERVATION_FLAG}.processingUserId`]: requestingUserId });
-        const temporaryEffectSource = rehgogTemporaryDamageEffectSource({ reservation, img: message.item?.img ?? "icons/svg/d20-grey.svg" });
+        await message.update({ [`flags.${MODULE_ID}.${reservationFlag}.state`]: "processing", [`flags.${MODULE_ID}.${reservationFlag}.processingUserId`]: requestingUserId });
+        const temporaryEffectSource = runeDamageContributionEffectSource({ reservation, img: message.item?.img ?? "icons/svg/d20-grey.svg" });
         rehgogDebug("temporary-damage-effect-source", { authority: "socketlib-active-gm", messageId, invocationId, source: foundry.utils.deepClone(temporaryEffectSource), sourceJson: JSON.stringify(temporaryEffectSource) });
         const [temporaryEffect] = await bearerActor.createEmbeddedDocuments("Item", [temporaryEffectSource]);
         if (!temporaryEffect) {
-            await message.update({ [`flags.${MODULE_ID}.${REHGOG_DAMAGE_RESERVATION_FLAG}.state`]: "ready" });
+            await message.update({ [`flags.${MODULE_ID}.${reservationFlag}.state`]: "ready" });
             return { ok: false, code: "rehgog-temporary-effect-failed" };
         }
-        await message.update({ [`flags.${MODULE_ID}.${REHGOG_DAMAGE_RESERVATION_FLAG}.temporaryEffectId`]: temporaryEffect.id });
+        await message.update({ [`flags.${MODULE_ID}.${reservationFlag}.temporaryEffectId`]: temporaryEffect.id });
         rehgogDebug("temporary-damage-effect-created", { authority: "socketlib-active-gm", messageId, invocationId, effectId: temporaryEffect.id });
         return { ok: true, temporaryEffectId: temporaryEffect.id };
     } finally { pendingRehgogDamageReservations.delete(messageId); }
@@ -2523,22 +2554,23 @@ async function finalizeRehgogDamageReservationAuthority({ messageId, invocationI
     if (!isRunesmithChangesEnabled() || !game.user?.isGM || game.users?.activeGM !== game.user ||
         ![messageId, invocationId, temporaryEffectId, requestingUserId].every((value) => typeof value === "string" && value)) return { ok: false, code: "invalid-rehgog-reservation" };
     const message = game.messages?.get(messageId) ?? null;
-    const reservation = getRehgogDamageReservation(message);
+    const reservation = getDamageReservationByInvocation(message, invocationId);
     rehgogDebug("reservation-finalize-read", { authority: "socketlib-active-gm", messageId, invocationId, temporaryEffectId, reservation: reservation ? foundry.utils.deepClone(reservation) : null });
+    const reservationFlag = getDamageReservationFlag(reservation?.feature);
     const bearerActor = await fromUuid(reservation?.bearerActorUuid ?? "");
     if (!message || reservation?.invocationId !== invocationId || reservation?.temporaryEffectId !== temporaryEffectId ||
         reservation?.state !== "processing" || reservation?.processingUserId !== requestingUserId || bearerActor?.documentName !== "Actor") return { ok: true, alreadyProcessed: true };
     const effect = bearerActor.items?.get?.(temporaryEffectId) ?? null;
-    if (effect?.flags?.[MODULE_ID]?.rehgogTemporaryDamage?.invocationId === invocationId) {
+    if (getTemporaryDamageData(effect)?.invocationId === invocationId) {
         rehgogDebug("temporary-damage-effect-delete-attempt", { authority: "socketlib-active-gm", messageId, invocationId, effectId: effect.id });
         await effect.delete();
         rehgogDebug("temporary-damage-effect-delete-result", { authority: "socketlib-active-gm", effectId: effect.id, stillPresent: bearerActor.items?.has?.(effect.id) ?? null });
     }
     await message.update({
-        [`flags.${MODULE_ID}.${REHGOG_DAMAGE_RESERVATION_FLAG}.consumed`]: true,
-        [`flags.${MODULE_ID}.${REHGOG_DAMAGE_RESERVATION_FLAG}.state`]: "consumed",
-        [`flags.${MODULE_ID}.${REHGOG_DAMAGE_RESERVATION_FLAG}.-=temporaryEffectId`]: null,
-        [`flags.${MODULE_ID}.${REHGOG_DAMAGE_RESERVATION_FLAG}.-=processingUserId`]: null,
+        [`flags.${MODULE_ID}.${reservationFlag}.consumed`]: true,
+        [`flags.${MODULE_ID}.${reservationFlag}.state`]: "consumed",
+        [`flags.${MODULE_ID}.${reservationFlag}.-=temporaryEffectId`]: null,
+        [`flags.${MODULE_ID}.${reservationFlag}.-=processingUserId`]: null,
     });
     rehgogDebug("reservation-consumed", { authority: "socketlib-active-gm", messageId, invocationId });
     return { ok: true };
@@ -2580,26 +2612,29 @@ async function processNextStrikeEffectAttackMessage(message, userId) {
 function bindNextStrikeEffectDamageActions(message, root) {
     const context = message?.flags?.pf2e?.context;
     if (!(root instanceof HTMLElement) || context?.type !== "attack-roll" || context?.action !== "strike") return;
-    const reservation = getRehgogDamageReservation(message);
-    if (!reservation?.invocationId || reservation?.attackMessageId !== message.id) return;
-    rehgogDebug("damage-buttons-bound", { authority: "client-render", messageId: message.id, invocationId: reservation.invocationId, state: reservation.state, consumed: reservation.consumed });
+    const reservations = [getRehgogDamageReservation(message), getMarssylDamageReservation(message)]
+        .filter((reservation) => reservation?.invocationId && reservation.attackMessageId === message.id);
+    if (!reservations.length) return;
+    rehgogDebug("damage-buttons-bound", { authority: "client-render", messageId: message.id, reservations: reservations.map(({ feature, invocationId, state, consumed }) => ({ feature, invocationId, state, consumed })) });
     const damageButtons = [...root.querySelectorAll('button[data-action="strike-damage"]')];
     damageButtons.forEach((button) => {
         if (button.dataset.olegsQolNextStrikeBound === "true") return;
         button.dataset.olegsQolNextStrikeBound = "true";
         button.addEventListener("click", async (event) => {
-            const current = getRehgogDamageReservation(message);
-            if (!current || current.consumed || ["consumed", "expired"].includes(current.state)) return;
+            const current = [getRehgogDamageReservation(message), getMarssylDamageReservation(message)]
+                .filter((reservation) => reservation?.invocationId && reservation.attackMessageId === message.id &&
+                    !reservation.consumed && !["consumed", "expired"].includes(reservation.state));
+            if (!current.length) return;
             const attack = message._attack;
             if (!attack) return;
             event.preventDefault();
             event.stopImmediatePropagation();
-            rehgogDebug("damage-button-intercepted", { authority: "client-socketlib-request", messageId: message.id, invocationId: current.invocationId, state: current.state, outcome: current.outcome });
-            if (current.state === "processing") return;
+            rehgogDebug("damage-button-intercepted", { authority: "client-socketlib-request", messageId: message.id, reservations: current.map(({ feature, invocationId, state }) => ({ feature, invocationId, state })) });
+            if (current.some((reservation) => reservation.state === "processing")) return;
             damageButtons.forEach((candidate) => { candidate.disabled = true; });
-            let temporaryEffectId = null;
+            const preparedContributions = [];
             try {
-                const method = current.outcome === "criticalSuccess" ? "critical" : "damage";
+                const method = current.some((reservation) => reservation.outcome === "criticalSuccess") ? "critical" : "damage";
                 const rollDamage = async () => await attack[method]?.({
                     event,
                     altUsage: context.altUsage ?? null,
@@ -2607,23 +2642,21 @@ function bindNextStrikeEffectDamageActions(message, root) {
                     checkContext: context,
                     target: message.target?.token?.object ?? null,
                 });
-                const prepared = await executeAuthorityAsGM("prepareRehgogDamageReservation", {
-                    messageId: message.id, invocationId: current.invocationId,
-                }, { notify: false });
-                if (prepared?.consumed || prepared?.expired) {
-                    rehgogDebug("damage-button-normal-path", { authority: "client-direct", messageId: message.id, invocationId: current.invocationId, reason: prepared.expired ? "expired" : "consumed" });
-                    await rollDamage();
-                    return;
+                for (const contribution of current) {
+                    const prepared = await executeAuthorityAsGM("prepareRehgogDamageReservation", {
+                        messageId: message.id, invocationId: contribution.invocationId,
+                    }, { notify: false });
+                    if (prepared?.ok && prepared.temporaryEffectId) {
+                        preparedContributions.push({ ...contribution, temporaryEffectId: prepared.temporaryEffectId });
+                    }
                 }
-                if (!prepared?.ok || !prepared.temporaryEffectId) return;
-                temporaryEffectId = prepared.temporaryEffectId;
-                const bearerActor = fromUuidSync(current.bearerActorUuid);
+                const bearerActor = fromUuidSync(current[0].bearerActorUuid);
                 bearerActor?.reset?.();
-                rehgogDebug("damage-button-pf2e-call", { authority: "client-direct", messageId: message.id, invocationId: current.invocationId, method });
+                rehgogDebug("damage-button-pf2e-call", { authority: "client-direct", messageId: message.id, method, contributions: preparedContributions.map(({ feature, invocationId }) => ({ feature, invocationId })) });
                 await rollDamage();
             } finally {
-                if (temporaryEffectId) await executeAuthorityAsGM("finalizeRehgogDamageReservation", {
-                    messageId: message.id, invocationId: current.invocationId, temporaryEffectId,
+                for (const contribution of preparedContributions) await executeAuthorityAsGM("finalizeRehgogDamageReservation", {
+                    messageId: message.id, invocationId: contribution.invocationId, temporaryEffectId: contribution.temporaryEffectId,
                 }, { notify: false });
                 damageButtons.filter((candidate) => candidate.isConnected).forEach((candidate) => { candidate.disabled = false; });
                 message.render?.(true);
@@ -2654,19 +2687,22 @@ async function reconcileNextStrikeEffects(combat = game.combat) {
         if (expired) await effect.delete();
     }
     for (const message of game.messages?.contents ?? []) {
-        const reservation = getRehgogDamageReservation(message);
-        if (reservation?.state !== "processing" || typeof reservation.temporaryEffectId !== "string") continue;
-        const bearerActor = await fromUuid(reservation.bearerActorUuid);
-        const temporaryEffect = bearerActor?.items?.get?.(reservation.temporaryEffectId) ?? null;
-        if (temporaryEffect?.flags?.[MODULE_ID]?.rehgogTemporaryDamage?.invocationId === reservation.invocationId) {
-            await temporaryEffect.delete();
+        for (const feature of [REHGOG_CONTENT_ID, MARSSYL_CONTENT_ID]) {
+            const reservation = getDamageReservation(message, feature);
+            if (reservation?.state !== "processing" || typeof reservation.temporaryEffectId !== "string") continue;
+            const bearerActor = await fromUuid(reservation.bearerActorUuid);
+            const temporaryEffect = bearerActor?.items?.get?.(reservation.temporaryEffectId) ?? null;
+            if (getTemporaryDamageData(temporaryEffect)?.invocationId === reservation.invocationId) {
+                await temporaryEffect.delete();
+            }
+            const reservationFlag = getDamageReservationFlag(feature);
+            await message.update({
+                [`flags.${MODULE_ID}.${reservationFlag}.consumed`]: true,
+                [`flags.${MODULE_ID}.${reservationFlag}.state`]: "consumed",
+                [`flags.${MODULE_ID}.${reservationFlag}.-=temporaryEffectId`]: null,
+                [`flags.${MODULE_ID}.${reservationFlag}.-=processingUserId`]: null,
+            });
         }
-        await message.update({
-            [`flags.${MODULE_ID}.${REHGOG_DAMAGE_RESERVATION_FLAG}.consumed`]: true,
-            [`flags.${MODULE_ID}.${REHGOG_DAMAGE_RESERVATION_FLAG}.state`]: "consumed",
-            [`flags.${MODULE_ID}.${REHGOG_DAMAGE_RESERVATION_FLAG}.-=temporaryEffectId`]: null,
-            [`flags.${MODULE_ID}.${REHGOG_DAMAGE_RESERVATION_FLAG}.-=processingUserId`]: null,
-        });
     }
 }
 
