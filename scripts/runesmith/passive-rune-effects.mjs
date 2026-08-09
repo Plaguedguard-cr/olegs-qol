@@ -14,18 +14,23 @@ const YUDICI_AC_BONUS_EFFECT_UUID = `Compendium.${MODULE_ID}.effects.Item.${YUDI
 const PLUUNA_AURA_EFFECT_ROLE = "pluuna-aura-effect";
 const SUPPORTED_CONTENT_IDS = new Set([
     "runesmith.rune.atryl",
+    "runesmith.rune.baruiel",
     "runesmith.rune.thullax",
     "runesmith.rune.camonica",
+    "runesmith.rune.lyskel",
     "runesmith.rune.ledria",
     "runesmith.rune.rehgog",
     "runesmith.rune.holtrik",
+    "runesmith.rune.oljinex",
     "runesmith.rune.esvadir",
+    "runesmith.rune.marssyl",
     "runesmith.rune.ranshu",
     "runesmith.rune.pluuna",
     "runesmith.rune.sertum",
     "runesmith.rune.tilus",
     "runesmith.rune.ichelsu",
     "runesmith.rune.yudici",
+    "runesmith.rune.zohk",
 ]);
 
 function isRunesmithChangesEnabled() {
@@ -81,6 +86,11 @@ function getRunesmithLevel(actor) {
 function lediraBonus(sourceActor) {
     const level = getRunesmithLevel(sourceActor);
     return level >= 17 ? 3 : level >= 9 ? 2 : 1;
+}
+
+export function getOljinexHardnessBonus(sourceActor) {
+    const level = getRunesmithLevel(sourceActor);
+    return level >= 17 ? 6 : level >= 13 ? 5 : level >= 9 ? 4 : level >= 5 ? 3 : 2;
 }
 
 function escapeHtml(value) {
@@ -167,9 +177,12 @@ async function resolveCarrier(application) {
             "runesmith.rune.tilus",
             "runesmith.rune.ichelsu",
             "runesmith.rune.atryl",
+            "runesmith.rune.baruiel",
             "runesmith.rune.thullax",
             "runesmith.rune.camonica",
             "runesmith.rune.ranshu",
+            "runesmith.rune.lyskel",
+            "runesmith.rune.zohk",
         ].includes(application.contentId)) return null;
         const actor = await resolveUuid(application.targetUuid);
         if (application.contentId === "runesmith.rune.ranshu" && actor?.uuid !== application.bearerActorUuid) return null;
@@ -180,15 +193,15 @@ async function resolveCarrier(application) {
         const item = await resolveUuid(application.targetUuid);
         const actor = item?.actor ?? null;
         if (item?.documentName !== "Item" || actor?.documentName !== "Actor") return null;
-        if (application.contentId === "runesmith.rune.holtrik" && item.type !== "shield") return null;
+        if (["runesmith.rune.holtrik", "runesmith.rune.oljinex"].includes(application.contentId) && item.type !== "shield") return null;
         if (application.contentId === "runesmith.rune.yudici" && item.type !== "shield") return null;
-        if (application.contentId === "runesmith.rune.esvadir" &&
+        if (["runesmith.rune.esvadir", "runesmith.rune.marssyl"].includes(application.contentId) &&
             (item.type !== "weapon" || !matchesEtchDamageRequirement(getEtchTargetProfile(application.contentId), item))) return null;
         if (application.contentId === "runesmith.rune.pluuna" && item.type !== "armor") return null;
         return { actor, item, strike: null };
     }
 
-    if (application.contentId !== "runesmith.rune.esvadir" || application.targetKind !== "strike") return null;
+    if (!["runesmith.rune.esvadir", "runesmith.rune.marssyl"].includes(application.contentId) || application.targetKind !== "strike") return null;
     const actor = await resolveUuid(application.bearerActorUuid);
     if (actor?.documentName !== "Actor") return null;
     const strike = getPreparedUnarmedStrikes(actor).find((candidate) =>
@@ -203,16 +216,21 @@ function effectNameKey(contentId) {
         "runesmith.rune.ledria": "Runesmith.passiveEffects.ledriaName",
         "runesmith.rune.rehgog": "Runesmith.passiveEffects.rehgogName",
         "runesmith.rune.holtrik": "Runesmith.passiveEffects.holtrikName",
+        "runesmith.rune.oljinex": "Runesmith.passiveEffects.oljinexName",
         "runesmith.rune.esvadir": "Runesmith.passiveEffects.esvadirName",
+        "runesmith.rune.marssyl": "Runesmith.passiveEffects.marssylName",
         "runesmith.rune.atryl": "Runesmith.passiveEffects.atrylName",
+        "runesmith.rune.baruiel": "Runesmith.passiveEffects.baruielName",
         "runesmith.rune.thullax": "Runesmith.passiveEffects.thullaxName",
         "runesmith.rune.camonica": "Runesmith.passiveEffects.camonicaName",
+        "runesmith.rune.lyskel": "Runesmith.passiveEffects.lyskelName",
         "runesmith.rune.ranshu": "Runesmith.passiveEffects.ranshuName",
         "runesmith.rune.pluuna": "Runesmith.passiveEffects.pluunaName",
         "runesmith.rune.sertum": "Runesmith.passiveEffects.sertumName",
         "runesmith.rune.tilus": "Runesmith.passiveEffects.tilusName",
         "runesmith.rune.ichelsu": "Runesmith.passiveEffects.ichelsuName",
         "runesmith.rune.yudici": "Runesmith.passiveEffects.yudiciName",
+        "runesmith.rune.zohk": "Runesmith.passiveEffects.zohkName",
     }[contentId] ?? null;
 }
 
@@ -271,6 +289,30 @@ export function getAtrylPassiveDescription(sourceActor, localize) {
     return localize("Runesmith.passiveEffects.atrylDescription", {
         value: getAtrylResistanceReduction(sourceActor),
     });
+}
+
+function marssylStrike(carrier) {
+    return carrier.item ?? carrier.strike?.strike?.item ?? null;
+}
+
+function marssylPredicate(carrier) {
+    return carrier.item?.id ? `item:id:${carrier.item.id}` : carrier.strike?.predicate ?? null;
+}
+
+function getMarssylPassiveRules(carrier) {
+    const predicate = marssylPredicate(carrier);
+    // Rule elements on this Effect have the Effect as `@item`; PF2e exposes
+    // the current Strike's actual weapon through the roll-time `@weapon`.
+    return predicate ? [{
+        key: "FlatModifier",
+        selector: ["strike-damage"],
+        slug: "marssyl-rune-of-impact",
+        type: "untyped",
+        value: "@weapon.system.damage.dice",
+        damageType: "bludgeoning",
+        damageCategory: "splash",
+        predicate: [predicate],
+    }] : [];
 }
 
 export function getThullaxResistanceReduction(sourceActor) {
@@ -454,15 +496,40 @@ function buildRules(application, sourceActor, carrier) {
                 value: 1,
                 predicate: ["self:shield:raised"],
             }];
+        case "runesmith.rune.oljinex":
+            // PF2e 8.4.0 resolves Shield Block hardness inside applyDamage,
+            // after IWR. Oljinex injects its contextual bonus at that point,
+            // never as a permanent alteration of the shield Item.
+            return [];
         case "runesmith.rune.esvadir":
             return getEsvadirPassiveRules(carrier);
+        case "runesmith.rune.marssyl":
+            return getMarssylPassiveRules(carrier);
         case "runesmith.rune.atryl":
+            return [];
+        case "runesmith.rune.baruiel":
+            // PF2e has no Aura rule-element event for a condition-value
+            // replacement. The passive Effect is the authoritative marker
+            // consumed by the narrow preUpdateItem integration in the module.
             return [];
         case "runesmith.rune.thullax":
             return [];
         case "runesmith.rune.ranshu":
             return [];
         case "runesmith.rune.camonica":
+            return [];
+        case "runesmith.rune.lyskel":
+            return [{
+                key: "FlatModifier",
+                selector: ["speed"],
+                slug: "lyskel-rune-of-frost-speed",
+                type: "circumstance",
+                value: -5,
+            }];
+        case "runesmith.rune.zohk":
+            // Zohk's conditional Speed bonus is intentionally a rules
+            // reminder: determining whether movement ended closer requires
+            // player/GM judgement and is not a persistent Speed modifier.
             return [];
         case "runesmith.rune.pluuna":
             return [{
@@ -570,16 +637,31 @@ function buildDescription(application, sourceActor, carrier, localize) {
             return localize("Runesmith.passiveEffects.holtrikDescription", {
                 shieldName: carrier.item?.name ?? "",
             });
+        case "runesmith.rune.oljinex":
+            return localize("Runesmith.passiveEffects.oljinexDescription", {
+                shieldName: carrier.item?.name ?? "",
+                value: getOljinexHardnessBonus(sourceActor),
+            });
         case "runesmith.rune.esvadir":
             return getEsvadirPassiveDescription(carrier, localize);
+        case "runesmith.rune.marssyl":
+            return localize("Runesmith.passiveEffects.marssylDescription", {
+                strikeName: marssylStrike(carrier)?.name ?? carrier.strike?.name ?? "",
+            });
         case "runesmith.rune.atryl":
             return getAtrylPassiveDescription(sourceActor, localize);
+        case "runesmith.rune.baruiel":
+            return localize("Runesmith.passiveEffects.baruielDescription");
         case "runesmith.rune.thullax":
             return getThullaxPassiveDescription(sourceActor, localize);
         case "runesmith.rune.ranshu":
             return getRanshuPassiveDescription(sourceActor, localize);
         case "runesmith.rune.camonica":
             return getCamonicaPassiveDescription(sourceActor, localize);
+        case "runesmith.rune.lyskel":
+            return localize("Runesmith.passiveEffects.lyskelDescription");
+        case "runesmith.rune.zohk":
+            return localize("Runesmith.passiveEffects.zohkDescription");
         case "runesmith.rune.pluuna":
             return localize("Runesmith.passiveEffects.pluunaDescription");
         case "runesmith.rune.sertum": {
@@ -629,6 +711,7 @@ function buildEffectSource({ sourceActor, application, carrier, record, localize
         ...(application.contentId === "runesmith.rune.atryl" ? { atrylReduction: getAtrylResistanceReduction(sourceActor) } : {}),
         ...(application.contentId === "runesmith.rune.thullax" ? { thullaxReduction: getThullaxResistanceReduction(sourceActor) } : {}),
         ...(carrier.item ? { itemId: carrier.item.id } : {}),
+        ...(application.contentId === "runesmith.rune.oljinex" && carrier.item ? { shieldUuid: carrier.item.uuid } : {}),
         ...(carrier.strike ? { strikeId: application.strikeId } : {}),
     };
     return {

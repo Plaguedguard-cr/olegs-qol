@@ -6,7 +6,7 @@ export const ETCH_TARGET_PROFILES = Object.freeze({
     "runesmith.rune.baruiel": C(["creature"], { willing: true }), "runesmith.rune.camonica": C(["creature"], { forbidAlliedCreatureTarget: true, oppositionTargetOnly: true }),
     "runesmith.rune.esvadir": C(["weapon", "unarmed"], { damageTypesAny: ["piercing", "slashing"] }),
     "runesmith.rune.holtrik": C(["shield"]), "runesmith.rune.ledria": C(["creature"]),
-    "runesmith.rune.lyskel": C(["creature", "object"], { forbidAlliedCreatureTarget: true, oppositionTargetOnly: true }), "runesmith.rune.marssyl": C(["weapon", "unarmed"], { damageTypesAny: ["bludgeoning"] }),
+    "runesmith.rune.lyskel": C(["creature"], { forbidAlliedCreatureTarget: true, oppositionTargetOnly: true }), "runesmith.rune.marssyl": C(["weapon", "unarmed"], { damageTypesAny: ["bludgeoning"] }),
     "runesmith.rune.oljinex": C(["shield"]), "runesmith.rune.pluuna": C(["creature", "armor"]),
     "runesmith.rune.ranshu": C(["creature", "object"], { forbidAlliedCreatureTarget: true, oppositionTargetOnly: true }), "runesmith.rune.rehgog": C(["creature"], { willing: true }),
     "runesmith.rune.sertum": C(["creature"]), "runesmith.rune.thullax": C(["creature", "object"], { forbidAlliedCreatureTarget: true, oppositionTargetOnly: true }),

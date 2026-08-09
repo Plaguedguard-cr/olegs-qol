@@ -517,7 +517,7 @@ async function validateNewApplication(sourceActor, contentId, bearerActorUuid, b
         const label = normalizeCustomTargetLabel(targetLabel);
         if (!isValidCustomTargetLabel(label) || bearerActorUuid !== null || bearerTokenUuid !== null || targetUuid !== null || strikeId !== null) return { error: "customTargetRequired" };
         const normalizedOptions = normalizePassiveConfiguration(contentId, configurationOptions, sourceActor);
-        if (applicationState === "etched" && PASSIVE_CONFIGURATION_IDS.has(contentId) && !normalizedOptions) return { error: "configurationRequired" };
+        if (PASSIVE_CONFIGURATION_IDS.has(contentId) && !normalizedOptions) return { error: "configurationRequired" };
         return { record, maximum, bearer: null, target: { kind: "custom", label }, bearerTokenUuid: null, options: normalizedOptions ?? {} };
     }
     const bearer = await resolveUuid(bearerActorUuid);
@@ -541,7 +541,7 @@ async function validateNewApplication(sourceActor, contentId, bearerActorUuid, b
     if (targetKind === "creature" && profile.forbidAlliedCreatureTarget && isAlliedCreatureTarget(sourceActor, bearer, bearerToken)) return { error: "alliedCreatureForbidden" };
     if (!target) return { error: "createFailed" };
     const normalizedOptions = normalizePassiveConfiguration(contentId, configurationOptions, sourceActor, bearer);
-    if (applicationState === "etched" && PASSIVE_CONFIGURATION_IDS.has(contentId) && !normalizedOptions) return { error: "configurationRequired" };
+    if (PASSIVE_CONFIGURATION_IDS.has(contentId) && !normalizedOptions) return { error: "configurationRequired" };
     return { record, maximum, bearer, target, bearerTokenUuid: bearerTokenUuid ?? null, options: normalizedOptions ?? {} };
 }
 
@@ -890,11 +890,11 @@ function getTracedRuneExpiryDescription(application, sourceActor, existingDescri
 }
 
 async function getTracedPassiveCarrier(application, bearerActor) {
-    if (application?.contentId === "runesmith.rune.rehgog" &&
+    if (["runesmith.rune.ledria", "runesmith.rune.rehgog", "runesmith.rune.pluuna", "runesmith.rune.tilus", "runesmith.rune.zohk", "runesmith.rune.baruiel"].includes(application?.contentId) &&
         application.targetKind === "creature" && application.targetUuid === bearerActor?.uuid) {
         return { actor: bearerActor, item: null, strike: null };
     }
-    if (["runesmith.rune.atryl", "runesmith.rune.thullax", "runesmith.rune.camonica"].includes(application?.contentId)) {
+    if (["runesmith.rune.atryl", "runesmith.rune.thullax", "runesmith.rune.camonica", "runesmith.rune.lyskel"].includes(application?.contentId)) {
         if (application.targetKind === "creature" && application.targetUuid === bearerActor?.uuid) {
             return { actor: bearerActor, item: null, strike: null };
         }
@@ -918,10 +918,11 @@ async function getTracedPassiveCarrier(application, bearerActor) {
         }
         return null;
     }
-    if (!["runesmith.rune.esvadir", "runesmith.rune.holtrik"].includes(application?.contentId)) return null;
+    if (!["runesmith.rune.esvadir", "runesmith.rune.marssyl", "runesmith.rune.holtrik", "runesmith.rune.oljinex", "runesmith.rune.pluuna"].includes(application?.contentId)) return null;
     if (application.targetKind === "item") {
         const item = await resolveUuid(application.targetUuid);
-        return item?.documentName === "Item" && item.actor?.uuid === bearerActor?.uuid
+        return item?.documentName === "Item" && item.actor?.uuid === bearerActor?.uuid &&
+            (application.contentId !== "runesmith.rune.oljinex" || item.type === "shield")
             ? { actor: bearerActor, item, strike: null }
             : null;
     }
@@ -963,11 +964,13 @@ async function createTracedRunePlaceholderSource({ sourceActorUuid, sourceActor,
                     type: TRACED_RUNE_PLACEHOLDER_TYPE,
                     applicationId: application.applicationId,
                     sourceActorUuid,
+                    bearerActorUuid: bearerActor.uuid,
                     runeUuid: presentation.runeUuid,
                     contentId: application.contentId,
                     ...(application.contentId === "runesmith.rune.atryl" ? { atrylReduction: getAtrylResistanceReduction(sourceActor) } : {}),
                     ...(application.contentId === "runesmith.rune.thullax" ? { thullaxReduction: getThullaxResistanceReduction(sourceActor) } : {}),
                     ...(carrier?.item ? { itemId: carrier.item.id } : {}),
+                    ...(application.contentId === "runesmith.rune.oljinex" && carrier?.item ? { shieldUuid: carrier.item.uuid } : {}),
                     ...(carrier?.strike ? { strikeId: application.strikeId } : {}),
                 },
             },
@@ -1307,7 +1310,7 @@ export async function keepTracedRunesmithCombatAuthority({ sourceActorUuid, comb
     }
 }
 
-async function saveTracedRuneApplication({ sourceActor, contentId, targetActor, targetToken, candidate, onChanged, onBeforeUpdate, saveOptions = {} }) {
+async function saveTracedRuneApplication({ sourceActor, contentId, targetActor, targetToken, candidate, onChanged, onBeforeUpdate, passiveOptions = {}, saveOptions = {} }) {
     if (!isTraceCandidate(candidate) || !targetActor?.uuid || !targetToken?.uuid) return false;
     const applicationId = foundry.utils.randomID();
     const targetDisplay = getTraceTargetDisplayData(targetActor, targetToken, candidate);
@@ -1322,7 +1325,7 @@ async function saveTracedRuneApplication({ sourceActor, contentId, targetActor, 
             targetUuid: candidate.uuid,
             strikeId: candidate.strikeId,
             ...targetDisplay,
-            options: {},
+            options: passiveOptions,
         },
         null,
         onBeforeUpdate,
@@ -1360,12 +1363,45 @@ function notifyTraceFailure(result) {
     ui.notifications.error(localize(key));
 }
 
-function openTraceTargetChoice(record, candidates, onSelect, onClose) {
+function openTraceTargetChoice(record, candidates, onSelect, onClose, { sourceActor = null, bearerActor = null } = {}) {
     const Dialog = getDialog();
     if (!Dialog) {
         ui.notifications.error(game.i18n.localize("OLEGSQOL.common.dialogUnavailable"));
         return false;
     }
+    const contentId = record?.contentId;
+    const configurePassive = PASSIVE_CONFIGURATION_IDS.has(contentId);
+    if (!configurePassive) {
+        let dialog;
+        let closed = false;
+        const finish = () => {
+            if (closed) return;
+            closed = true;
+            onClose?.();
+        };
+        const content = `<div class="olegs-qol-etch"><p><strong>${escapeHtml(record.name)}</strong></p><p>${escapeHtml(localize("chooseApplicationTarget"))}</p><div class="olegs-qol-etch__choices">${candidates.map((candidate, index) => `<label class="olegs-qol-etch__choice"><input type="radio" name="trace-target" value="${index}"><img src="${escapeHtml(candidate.img)}" alt=""><span><strong>${escapeHtml(candidate.name)}</strong><small>${escapeHtml(candidate.kind === "strike" ? localize("unarmedAttack") : localize("item"))}</small></span></label>`).join("")}</div></div>`;
+        dialog = new Dialog({
+            title: localize("trace"),
+            content,
+            buttons: { cancel: { label: game.i18n.localize("OLEGSQOL.common.cancel") } },
+            close: finish,
+            render: (html) => {
+                const root = getApplicationElement(html);
+                root?.querySelectorAll?.('input[name="trace-target"]').forEach((input) => input.addEventListener("change", async () => {
+                    const candidate = candidates[Number(input.value)];
+                    if (!candidate) return;
+                    root.querySelectorAll('input[name="trace-target"]').forEach((entry) => { entry.disabled = true; });
+                    const saved = await onSelect(candidate);
+                    if (saved) await dialog.close();
+                    else root.querySelectorAll('input[name="trace-target"]').forEach((entry) => { entry.disabled = false; });
+                }));
+            },
+        });
+        dialog.render(true);
+        return true;
+    }
+    let passiveOptions = {};
+    let selectedCandidate = candidates.length === 1 ? candidates[0] : null;
     let dialog;
     let closed = false;
     const finish = () => {
@@ -1373,22 +1409,40 @@ function openTraceTargetChoice(record, candidates, onSelect, onClose) {
         closed = true;
         onClose?.();
     };
-    const content = `<div class="olegs-qol-etch"><p><strong>${escapeHtml(record.name)}</strong></p><p>${escapeHtml(localize("chooseApplicationTarget"))}</p><div class="olegs-qol-etch__choices">${candidates.map((candidate, index) => `<label class="olegs-qol-etch__choice"><input type="radio" name="trace-target" value="${index}"><img src="${escapeHtml(candidate.img)}" alt=""><span><strong>${escapeHtml(candidate.name)}</strong><small>${escapeHtml(candidate.kind === "strike" ? localize("unarmedAttack") : localize("item"))}</small></span></label>`).join("")}</div></div>`;
+    const render = (root) => {
+        const complete = !configurePassive || isPassiveConfigurationComplete(contentId, passiveOptions, bearerActor);
+        root.innerHTML = `<div class="olegs-qol-etch"><p><strong>${escapeHtml(record.name)}</strong></p><p>${escapeHtml(localize("chooseApplicationTarget"))}</p><div class="olegs-qol-etch__choices">${candidates.map((candidate, index) => `<label class="olegs-qol-etch__choice"><input type="radio" name="trace-target" value="${index}" ${selectedCandidate === candidate ? "checked" : ""}><img src="${escapeHtml(candidate.img)}" alt=""><span><strong>${escapeHtml(candidate.name)}</strong><small>${escapeHtml(candidate.kind === "strike" ? localize("unarmedAttack") : localize("item"))}</small></span></label>`).join("")}</div>${configurePassive ? passiveConfigurationHtml(contentId, sourceActor, bearerActor, passiveOptions) : ""}<button type="button" class="olegs-qol-etch__submit" data-olegs-qol-trace-save ${selectedCandidate && complete ? "" : "disabled"}>${escapeHtml(localize("trace"))}</button></div>`;
+        root.querySelectorAll('input[name="trace-target"]').forEach((input) => input.addEventListener("change", () => {
+            selectedCandidate = candidates[Number(input.value)] ?? null;
+            const save = root.querySelector("[data-olegs-qol-trace-save]");
+            if (save) save.disabled = !selectedCandidate || !isPassiveConfigurationComplete(contentId, passiveOptions, bearerActor);
+        }));
+        const refreshSubmitState = () => {
+            const save = root.querySelector("[data-olegs-qol-trace-save]");
+            if (save) save.disabled = !selectedCandidate || !isPassiveConfigurationComplete(contentId, passiveOptions, bearerActor);
+        };
+        root.querySelector("[data-olegs-qol-tilus-language]")?.addEventListener("change", (event) => { const current = getPassiveConfiguration(contentId, passiveOptions, bearerActor) ?? {}; passiveOptions = { passive: { ...current, languageSlug: event.currentTarget.value, loreTargets: normalizeLoreTargets(current.loreTargets, bearerActor) } }; refreshSubmitState(); });
+        root.querySelectorAll("[data-olegs-qol-passive-lore]").forEach((input) => input.addEventListener("change", () => { const current = getPassiveConfiguration(contentId, passiveOptions, bearerActor) ?? {}; const selected = new Set([...root.querySelectorAll("[data-olegs-qol-passive-lore]:checked")].map((entry) => entry.value)); const existing = getLoreStatistics(bearerActor).filter((entry) => selected.has(entry.itemId)).map((entry) => ({ type: "existing", itemId: entry.itemId, slug: entry.slug })); passiveOptions = { passive: { ...current, loreTargets: normalizeLoreTargets([...existing, ...current.loreTargets.filter((target) => target.type === "named")], bearerActor) } }; refreshSubmitState(); }));
+        root.querySelector("[data-olegs-qol-add-passive-lore]")?.addEventListener("click", () => { const input = root.querySelector("[data-olegs-qol-passive-lore-name]"); const current = getPassiveConfiguration(contentId, passiveOptions, bearerActor) ?? {}; const addition = addManualLoreTarget(current.loreTargets, input?.value, bearerActor); if (!addition.accepted) return; passiveOptions = { passive: { ...current, loreTargets: addition.loreTargets } }; render(root); });
+        root.querySelectorAll("[data-olegs-qol-remove-passive-lore]").forEach((button) => button.addEventListener("click", () => { const current = getPassiveConfiguration(contentId, passiveOptions, bearerActor) ?? {}; const named = current.loreTargets.filter((target) => target.type === "named"); const index = Number(button.dataset.olegsQolRemovePassiveLore); const removed = named[index]; passiveOptions = { passive: { ...current, loreTargets: current.loreTargets.filter((target) => target !== removed) } }; render(root); }));
+        root.querySelector("[data-olegs-qol-trace-save]")?.addEventListener("click", async () => {
+            if (!selectedCandidate) return;
+            root.querySelectorAll("input, button").forEach((entry) => { entry.disabled = true; });
+            const saved = await onSelect(selectedCandidate, passiveOptions);
+            if (saved) await dialog.close();
+            else { render(root); }
+        });
+        fitRunesmithApplicationDialog(dialog, root);
+    };
     dialog = new Dialog({
         title: localize("trace"),
-        content,
+        content: '<div class="olegs-qol-etch-root"></div>',
         buttons: { cancel: { label: game.i18n.localize("OLEGSQOL.common.cancel") } },
         close: finish,
         render: (html) => {
             const root = getApplicationElement(html);
-            root?.querySelectorAll?.('input[name="trace-target"]').forEach((input) => input.addEventListener("change", async () => {
-                const candidate = candidates[Number(input.value)];
-                if (!candidate) return;
-                root.querySelectorAll('input[name="trace-target"]').forEach((entry) => { entry.disabled = true; });
-                const saved = await onSelect(candidate);
-                if (saved) await dialog.close();
-                else root.querySelectorAll('input[name="trace-target"]').forEach((entry) => { entry.disabled = false; });
-            }));
+            const target = root?.matches(".olegs-qol-etch-root") ? root : root?.querySelector(".olegs-qol-etch-root");
+            if (target) render(target);
         },
     });
     dialog.render(true);
@@ -1411,7 +1465,7 @@ export async function prepareTracedRuneAuthority(payload) {
     if (!context) return { ok: false, code: "traceFailed" };
     const plan = getTracePlan(context.sourceActor, context.contentId, context.targetActor, context.targetToken);
     if (!plan.ok) return { ok: false, code: plan.code };
-    if (!plan.automatic) return { ok: true, applied: false, candidates: serializeTraceCandidates(plan.candidates) };
+    if (!plan.automatic || PASSIVE_CONFIGURATION_IDS.has(context.contentId)) return { ok: true, applied: false, candidates: serializeTraceCandidates(plan.automatic ? [plan.automatic] : plan.candidates) };
     const saved = await saveTracedRuneApplication({
         ...context,
         candidate: plan.automatic,
@@ -1420,18 +1474,21 @@ export async function prepareTracedRuneAuthority(payload) {
     return saved?.ok ? { ok: true, applied: true } : { ok: false, code: saved?.code ?? "traceFailed" };
 }
 
-export async function applyTracedRuneAuthority({ candidate, ...payload }) {
+export async function applyTracedRuneAuthority({ candidate, passiveOptions = {}, ...payload }) {
     if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     const context = await resolveTraceAuthorityContext(payload);
     if (!context || !isTraceCandidate(candidate)) return { ok: false, code: "traceFailed" };
     const plan = getTracePlan(context.sourceActor, context.contentId, context.targetActor, context.targetToken);
-    if (!plan.ok || plan.automatic || !plan.candidates.some((entry) => sameTraceCandidate(entry, candidate))) {
+    if (!plan.ok) return { ok: false, code: plan.code ?? "traceFailed" };
+    const candidates = plan.automatic ? [plan.automatic] : plan.candidates;
+    if (!candidates.some((entry) => sameTraceCandidate(entry, candidate))) {
         return { ok: false, code: plan.code ?? "traceFailed" };
     }
-    const selected = plan.candidates.find((entry) => sameTraceCandidate(entry, candidate));
+    const selected = candidates.find((entry) => sameTraceCandidate(entry, candidate));
     const saved = await saveTracedRuneApplication({
         ...context,
         candidate: selected,
+        passiveOptions,
         saveOptions: { notify: false, returnResult: true, allowedTargetTokenUuid: context.targetToken.uuid },
     });
     return saved?.ok ? { ok: true, applied: true } : { ok: false, code: saved?.code ?? "traceFailed" };
@@ -1468,7 +1525,7 @@ export async function openTraceRunesmithRune({ actor, contentId, onChanged, onBe
             notifyTraceFailure(plan.code);
             return;
         }
-        if (plan.automatic) {
+        if (plan.automatic && !PASSIVE_CONFIGURATION_IDS.has(contentId)) {
             const saved = await saveTracedRuneApplication({
                 sourceActor: actor,
                 contentId,
@@ -1482,20 +1539,21 @@ export async function openTraceRunesmithRune({ actor, contentId, onChanged, onBe
             if (!saved?.ok) notifyTraceFailure(saved);
             return;
         }
-        selectionOpen = openTraceTargetChoice(plan.record, plan.candidates, async (candidate) => {
+        selectionOpen = openTraceTargetChoice(plan.record, plan.automatic ? [plan.automatic] : plan.candidates, async (candidate, passiveOptions) => {
             const saved = await saveTracedRuneApplication({
                 sourceActor: actor,
                 contentId,
                 targetActor,
                 targetToken,
                 candidate,
+                passiveOptions,
                 onChanged,
                 onBeforeUpdate,
                 saveOptions: { notify: false, returnResult: true },
             });
             if (!saved?.ok) notifyTraceFailure(saved);
             return saved?.ok === true;
-        }, () => activeTraceOperations.delete(operationKey));
+        }, () => activeTraceOperations.delete(operationKey), { sourceActor: actor, bearerActor: targetActor });
         return;
     }
 
@@ -1514,15 +1572,15 @@ export async function openTraceRunesmithRune({ actor, contentId, onChanged, onBe
         notifyTraceFailure("noValidApplicationTargets");
         return;
     }
-    selectionOpen = openTraceTargetChoice(record, candidates, async (candidate) => {
-        const applied = await executeAuthorityAsGM("applyTracedRune", { ...payload, candidate }, { notify: false });
+    selectionOpen = openTraceTargetChoice(record, candidates, async (candidate, passiveOptions) => {
+        const applied = await executeAuthorityAsGM("applyTracedRune", { ...payload, candidate, passiveOptions }, { notify: false });
         if (!applied?.ok) {
             notifyTraceFailure(applied);
             return false;
         }
         await onChanged?.(actor);
         return true;
-    }, () => activeTraceOperations.delete(operationKey));
+    }, () => activeTraceOperations.delete(operationKey), { sourceActor: actor, bearerActor: targetActor });
     } finally {
         if (!selectionOpen) activeTraceOperations.delete(operationKey);
     }
