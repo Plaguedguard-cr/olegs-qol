@@ -4,6 +4,7 @@ import { getEtchTargetProfile, validateEtchTargetProfiles } from "./etch-target-
 import { executeAuthorityAsGM } from "../authority/socketlib-authority.mjs";
 import {
     getAtrylResistanceReduction,
+    getKojastriEnergyType,
     getPassiveRuneDescription,
     getPassiveRuneRules,
     getThullaxResistanceReduction,
@@ -27,7 +28,10 @@ const activeTraceOperations = new Set();
 const tracedRunePlaceholderSynchronizations = new Map();
 const CUSTOM_TARGET_MAX_LENGTH = 160;
 const RUNESMITH_CHANGES_ENABLED_SETTING = "runesmithChangesEnabled";
-const PASSIVE_CONFIGURATION_IDS = new Set(["runesmith.rune.sertum", "runesmith.rune.tilus"]);
+const KOJASTRI_ENERGY_TYPES = new Set(["cold", "electricity", "fire"]);
+const PASSIVE_CONFIGURATION_IDS = new Set(["runesmith.rune.sertum", "runesmith.rune.tilus", "runesmith.rune.kojastri"]);
+const ULGATUS_ACTIVE_EFFECT_ROLE = "ulgatus-active";
+const ULGATUS_COOLDOWN_EFFECT_ROLE = "ulgatus-cooldown";
 
 function isRunesmithChangesEnabled() {
     try {
@@ -213,6 +217,9 @@ function migrateLegacyLoreTargets(options, actor = null) {
 
 function getPassiveConfiguration(contentId, options = {}, actor = null) {
     const passive = isObject(options?.passive) ? options.passive : {};
+    if (contentId === "runesmith.rune.kojastri") {
+        return { energyType: typeof passive.energyType === "string" ? passive.energyType : "" };
+    }
     if (contentId === "runesmith.rune.sertum") {
         return { loreTargets: migrateLegacyLoreTargets(options, actor) };
     }
@@ -228,6 +235,7 @@ function getPassiveConfiguration(contentId, options = {}, actor = null) {
 function isPassiveConfigurationComplete(contentId, options, bearerActor = null) {
     const configuration = getPassiveConfiguration(contentId, options, bearerActor);
     if (!configuration) return true;
+    if (contentId === "runesmith.rune.kojastri") return KOJASTRI_ENERGY_TYPES.has(configuration.energyType);
     return contentId !== "runesmith.rune.tilus" ||
         (Boolean(configuration.languageSlug) && normalizeLoreTargets(configuration.loreTargets, bearerActor).length > 0);
 }
@@ -235,6 +243,7 @@ function isPassiveConfigurationComplete(contentId, options, bearerActor = null) 
 function normalizePassiveConfiguration(contentId, options, sourceActor, bearerActor = null) {
     const configuration = getPassiveConfiguration(contentId, options, bearerActor);
     if (!configuration || !isPassiveConfigurationComplete(contentId, options, bearerActor)) return null;
+    if (contentId === "runesmith.rune.kojastri") return { passive: { energyType: configuration.energyType } };
     if (contentId === "runesmith.rune.sertum") {
         return {
             passive: {
@@ -254,6 +263,10 @@ function normalizePassiveConfiguration(contentId, options, sourceActor, bearerAc
 function passiveConfigurationHtml(contentId, sourceActor, bearerActor, options) {
     if (!PASSIVE_CONFIGURATION_IDS.has(contentId)) return "";
     const configuration = getPassiveConfiguration(contentId, options, bearerActor) ?? {};
+    if (contentId === "runesmith.rune.kojastri") {
+        const choices = [...KOJASTRI_ENERGY_TYPES].map((type) => `<option value="${type}" ${configuration.energyType === type ? "selected" : ""}>${escapeHtml(localize(`kojastriEnergy${type[0].toUpperCase()}${type.slice(1)}`))}</option>`).join("");
+        return `<section class="olegs-qol-etch__configuration"><h3>${escapeHtml(localize("kojastriConfiguration"))}</h3><label class="olegs-qol-etch__custom-label"><span>${escapeHtml(localize("kojastriEnergyType"))}</span><select data-olegs-qol-kojastri-energy><option value="">${escapeHtml(localize("kojastriChooseEnergy"))}</option>${choices}</select></label></section>`;
+    }
     const lore = bearerActor ? getLoreStatistics(bearerActor) : [];
     const loreTargets = normalizeLoreTargets(configuration.loreTargets, bearerActor);
     const selectedLore = new Set(loreTargets.filter((target) => target.type === "existing").map((target) => target.itemId));
@@ -653,6 +666,7 @@ async function openRunesmithRuneApplication({ actor, contentId, onChanged, onBef
         };
         root.querySelector("[data-olegs-qol-custom-target]")?.addEventListener("input", (event) => { customLabel = event.currentTarget.value; refreshSubmitState(); });
         root.querySelector("[data-olegs-qol-tilus-language]")?.addEventListener("change", (event) => { const currentConfiguration = getPassiveConfiguration(contentId, passiveOptions, bearer?.actor ?? null) ?? {}; passiveOptions = { passive: { ...currentConfiguration, languageSlug: event.currentTarget.value, loreTargets: normalizeLoreTargets(currentConfiguration.loreTargets, bearer?.actor ?? null) } }; refreshSubmitState(); });
+        root.querySelector("[data-olegs-qol-kojastri-energy]")?.addEventListener("change", (event) => { passiveOptions = { passive: { energyType: event.currentTarget.value } }; refreshSubmitState(); });
         root.querySelectorAll("[data-olegs-qol-passive-lore]").forEach((input) => input.addEventListener("change", () => { const currentConfiguration = getPassiveConfiguration(contentId, passiveOptions, bearer?.actor ?? null) ?? {}; const selected = new Set([...root.querySelectorAll("[data-olegs-qol-passive-lore]:checked")].map((entry) => entry.value)); const existing = getLoreStatistics(bearer?.actor).filter((entry) => selected.has(entry.itemId)).map((entry) => ({ type: "existing", itemId: entry.itemId, slug: entry.slug })); passiveOptions = { passive: { ...currentConfiguration, loreTargets: normalizeLoreTargets([...existing, ...currentConfiguration.loreTargets.filter((target) => target.type === "named")], bearer?.actor ?? null) } }; refreshSubmitState(); }));
         root.querySelector("[data-olegs-qol-add-passive-lore]")?.addEventListener("click", () => { const input = root.querySelector("[data-olegs-qol-passive-lore-name]"); const currentConfiguration = getPassiveConfiguration(contentId, passiveOptions, bearer?.actor ?? null) ?? {}; const addition = addManualLoreTarget(currentConfiguration.loreTargets, input?.value, bearer?.actor ?? null); if (!addition.accepted) return; passiveOptions = { passive: { ...currentConfiguration, loreTargets: addition.loreTargets } }; if (input) input.value = ""; if (addition.added) void render(root); else input?.focus(); });
         root.querySelectorAll("[data-olegs-qol-remove-passive-lore]").forEach((button) => button.addEventListener("click", () => { const currentConfiguration = getPassiveConfiguration(contentId, passiveOptions, bearer?.actor ?? null) ?? {}; const named = currentConfiguration.loreTargets.filter((target) => target.type === "named"); const index = Number(button.dataset.olegsQolRemovePassiveLore); const removed = named[index]; passiveOptions = { passive: { ...currentConfiguration, loreTargets: currentConfiguration.loreTargets.filter((target) => target !== removed) } }; void render(root); }));
@@ -852,6 +866,10 @@ function getTracedRunePresentation(application) {
     };
 }
 
+function getUlgatusEffectState(application) {
+    return application?.options?.ulgatusState === "cooldown" ? "cooldown" : "active";
+}
+
 function getTracedRuneExpiryDescription(application, sourceActor, existingDescription = null, passiveDescription = null) {
     const lifecycle = application?.lifecycle;
     let expiryText = null;
@@ -890,17 +908,18 @@ function getTracedRuneExpiryDescription(application, sourceActor, existingDescri
 }
 
 async function getTracedPassiveCarrier(application, bearerActor) {
-    if (["runesmith.rune.ledria", "runesmith.rune.rehgog", "runesmith.rune.pluuna", "runesmith.rune.tilus", "runesmith.rune.zohk", "runesmith.rune.baruiel"].includes(application?.contentId) &&
+    if (["runesmith.rune.astillu", "runesmith.rune.feikris", "runesmith.rune.ledria", "runesmith.rune.rehgog", "runesmith.rune.pluuna", "runesmith.rune.tilus", "runesmith.rune.zohk", "runesmith.rune.baruiel", "runesmith.rune.ichelsu", "runesmith.rune.jurroz", "runesmith.rune.oraloq"].includes(application?.contentId) &&
         application.targetKind === "creature" && application.targetUuid === bearerActor?.uuid) {
         return { actor: bearerActor, item: null, strike: null };
     }
-    if (["runesmith.rune.atryl", "runesmith.rune.thullax", "runesmith.rune.camonica", "runesmith.rune.lyskel"].includes(application?.contentId)) {
-        if (application.targetKind === "creature" && application.targetUuid === bearerActor?.uuid) {
+    if (["runesmith.rune.feikris", "runesmith.rune.atryl", "runesmith.rune.thullax", "runesmith.rune.camonica", "runesmith.rune.lyskel", "runesmith.rune.kojastri", "runesmith.rune.ulgatus"].includes(application?.contentId)) {
+        if (!["runesmith.rune.kojastri", "runesmith.rune.ulgatus"].includes(application.contentId) && application.targetKind === "creature" && application.targetUuid === bearerActor?.uuid) {
             return { actor: bearerActor, item: null, strike: null };
         }
         if (application.targetKind === "item") {
             const item = await resolveUuid(application.targetUuid);
-            return item?.documentName === "Item" && item.actor?.uuid === bearerActor?.uuid
+            return item?.documentName === "Item" && item.actor?.uuid === bearerActor?.uuid &&
+                (!["runesmith.rune.feikris", "runesmith.rune.kojastri", "runesmith.rune.ulgatus"].includes(application.contentId) || item.type === "armor")
                 ? { actor: bearerActor, item, strike: null }
                 : null;
         }
@@ -941,8 +960,14 @@ async function createTracedRunePlaceholderSource({ sourceActorUuid, sourceActor,
     const passiveDescription = carrier
         ? getPassiveRuneDescription(application, sourceActor, carrier, localizePassive)
         : null;
+    const ulgatusState = application.contentId === "runesmith.rune.ulgatus"
+        ? getUlgatusEffectState(application)
+        : null;
+    const effectName = ulgatusState === "cooldown"
+        ? game.i18n.localize("OLEGSQOL.Runesmith.passiveEffects.ulgatusCooldownName")
+        : presentation.name;
     return {
-        name: presentation.name,
+        name: effectName,
         type: "effect",
         img: presentation.img,
         system: {
@@ -950,8 +975,10 @@ async function createTracedRunePlaceholderSource({ sourceActorUuid, sourceActor,
             rules: carrier ? getPassiveRuneRules(application, sourceActor, carrier) : [],
             slug: null,
             level: { value: 1 },
-            traits: { value: [], otherTags: [] },
-            duration: { value: -1, unit: "unlimited", expiry: null, sustained: false },
+            traits: { value: application.contentId === "runesmith.rune.kojastri" ? [getKojastriEnergyType(application)].filter(Boolean) : [], otherTags: [] },
+            duration: ulgatusState === "cooldown"
+                ? { value: 10, unit: "minutes", expiry: null, sustained: false }
+                : { value: -1, unit: "unlimited", expiry: null, sustained: false },
             tokenIcon: { show: true },
             unidentified: false,
             fromSpell: false,
@@ -969,6 +996,10 @@ async function createTracedRunePlaceholderSource({ sourceActorUuid, sourceActor,
                     contentId: application.contentId,
                     ...(application.contentId === "runesmith.rune.atryl" ? { atrylReduction: getAtrylResistanceReduction(sourceActor) } : {}),
                     ...(application.contentId === "runesmith.rune.thullax" ? { thullaxReduction: getThullaxResistanceReduction(sourceActor) } : {}),
+                    ...(application.contentId === "runesmith.rune.ulgatus" ? {
+                        role: ulgatusState === "cooldown" ? ULGATUS_COOLDOWN_EFFECT_ROLE : ULGATUS_ACTIVE_EFFECT_ROLE,
+                        ulgatusState,
+                    } : {}),
                     ...(carrier?.item ? { itemId: carrier.item.id } : {}),
                     ...(application.contentId === "runesmith.rune.oljinex" && carrier?.item ? { shieldUuid: carrier.item.uuid } : {}),
                     ...(carrier?.strike ? { strikeId: application.strikeId } : {}),
@@ -1021,14 +1052,14 @@ async function synchronizeTracedRunePlaceholderEffect({ sourceActor, application
                     );
                 if (needsUpdate) await targetActor.updateEmbeddedDocuments("Item", [{
                     _id: currentPrimary.id,
-                    name: presentation.name,
+                    name: source.name,
                     img: presentation.img,
                     "system.description": source.system.description,
                     "system.rules": source.system.rules,
                     "system.slug": null,
                     "system.level": { value: 1 },
                     "system.traits": { value: [], otherTags: [] },
-                    "system.duration": { value: -1, unit: "unlimited", expiry: null, sustained: false },
+                    "system.duration": source.system.duration,
                     "system.tokenIcon.show": true,
                     "system.unidentified": false,
                     "system.fromSpell": false,
@@ -1411,9 +1442,10 @@ function openTraceTargetChoice(record, candidates, onSelect, onClose, { sourceAc
     };
     const render = (root) => {
         const complete = !configurePassive || isPassiveConfigurationComplete(contentId, passiveOptions, bearerActor);
-        root.innerHTML = `<div class="olegs-qol-etch"><p><strong>${escapeHtml(record.name)}</strong></p><p>${escapeHtml(localize("chooseApplicationTarget"))}</p><div class="olegs-qol-etch__choices">${candidates.map((candidate, index) => `<label class="olegs-qol-etch__choice"><input type="radio" name="trace-target" value="${index}" ${selectedCandidate === candidate ? "checked" : ""}><img src="${escapeHtml(candidate.img)}" alt=""><span><strong>${escapeHtml(candidate.name)}</strong><small>${escapeHtml(candidate.kind === "strike" ? localize("unarmedAttack") : localize("item"))}</small></span></label>`).join("")}</div>${configurePassive ? passiveConfigurationHtml(contentId, sourceActor, bearerActor, passiveOptions) : ""}<button type="button" class="olegs-qol-etch__submit" data-olegs-qol-trace-save ${selectedCandidate && complete ? "" : "disabled"}>${escapeHtml(localize("trace"))}</button></div>`;
+        root.innerHTML = `<div class="olegs-qol-etch"><p><strong>${escapeHtml(record.name)}</strong></p><p>${escapeHtml(localize("chooseApplicationTarget"))}</p><div class="olegs-qol-etch__choices">${candidates.map((candidate, index) => `<label class="olegs-qol-etch__choice"><input type="radio" name="trace-target" value="${index}" ${selectedCandidate === candidate ? "checked" : ""}><img src="${escapeHtml(candidate.img)}" alt=""><span><strong>${escapeHtml(candidate.name)}</strong><small>${escapeHtml(candidate.kind === "strike" ? localize("unarmedAttack") : localize("item"))}</small></span></label>`).join("")}</div>${configurePassive && (contentId !== "runesmith.rune.kojastri" || selectedCandidate) ? passiveConfigurationHtml(contentId, sourceActor, bearerActor, passiveOptions) : ""}<button type="button" class="olegs-qol-etch__submit" data-olegs-qol-trace-save ${selectedCandidate && complete ? "" : "disabled"}>${escapeHtml(localize("trace"))}</button></div>`;
         root.querySelectorAll('input[name="trace-target"]').forEach((input) => input.addEventListener("change", () => {
             selectedCandidate = candidates[Number(input.value)] ?? null;
+            if (contentId === "runesmith.rune.kojastri") { render(root); return; }
             const save = root.querySelector("[data-olegs-qol-trace-save]");
             if (save) save.disabled = !selectedCandidate || !isPassiveConfigurationComplete(contentId, passiveOptions, bearerActor);
         }));
@@ -1422,6 +1454,7 @@ function openTraceTargetChoice(record, candidates, onSelect, onClose, { sourceAc
             if (save) save.disabled = !selectedCandidate || !isPassiveConfigurationComplete(contentId, passiveOptions, bearerActor);
         };
         root.querySelector("[data-olegs-qol-tilus-language]")?.addEventListener("change", (event) => { const current = getPassiveConfiguration(contentId, passiveOptions, bearerActor) ?? {}; passiveOptions = { passive: { ...current, languageSlug: event.currentTarget.value, loreTargets: normalizeLoreTargets(current.loreTargets, bearerActor) } }; refreshSubmitState(); });
+        root.querySelector("[data-olegs-qol-kojastri-energy]")?.addEventListener("change", (event) => { passiveOptions = { passive: { energyType: event.currentTarget.value } }; refreshSubmitState(); });
         root.querySelectorAll("[data-olegs-qol-passive-lore]").forEach((input) => input.addEventListener("change", () => { const current = getPassiveConfiguration(contentId, passiveOptions, bearerActor) ?? {}; const selected = new Set([...root.querySelectorAll("[data-olegs-qol-passive-lore]:checked")].map((entry) => entry.value)); const existing = getLoreStatistics(bearerActor).filter((entry) => selected.has(entry.itemId)).map((entry) => ({ type: "existing", itemId: entry.itemId, slug: entry.slug })); passiveOptions = { passive: { ...current, loreTargets: normalizeLoreTargets([...existing, ...current.loreTargets.filter((target) => target.type === "named")], bearerActor) } }; refreshSubmitState(); }));
         root.querySelector("[data-olegs-qol-add-passive-lore]")?.addEventListener("click", () => { const input = root.querySelector("[data-olegs-qol-passive-lore-name]"); const current = getPassiveConfiguration(contentId, passiveOptions, bearerActor) ?? {}; const addition = addManualLoreTarget(current.loreTargets, input?.value, bearerActor); if (!addition.accepted) return; passiveOptions = { passive: { ...current, loreTargets: addition.loreTargets } }; render(root); });
         root.querySelectorAll("[data-olegs-qol-remove-passive-lore]").forEach((button) => button.addEventListener("click", () => { const current = getPassiveConfiguration(contentId, passiveOptions, bearerActor) ?? {}; const named = current.loreTargets.filter((target) => target.type === "named"); const index = Number(button.dataset.olegsQolRemovePassiveLore); const removed = named[index]; passiveOptions = { passive: { ...current, loreTargets: current.loreTargets.filter((target) => target !== removed) } }; render(root); }));
@@ -1624,6 +1657,10 @@ export async function configureEtchedRunesmithApplication({ actor, applicationId
         root.querySelector("[data-olegs-qol-tilus-language]")?.addEventListener("change", (event) => {
             const current = getPassiveConfiguration(application.contentId, passiveOptions, bearer) ?? {};
             passiveOptions = { passive: { ...current, languageSlug: event.currentTarget.value, loreTargets: normalizeLoreTargets(current.loreTargets, bearer) } };
+            refreshSubmitState();
+        });
+        root.querySelector("[data-olegs-qol-kojastri-energy]")?.addEventListener("change", (event) => {
+            passiveOptions = { passive: { energyType: event.currentTarget.value } };
             refreshSubmitState();
         });
         root.querySelectorAll("[data-olegs-qol-passive-lore]").forEach((input) => input.addEventListener("change", () => {

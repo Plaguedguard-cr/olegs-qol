@@ -9,11 +9,19 @@ const PLUUNA_STEALTH_PENALTY_EFFECT_ID = "PluunaStealth001";
 const PLUUNA_STEALTH_PENALTY_EFFECT_UUID = `Compendium.${MODULE_ID}.effects.Item.${PLUUNA_STEALTH_PENALTY_EFFECT_ID}`;
 const YUDICI_AC_BONUS_EFFECT_ID = "YudiciACBonus001";
 const YUDICI_AC_BONUS_EFFECT_UUID = `Compendium.${MODULE_ID}.effects.Item.${YUDICI_AC_BONUS_EFFECT_ID}`;
+const JURROZ_OFF_GUARD_EFFECT_ID = "JurzOffGuard0001";
+const JURROZ_OFF_GUARD_EFFECT_UUID = `Compendium.${MODULE_ID}.effects.Item.${JURROZ_OFF_GUARD_EFFECT_ID}`;
 // Retained only to reconcile the invalid embedded Aura Effects created by the
 // previous implementation. New Pluuna applications never create this role.
 const PLUUNA_AURA_EFFECT_ROLE = "pluuna-aura-effect";
+const ULGATUS_ACTIVE_EFFECT_ROLE = "ulgatus-active";
+const ULGATUS_COOLDOWN_EFFECT_ROLE = "ulgatus-cooldown";
 const SUPPORTED_CONTENT_IDS = new Set([
+    "runesmith.rune.kojastri",
+    "runesmith.rune.astillu",
+    "runesmith.rune.feikris",
     "runesmith.rune.atryl",
+    "runesmith.rune.oraloq",
     "runesmith.rune.baruiel",
     "runesmith.rune.thullax",
     "runesmith.rune.camonica",
@@ -29,9 +37,12 @@ const SUPPORTED_CONTENT_IDS = new Set([
     "runesmith.rune.sertum",
     "runesmith.rune.tilus",
     "runesmith.rune.ichelsu",
+    "runesmith.rune.ulgatus",
+    "runesmith.rune.jurroz",
     "runesmith.rune.yudici",
     "runesmith.rune.zohk",
 ]);
+const KOJASTRI_ENERGY_TYPES = new Set(["cold", "electricity", "fire"]);
 
 function isRunesmithChangesEnabled() {
     try {
@@ -61,7 +72,13 @@ function isPassiveEffect(effect) {
 
 function passiveEffectRole(effectOrFlags) {
     const flags = effectOrFlags?.applicationId ? effectOrFlags : getPassiveFlags(effectOrFlags);
-    return flags?.role === PLUUNA_AURA_EFFECT_ROLE ? PLUUNA_AURA_EFFECT_ROLE : "main";
+    return [PLUUNA_AURA_EFFECT_ROLE, ULGATUS_ACTIVE_EFFECT_ROLE, ULGATUS_COOLDOWN_EFFECT_ROLE].includes(flags?.role)
+        ? flags.role
+        : "main";
+}
+
+function getUlgatusEffectState(application) {
+    return application?.options?.ulgatusState === "cooldown" ? "cooldown" : "active";
 }
 
 function passiveEffectKey(effectOrFlags) {
@@ -86,6 +103,10 @@ function getRunesmithLevel(actor) {
 function lediraBonus(sourceActor) {
     const level = getRunesmithLevel(sourceActor);
     return level >= 17 ? 3 : level >= 9 ? 2 : 1;
+}
+
+function feikrisAthleticsBonus(sourceActor) {
+    return getRunesmithLevel(sourceActor) >= 17 ? 3 : 2;
 }
 
 export function getOljinexHardnessBonus(sourceActor) {
@@ -113,6 +134,9 @@ function getPassiveConfiguration(application, actor = null) {
             const item = legacyBySlug.get(slug);
             return item ? [{ type: "existing", itemId: item.id, slug: item.slug }] : [];
         }) : []);
+    if (application.contentId === "runesmith.rune.kojastri") {
+        return { energyType: KOJASTRI_ENERGY_TYPES.has(passive?.energyType) ? passive.energyType : "" };
+    }
     if (application.contentId === "runesmith.rune.sertum") {
         return { loreTargets };
     }
@@ -170,12 +194,16 @@ async function resolveCarrier(application) {
 
     if (application.targetKind === "creature") {
         if (![
+            "runesmith.rune.astillu",
+            "runesmith.rune.feikris",
             "runesmith.rune.ledria",
             "runesmith.rune.rehgog",
             "runesmith.rune.pluuna",
             "runesmith.rune.sertum",
             "runesmith.rune.tilus",
             "runesmith.rune.ichelsu",
+            "runesmith.rune.oraloq",
+            "runesmith.rune.jurroz",
             "runesmith.rune.atryl",
             "runesmith.rune.baruiel",
             "runesmith.rune.thullax",
@@ -197,7 +225,7 @@ async function resolveCarrier(application) {
         if (application.contentId === "runesmith.rune.yudici" && item.type !== "shield") return null;
         if (["runesmith.rune.esvadir", "runesmith.rune.marssyl"].includes(application.contentId) &&
             (item.type !== "weapon" || !matchesEtchDamageRequirement(getEtchTargetProfile(application.contentId), item))) return null;
-        if (application.contentId === "runesmith.rune.pluuna" && item.type !== "armor") return null;
+        if (["runesmith.rune.pluuna", "runesmith.rune.feikris", "runesmith.rune.kojastri", "runesmith.rune.ulgatus"].includes(application.contentId) && item.type !== "armor") return null;
         return { actor, item, strike: null };
     }
 
@@ -211,8 +239,13 @@ async function resolveCarrier(application) {
     return { actor, item: null, strike };
 }
 
-function effectNameKey(contentId) {
+function effectNameKey(contentId, application = null) {
+    if (contentId === "runesmith.rune.ulgatus" && getUlgatusEffectState(application) === "cooldown") {
+        return "Runesmith.passiveEffects.ulgatusCooldownName";
+    }
     return {
+        "runesmith.rune.astillu": "Runesmith.passiveEffects.astilluName",
+        "runesmith.rune.feikris": "Runesmith.passiveEffects.feikrisName",
         "runesmith.rune.ledria": "Runesmith.passiveEffects.ledriaName",
         "runesmith.rune.rehgog": "Runesmith.passiveEffects.rehgogName",
         "runesmith.rune.holtrik": "Runesmith.passiveEffects.holtrikName",
@@ -220,6 +253,7 @@ function effectNameKey(contentId) {
         "runesmith.rune.esvadir": "Runesmith.passiveEffects.esvadirName",
         "runesmith.rune.marssyl": "Runesmith.passiveEffects.marssylName",
         "runesmith.rune.atryl": "Runesmith.passiveEffects.atrylName",
+        "runesmith.rune.oraloq": "Runesmith.passiveEffects.oraloqName",
         "runesmith.rune.baruiel": "Runesmith.passiveEffects.baruielName",
         "runesmith.rune.thullax": "Runesmith.passiveEffects.thullaxName",
         "runesmith.rune.camonica": "Runesmith.passiveEffects.camonicaName",
@@ -229,8 +263,11 @@ function effectNameKey(contentId) {
         "runesmith.rune.sertum": "Runesmith.passiveEffects.sertumName",
         "runesmith.rune.tilus": "Runesmith.passiveEffects.tilusName",
         "runesmith.rune.ichelsu": "Runesmith.passiveEffects.ichelsuName",
+        "runesmith.rune.ulgatus": "Runesmith.passiveEffects.ulgatusName",
+        "runesmith.rune.jurroz": "Runesmith.passiveEffects.jurrozName",
         "runesmith.rune.yudici": "Runesmith.passiveEffects.yudiciName",
         "runesmith.rune.zohk": "Runesmith.passiveEffects.zohkName",
+        "runesmith.rune.kojastri": "Runesmith.passiveEffects.kojastriName",
     }[contentId] ?? null;
 }
 
@@ -323,6 +360,16 @@ export function getThullaxPassiveDescription(sourceActor, localize) {
     return localize("Runesmith.passiveEffects.thullaxDescription", {
         value: getThullaxResistanceReduction(sourceActor),
     });
+}
+
+export function getKojastriEnergyType(application) {
+    const energyType = application?.options?.passive?.energyType;
+    return KOJASTRI_ENERGY_TYPES.has(energyType) ? energyType : null;
+}
+
+export function getKojastriScaling(sourceActor) {
+    const steps = Math.max(0, Math.floor((getRunesmithLevel(sourceActor) - 9) / 2));
+    return { resistance: 4 + steps, retaliationDamage: 2 + steps, invocationDice: 8 + 2 * steps };
 }
 
 function getPreparedAtrylEffectFlags(effect) {
@@ -472,6 +519,30 @@ export function getCamonicaPassiveDescription(sourceActor, localize) {
 function buildRules(application, sourceActor, carrier) {
     const configuration = getPassiveConfiguration(application, carrier.actor);
     switch (application.contentId) {
+        case "runesmith.rune.astillu":
+            // Start from the unmodified land-Speed base. PF2e then applies
+            // all-speeds and swim-speed modifiers to this Speed normally;
+            // copying land.value here would absorb penalties below 30 feet.
+            return [{
+                key: "BaseSpeed",
+                selector: "swim",
+                value: "max(30, @actor.system.movement.speeds.land.base)",
+            }, {
+                // Effect: Aquatic Combat's FlatModifier has no explicit slug.
+                // PF2e derives "aquatic-combat" from its reduced item label.
+                key: "AdjustModifier",
+                selector: "attack-roll",
+                slug: "aquatic-combat",
+                suppress: true,
+            }];
+        case "runesmith.rune.feikris":
+            return [{
+                key: "FlatModifier",
+                selector: ["athletics"],
+                slug: "feikris-rune-of-gravity-athletics",
+                type: "status",
+                value: feikrisAthleticsBonus(sourceActor),
+            }];
         case "runesmith.rune.ledria":
             return ["deception", "diplomacy", "performance"].map((selector) => ({
                 key: "FlatModifier",
@@ -507,10 +578,18 @@ function buildRules(application, sourceActor, carrier) {
             return getMarssylPassiveRules(carrier);
         case "runesmith.rune.atryl":
             return [];
+        case "runesmith.rune.oraloq":
+            // The flat check and its consequence remain a player/GM decision.
+            return [];
         case "runesmith.rune.baruiel":
             // PF2e has no Aura rule-element event for a condition-value
             // replacement. The passive Effect is the authoritative marker
             // consumed by the narrow preUpdateItem integration in the module.
+            return [];
+        case "runesmith.rune.ulgatus":
+            // PF2e has no rule element that can cancel an incoming valued
+            // condition change. The passive Effect is the source-linked marker
+            // consumed by the preCreateItem / preUpdateItem integration.
             return [];
         case "runesmith.rune.thullax":
             return [];
@@ -526,6 +605,11 @@ function buildRules(application, sourceActor, carrier) {
                 type: "circumstance",
                 value: -5,
             }];
+        case "runesmith.rune.kojastri": {
+            const energyType = getKojastriEnergyType(application);
+            if (!energyType) return [];
+            return [{ key: "Resistance", type: [energyType], value: getKojastriScaling(sourceActor).resistance }];
+        }
         case "runesmith.rune.zohk":
             // Zohk's conditional Speed bonus is intentionally a rules
             // reminder: determining whether movement ended closer requires
@@ -619,6 +703,8 @@ function buildRules(application, sourceActor, carrier) {
                     includesSelf: false,
                 }],
             }];
+        case "runesmith.rune.jurroz":
+            return [];
         default:
             return [];
     }
@@ -627,6 +713,12 @@ function buildRules(application, sourceActor, carrier) {
 function buildDescription(application, sourceActor, carrier, localize) {
     const configuration = getPassiveConfiguration(application, carrier.actor);
     switch (application.contentId) {
+        case "runesmith.rune.astillu":
+            return localize("Runesmith.passiveEffects.astilluDescription");
+        case "runesmith.rune.feikris":
+            return localize("Runesmith.passiveEffects.feikrisDescription", {
+                value: feikrisAthleticsBonus(sourceActor),
+            });
         case "runesmith.rune.ledria":
             return localize("Runesmith.passiveEffects.ledriaDescription", {
                 value: lediraBonus(sourceActor),
@@ -650,6 +742,10 @@ function buildDescription(application, sourceActor, carrier, localize) {
             });
         case "runesmith.rune.atryl":
             return getAtrylPassiveDescription(sourceActor, localize);
+        case "runesmith.rune.oraloq":
+            return localize("Runesmith.passiveEffects.oraloqDescription", {
+                flatCheck: `@Check[flat|dc:5|name:Oraloq|showDC:all]{${localize("Runesmith.oraloqFlatCheck")}}`,
+            });
         case "runesmith.rune.baruiel":
             return localize("Runesmith.passiveEffects.baruielDescription");
         case "runesmith.rune.thullax":
@@ -660,6 +756,19 @@ function buildDescription(application, sourceActor, carrier, localize) {
             return getCamonicaPassiveDescription(sourceActor, localize);
         case "runesmith.rune.lyskel":
             return localize("Runesmith.passiveEffects.lyskelDescription");
+        case "runesmith.rune.kojastri": {
+            const energyType = getKojastriEnergyType(application);
+            if (!energyType) return "";
+            const scaling = getKojastriScaling(sourceActor);
+            const formula = `${scaling.retaliationDamage}[${energyType}]`;
+            const damageLink = `@Damage[${formula}|baseFormula:${formula}|immutable:true]{${localize(`Runesmith.kojastriRetaliationDamage`, { value: scaling.retaliationDamage, energy: localize(`Runesmith.kojastriEnergy${energyType[0].toUpperCase()}${energyType.slice(1)}`) })}}`;
+            return localize("Runesmith.passiveEffects.kojastriDescription", {
+                energy: localize(`Runesmith.kojastriEnergy${energyType[0].toUpperCase()}${energyType.slice(1)}`),
+                resistance: scaling.resistance,
+                retaliationDamage: scaling.retaliationDamage,
+                damageLink,
+            });
+        }
         case "runesmith.rune.zohk":
             return localize("Runesmith.passiveEffects.zohkDescription");
         case "runesmith.rune.pluuna":
@@ -682,10 +791,19 @@ function buildDescription(application, sourceActor, carrier, localize) {
         }
         case "runesmith.rune.ichelsu":
             return localize("Runesmith.passiveEffects.ichelsuDescription");
+        case "runesmith.rune.ulgatus":
+            return getUlgatusEffectState(application) === "cooldown"
+                ? localize("Runesmith.passiveEffects.ulgatusCooldownDescription")
+                : localize("Runesmith.passiveEffects.ulgatusDescription");
         case "runesmith.rune.yudici":
             return localize("Runesmith.passiveEffects.yudiciDescription", {
                 shieldName: carrier.item?.name ?? "",
             });
+        case "runesmith.rune.jurroz": {
+            const effectLink = `@UUID[${JURROZ_OFF_GUARD_EFFECT_UUID}]{${localize("Runesmith.jurrozOffGuardRoundName")}}`;
+            return localize("Runesmith.passiveEffects.jurrozDescription")
+                .replace("[[jurroz-off-guard-effect-link]]", effectLink);
+        }
         default:
             return "";
     }
@@ -702,7 +820,10 @@ export function getPassiveRuneRules(application, sourceActor, carrier) {
 }
 
 function buildEffectSource({ sourceActor, application, carrier, record, localize }) {
-    const nameKey = effectNameKey(application.contentId);
+    const ulgatusState = application.contentId === "runesmith.rune.ulgatus"
+        ? getUlgatusEffectState(application)
+        : null;
+    const nameKey = effectNameKey(application.contentId, application);
     const flags = {
         applicationId: application.applicationId,
         contentId: application.contentId,
@@ -710,6 +831,10 @@ function buildEffectSource({ sourceActor, application, carrier, record, localize
         bearerActorUuid: carrier.actor.uuid,
         ...(application.contentId === "runesmith.rune.atryl" ? { atrylReduction: getAtrylResistanceReduction(sourceActor) } : {}),
         ...(application.contentId === "runesmith.rune.thullax" ? { thullaxReduction: getThullaxResistanceReduction(sourceActor) } : {}),
+        ...(application.contentId === "runesmith.rune.ulgatus" ? {
+            role: ulgatusState === "cooldown" ? ULGATUS_COOLDOWN_EFFECT_ROLE : ULGATUS_ACTIVE_EFFECT_ROLE,
+            ulgatusState,
+        } : {}),
         ...(carrier.item ? { itemId: carrier.item.id } : {}),
         ...(application.contentId === "runesmith.rune.oljinex" && carrier.item ? { shieldUuid: carrier.item.uuid } : {}),
         ...(carrier.strike ? { strikeId: application.strikeId } : {}),
@@ -726,8 +851,10 @@ function buildEffectSource({ sourceActor, application, carrier, record, localize
             rules: buildRules(application, sourceActor, carrier),
             slug: `effect-${application.contentId.replaceAll(".", "-")}`,
             level: { value: 1 },
-            traits: { value: [], otherTags: [] },
-            duration: { value: -1, unit: "unlimited", expiry: null, sustained: false },
+            traits: { value: application.contentId === "runesmith.rune.kojastri" ? [getKojastriEnergyType(application)].filter(Boolean) : [], otherTags: [] },
+            duration: ulgatusState === "cooldown"
+                ? { value: 10, unit: "minutes", expiry: null, sustained: false }
+                : { value: -1, unit: "unlimited", expiry: null, sustained: false },
             tokenIcon: { show: true },
             unidentified: false,
             fromSpell: false,

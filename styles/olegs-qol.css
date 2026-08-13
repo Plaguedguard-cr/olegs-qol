@@ -1744,6 +1744,10 @@
     grid-template-columns: minmax(0, 1fr);
 }
 
+.olegs-qol-oraloq-actions {
+    grid-template-columns: minmax(0, 1fr);
+}
+
 .olegs-qol-esvadir-actions--repertoire .olegs-qol-esvadir-action {
     min-height: 1.8rem;
     padding: 0.2rem 0.55rem;
