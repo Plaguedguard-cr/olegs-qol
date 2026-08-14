@@ -4522,18 +4522,7 @@ function warnRunicEntryOnce(kind, actor, contentId, details = {}) {
     });
 }
 
-function groupRunicApplicationsByContentId(entries) {
-    const grouped = new Map();
-    for (const entry of entries) {
-        if (typeof entry?.contentId !== "string" || !entry.contentId) continue;
-        const current = grouped.get(entry.contentId) ?? [];
-        current.push(entry);
-        grouped.set(entry.contentId, current);
-    }
-    return grouped;
-}
-
-function getKnownRunicEntryGroups(actor, viewModel, etchedEntries = [], tracedEntries = []) {
+function getKnownRunicEntryGroups(actor, viewModel) {
     if (!viewModel?.registryAvailable) {
         console.error(
             "Oleg's QoL | Runesmith rune registry is unavailable for Runic Entry."
@@ -4561,8 +4550,6 @@ function getKnownRunicEntryGroups(actor, viewModel, etchedEntries = [], tracedEn
         }
     }
 
-    const etchedByContentId = groupRunicApplicationsByContentId(etchedEntries);
-    const tracedByContentId = groupRunicApplicationsByContentId(tracedEntries);
     const groups = viewModel.repertoire.groups.map((group) => ({
         level: group.level,
         records: group.runes.map((viewRecord) => {
@@ -4577,9 +4564,6 @@ function getKnownRunicEntryGroups(actor, viewModel, etchedEntries = [], tracedEn
             const actions = new Map(
                 viewRecord.actions.map((action) => [action.type, action])
             );
-            const etchedApplications = etchedByContentId.get(viewRecord.contentId) ?? [];
-            const tracedApplications = tracedByContentId.get(viewRecord.contentId) ?? [];
-            const applications = [...etchedApplications, ...tracedApplications];
             return {
                 ...record,
                 viewModel: viewRecord,
@@ -4604,15 +4588,6 @@ function getKnownRunicEntryGroups(actor, viewModel, etchedEntries = [], tracedEn
                 }),
                 canEtch: actions.get(RUNIC_ENTRY_ACTIONS.ETCH)?.enabled ?? false,
                 canTrace: actions.get(RUNIC_ENTRY_ACTIONS.TRACE)?.enabled ?? false,
-                etchedApplications,
-                tracedApplications,
-                hasApplications: applications.length > 0,
-                requiresConfiguration: etchedApplications.some((entry) =>
-                    entry.requiresConfiguration
-                ),
-                hasUnavailableApplication: applications.some((entry) =>
-                    entry.status?.available === false
-                ),
                 runeSpecificActions: getRunicEntryDescriptionActions(
                     actor,
                     record,
@@ -7477,16 +7452,17 @@ async function injectRunicEntry(sheet, html, hookName = "unknown") {
         };
         etchedRunes = etchedRunes.map(attachApplicationView);
         tracedRunes = tracedRunes.map(attachApplicationView);
-        knownRunes = getKnownRunicEntryGroups(
-            sheet.actor,
-            viewModel,
-            etchedRunes,
-            tracedRunes
-        );
         const knownContentIds = new Set(viewModel.repertoire.knownContentIds);
+        const normalEtchedRunes = etchedRunes.filter((entry) =>
+            knownContentIds.has(entry.contentId)
+        );
+        const normalTracedRunes = tracedRunes.filter((entry) =>
+            knownContentIds.has(entry.contentId)
+        );
         const attentionApplications = [...etchedRunes, ...tracedRunes].filter(
             (entry) => !knownContentIds.has(entry.contentId)
         );
+        knownRunes = getKnownRunicEntryGroups(sheet.actor, viewModel);
         Object.assign(context, {
             viewModel,
             classDC: getRunicEntryClassDC(sheet.actor),
@@ -7506,16 +7482,16 @@ async function injectRunicEntry(sheet, html, hookName = "unknown") {
             hasKnownRunes: knownRunes.groups.some(
                 (group) => group.records.length > 0
             ),
-            etchedRunes,
-            hasEtchedRunes: etchedRunes.length > 0,
+            etchedRunes: normalEtchedRunes,
+            hasEtchedRunes: normalEtchedRunes.length > 0,
             etchedRunesCount: localizeModule("Runesmith.etchedRunesCount", {
                 current: viewModel.etched.usedSlots,
                 maximum: viewModel.etched.maximum,
             }),
             etchedRunesCurrent: viewModel.etched.usedSlots,
             etchedRunesMaximum: viewModel.etched.maximum,
-            tracedRunes,
-            hasTracedRunes: tracedRunes.length > 0,
+            tracedRunes: normalTracedRunes,
+            hasTracedRunes: normalTracedRunes.length > 0,
             tracedRunesCount: localizeModule("Runesmith.tracedRunesCount", {
                 current: viewModel.traced.current,
             }),
