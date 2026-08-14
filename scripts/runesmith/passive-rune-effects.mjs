@@ -915,17 +915,29 @@ async function buildSynchronizationPlan(sourceActor, applicationId, localize) {
     const applications = readApplications(sourceActor).filter((application) =>
         isSupportedApplication(application) && (!applicationId || application.applicationId === applicationId)
     );
-    const current = getAllPassiveEffects().filter(({ effect }) => {
+    const belongsToSynchronization = (effect) => {
         const flags = getPassiveFlags(effect);
         const belongsToSource = flags.sourceActorUuid === sourceActor.uuid ||
             (!flags.sourceActorUuid && knownApplicationIds.has(flags.applicationId));
         return belongsToSource && (!applicationId || flags.applicationId === applicationId);
-    });
+    };
+    const current = new Map(getAllPassiveEffects()
+        .filter(({ effect }) => belongsToSynchronization(effect))
+        .map((entry) => [entry.effect.uuid, entry]));
     const desired = new Map();
     for (const application of applications) {
         const carrier = await resolveCarrier(application);
         const record = runeRegistry.get(application.contentId);
         if (!carrier || !record) continue;
+        // Unlinked Token actors are synthetic and are not present in
+        // game.actors. Include their embedded Effects explicitly so repeated
+        // synchronization updates or removes the existing application Effect
+        // instead of creating another copy on every source-actor update.
+        for (const effect of carrier.actor.items ?? []) {
+            if (isPassiveEffect(effect) && belongsToSynchronization(effect)) {
+                current.set(effect.uuid, { actor: carrier.actor, effect });
+            }
+        }
         for (const source of buildEffectSources({
             sourceActor,
             application,
@@ -941,7 +953,7 @@ async function buildSynchronizationPlan(sourceActor, applicationId, localize) {
     }
     const operations = [];
     const seen = new Set();
-    for (const { actor, effect } of current) {
+    for (const { actor, effect } of current.values()) {
         const effectKey = passiveEffectKey(effect);
         const target = desired.get(effectKey);
         // Earlier Tilus revisions created a second helper Effect on the source

@@ -1482,6 +1482,29 @@ function openTraceTargetChoice(record, candidates, onSelect, onClose, { sourceAc
     return true;
 }
 
+/**
+ * Presentation-neutral snapshot of the optional configuration attached to a
+ * rune application. The application flags remain the source of truth.
+ */
+export async function getRunicApplicationConfigurationState(application) {
+    const contentId = typeof application?.contentId === "string"
+        ? application.contentId
+        : null;
+    const required = PASSIVE_CONFIGURATION_IDS.has(contentId);
+    if (!required) return { required: false, complete: true, value: null };
+
+    const bearerActor = typeof application?.bearerActorUuid === "string"
+        ? await resolveUuid(application.bearerActorUuid)
+        : null;
+    const actor = bearerActor?.documentName === "Actor" ? bearerActor : null;
+    const value = getPassiveConfiguration(contentId, application?.options, actor);
+    return {
+        required: true,
+        complete: isPassiveConfigurationComplete(contentId, application?.options, actor),
+        value: value ? foundry.utils.deepClone(value) : null,
+    };
+}
+
 async function resolveTraceAuthorityContext({ sourceActorUuid, targetActorUuid, targetTokenUuid, contentId }) {
     if (![sourceActorUuid, targetActorUuid, targetTokenUuid, contentId].every((value) => typeof value === "string" && value)) return null;
     const sourceActor = await resolveUuid(sourceActorUuid);

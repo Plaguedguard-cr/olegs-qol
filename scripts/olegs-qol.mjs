@@ -15,8 +15,6 @@ import {
     getAvailableRunicApplications,
     attachTracedRunesmithDiacritic,
     configureEtchedRunesmithApplication,
-    getEtchedRunesMaximum,
-    getEtchedRunesUsedSlots,
     getEtchedRunesmithEntries,
     getTracedRunesmithEntries,
     isRunesmithInActiveCombat,
@@ -57,6 +55,12 @@ import {
     executeAuthorityAsGM,
     initializeSocketLibAuthority,
 } from "./authority/socketlib-authority.mjs";
+import {
+    RUNIC_ENTRY_ACTIONS,
+    RunicEntryActionRegistry,
+} from "./runesmith/runic-entry-action-registry.mjs";
+import { mountRunicEntryController } from "./runesmith/runic-entry-controller.mjs";
+import { buildRunicEntryViewModel } from "./runesmith/runic-entry-view-model.mjs";
 
 const MODULE_ID = "olegs-qol";
 const MODULE_TITLE = "Oleg's QoL";
@@ -203,6 +207,8 @@ const RUNIC_ENTRY_TEMPLATE =
 const runicEntryWarnings = new Set();
 const runicEntrySheets = new Map();
 const runicEntryUpdateStates = new Map();
+const runicEntryPresentationStates = new Map();
+let runicEntryActionRegistry = null;
 const tracedRuneCombatSnapshots = new Map();
 const jurrozCombatSnapshots = new Map();
 const tracedRuneCombatEndDialogs = new Set();
@@ -4484,7 +4490,7 @@ function applyRunicEntryEmptyLevelVisibility(root, hideEmptyLevels) {
     );
 
     const toggle = root.querySelector(
-        '[data-olegs-qol-action="toggle-empty-runic-levels"]'
+        `[data-olegs-qol-action="${RUNIC_ENTRY_ACTIONS.TOGGLE_EMPTY_LEVELS}"]`
     );
     if (!toggle) return;
 
@@ -4500,59 +4506,6 @@ function applyRunicEntryEmptyLevelVisibility(root, hideEmptyLevels) {
     const icon = toggle.querySelector("i");
     icon?.classList.toggle("fa-eye", !hideEmptyLevels);
     icon?.classList.toggle("fa-eye-slash", hideEmptyLevels);
-}
-
-function bindRunicEntryEmptyLevelToggle(root) {
-    if (!isRunesmithChangesEnabled()) return;
-    const toggle = root.querySelector(
-        '[data-olegs-qol-action="toggle-empty-runic-levels"]'
-    );
-    if (!toggle || toggle.dataset.olegsQolBound === "true") return;
-
-    toggle.dataset.olegsQolBound = "true";
-    toggle.addEventListener("click", async () => {
-        if (!isRunesmithChangesEnabled()) return;
-        if (toggle.dataset.olegsQolBusy === "true") return;
-
-        toggle.dataset.olegsQolBusy = "true";
-        try {
-            const hideEmptyLevels = !getHideEmptyRunicLevels();
-            await game.settings.set(
-                MODULE_ID,
-                RUNESMITH_HIDE_EMPTY_LEVELS_SETTING,
-                hideEmptyLevels
-            );
-            document
-                .querySelectorAll(".olegs-qol-runic-entry")
-                .forEach((entry) =>
-                    applyRunicEntryEmptyLevelVisibility(
-                        entry,
-                        hideEmptyLevels
-                    )
-                );
-        } catch (error) {
-            console.error(
-                `${MODULE_TITLE} | Failed to update empty Runic Entry level visibility.`,
-                error
-            );
-        } finally {
-            delete toggle.dataset.olegsQolBusy;
-        }
-    });
-}
-
-function bindRunicEntryManageRepertoire(root, actor) {
-    if (!isRunesmithChangesEnabled()) return;
-    const button = root.querySelector(
-        '[data-olegs-qol-action="manage-repertoire"]'
-    );
-    if (!button || button.dataset.olegsQolBound === "true") return;
-
-    button.dataset.olegsQolBound = "true";
-    button.addEventListener("click", () => {
-        if (!isRunesmithChangesEnabled()) return;
-        void openRunesmithRepertoire(actor);
-    });
 }
 
 function warnRunicEntryOnce(kind, actor, contentId, details = {}) {
@@ -4571,10 +4524,8 @@ function warnRunicEntryOnce(kind, actor, contentId, details = {}) {
     });
 }
 
-async function getKnownRunicEntryGroups(actor) {
-    const summary = await runeRegistry.initialize();
-    const records = runeRegistry.getAll();
-    if (summary?.total !== 44 || records.length !== 44) {
+function getKnownRunicEntryGroups(actor, viewModel) {
+    if (!viewModel?.registryAvailable) {
         console.error(
             "Oleg's QoL | Runesmith rune registry is unavailable for Runic Entry."
         );
@@ -4587,75 +4538,78 @@ async function getKnownRunicEntryGroups(actor) {
                 empty: true,
             })),
             current: 0,
-            maximum: getRunicRepertoireMaximum(actor) ?? 0,
+            maximum:
+                viewModel?.repertoire?.maximum ??
+                getRunicRepertoireMaximum(actor) ??
+                0,
             overLimit: false,
         };
     }
 
-    const knownContentIds = getKnownRunesmithContentIds(actor);
-    const knownRecords = new Set();
-    for (const contentId of knownContentIds) {
-        const record = runeRegistry.get(contentId);
-        if (!record) {
-            warnRunicEntryOnce("Unknown", actor, contentId);
-            continue;
+    for (const warning of viewModel.warnings) {
+        if (warning.code === "known-rune-not-found") {
+            warnRunicEntryOnce("Unknown", actor, warning.contentId);
         }
-        knownRecords.add(record);
     }
 
-    const actorLevel = getRunesmithCharacterLevel(actor) ?? 0;
-    const maximum = getRunicRepertoireMaximum(actor) ?? 0;
-    const groups = new Map(
-        RUNESMITH_LEVELS.map((level) => [level, { level, records: [] }])
-    );
-    for (const record of records) {
-        if (!knownRecords.has(record)) continue;
-
-        const unavailable = record.level > actorLevel;
-        if (unavailable) {
-            warnRunicEntryOnce("Unavailable", actor, record.contentId, {
-                actorLevel,
-                runeLevel: record.level,
-            });
-        }
-        groups.get(record.level).records.push({
-            ...record,
-            unavailable,
-            isDiacritic: record.kind === "diacritic",
-            traitsText: record.traits.join(", "),
-            openSheetAria: localizeModule("Runesmith.openRuneSheetAria", {
-                name: record.name,
-            }),
-            sendCardAria: localizeModule("Runesmith.sendRuneToChatName", {
-                name: record.name,
-            }),
-            unavailableTitle: localizeModule(
-                "Runesmith.runeUnavailableCurrentLevel"
-            ),
-            unavailableAria: localizeModule("Runesmith.lockedRuneAria", {
-                level: record.level,
-            }),
-            canEtch: canEtchRunesmithRune(actor, record),
-            canTrace: record.kind === "rune" && !unavailable && Boolean(game.user?.isGM || actor?.isOwner),
-            etchUnavailableTitle: isRunesmithInActiveCombat(actor)
-                ? localizeModule("Runesmith.combatUnavailable")
-                : localizeModule("Runesmith.runeUnavailableCurrentLevel"),
-            descriptionId: `olegs-qol-rune-description-${record.documentId}`,
-        });
-    }
-
-    const groupedRunes = [...groups.values()].map((group) => ({
-        ...group,
-        empty: group.records.length === 0,
-        label: localizeModule(`Runesmith.level${group.level}`),
-        count: group.records.length,
-    }));
-    const current = knownRecords.size;
+    const groups = viewModel.repertoire.groups.map((group) => ({
+        level: group.level,
+        records: group.runes.map((viewRecord) => {
+            const record = runeRegistry.get(viewRecord.contentId);
+            const unavailable = !viewRecord.status.available;
+            if (unavailable) {
+                warnRunicEntryOnce("Unavailable", actor, record.contentId, {
+                    actorLevel: viewModel.actorLevel,
+                    runeLevel: record.level,
+                });
+            }
+            const actions = new Map(
+                viewRecord.actions.map((action) => [action.type, action])
+            );
+            return {
+                ...record,
+                viewModel: viewRecord,
+                placement: viewRecord.placement,
+                status: viewRecord.status,
+                warnings: viewRecord.warnings,
+                actions: viewRecord.actions,
+                unavailable,
+                isDiacritic: record.kind === "diacritic",
+                traitsText: record.traits.join(", "),
+                openSheetAria: localizeModule("Runesmith.openRuneSheetAria", {
+                    name: record.name,
+                }),
+                sendCardAria: localizeModule("Runesmith.sendRuneToChatName", {
+                    name: record.name,
+                }),
+                unavailableTitle: localizeModule(
+                    "Runesmith.runeUnavailableCurrentLevel"
+                ),
+                unavailableAria: localizeModule("Runesmith.lockedRuneAria", {
+                    level: record.level,
+                }),
+                canEtch: actions.get(RUNIC_ENTRY_ACTIONS.ETCH)?.enabled ?? false,
+                canTrace: actions.get(RUNIC_ENTRY_ACTIONS.TRACE)?.enabled ?? false,
+                etchUnavailableTitle: isRunesmithInActiveCombat(actor)
+                    ? localizeModule("Runesmith.combatUnavailable")
+                    : localizeModule("Runesmith.runeUnavailableCurrentLevel"),
+                descriptionId: `olegs-qol-rune-description-${record.documentId}`,
+            };
+        }),
+    })).map((group) => {
+        const count = group.records.length;
+        return {
+            ...group,
+            empty: count === 0,
+            label: localizeModule(`Runesmith.level${group.level}`),
+            count,
+        };
+    });
     return {
-        groups: groupedRunes,
-        current,
-        maximum,
-        overLimit: current > maximum,
+        groups,
+        current: viewModel.repertoire.current,
+        maximum: viewModel.repertoire.maximum,
+        overLimit: viewModel.repertoire.overLimit,
     };
 }
 
@@ -4683,39 +4637,142 @@ async function refreshRunicEntryForActor(actor) {
     await injectRunicEntry(sheet, sheetRoot);
 }
 
+function getRunicEntryScroller(entry, sheetRoot = null) {
+    return entry?.closest(".spell-collections") ??
+        entry?.closest(".window-content") ??
+        sheetRoot?.querySelector?.(".window-content") ??
+        null;
+}
+
+function getRunicEntryElementIdentity(element) {
+    if (!(element instanceof HTMLElement)) return null;
+    const dataset = element.dataset;
+    return {
+        action: dataset.olegsQolAction ?? null,
+        descriptionKey: dataset.olegsQolDescriptionKey ?? null,
+        contentId: dataset.olegsQolContentId ?? null,
+        placement: dataset.olegsQolPlacement ?? dataset.olegsQolInvokePlacement ?? null,
+        applicationId: dataset.olegsQolApplicationId ?? null,
+    };
+}
+
+function getRunicEntryFocusedIdentity(entry) {
+    const element = document.activeElement;
+    if (!(element instanceof HTMLElement) || !entry?.contains(element)) return null;
+    return getRunicEntryElementIdentity(element);
+}
+
+function findRunicEntryFocusedElement(root, identity) {
+    if (!identity) return null;
+    const selectors = Object.entries({
+        "data-olegs-qol-action": identity.action,
+        "data-olegs-qol-description-key": identity.descriptionKey,
+        "data-olegs-qol-content-id": identity.contentId,
+        "data-olegs-qol-placement": identity.placement,
+        "data-olegs-qol-application-id": identity.applicationId,
+    }).filter(([, value]) => value).map(([attribute, value]) =>
+        `[${attribute}="${CSS.escape(value)}"]`
+    );
+    return selectors.length ? root.querySelector(selectors.join("")) : null;
+}
+
+function readRunicEntryPresentationState(entry, sheetRoot = null) {
+    if (!(entry instanceof HTMLElement)) return null;
+    const scroller = getRunicEntryScroller(entry, sheetRoot);
+    return {
+        scrollTop: scroller?.scrollTop ?? 0,
+        scrollLeft: scroller?.scrollLeft ?? 0,
+        expanded: [...entry.querySelectorAll(
+            '[data-olegs-qol-toggle-rune-description][aria-expanded="true"]'
+        )].map((button) => getRunicEntryElementIdentity(button)),
+        focused: getRunicEntryFocusedIdentity(entry),
+    };
+}
+
 function captureRunicEntrySheetState(actor, operationId, root = null) {
     const sheet = runicEntrySheets.get(actor?.uuid);
     const sheetRoot = root ?? getApplicationElement(sheet?.element);
     if (!sheetRoot) return;
     const entry = sheetRoot.querySelector(".olegs-qol-runic-entry");
-    const scroller =
-        entry?.closest(".window-content") ??
-        sheetRoot.querySelector(".window-content");
-    runicEntryUpdateStates.set(`${actor.uuid}:${operationId}`, {
-        scrollTop: scroller?.scrollTop ?? 0,
-        scrollLeft: scroller?.scrollLeft ?? 0,
-        expanded: [...(entry?.querySelectorAll(
-            '[data-olegs-qol-toggle-rune-description][aria-expanded="true"]'
-        ) ?? [])]
-            .map((button) => button.dataset.olegsQolDescriptionKey ?? button.dataset.olegsQolContentId),
-        focused: document.activeElement?.closest?.(".olegs-qol-runic-entry")
-            ? document.activeElement.dataset.olegsQolDescriptionKey ?? document.activeElement.dataset.olegsQolContentId ?? null
-            : null,
-    });
+    const presentation = readRunicEntryPresentationState(entry, sheetRoot);
+    if (!presentation) return;
+    runicEntryPresentationStates.set(actor.uuid, presentation);
+    const state = {
+        ...presentation,
+        restoredRoots: new WeakSet(),
+    };
+    runicEntryUpdateStates.set(`${actor.uuid}:${operationId}`, state);
     setTimeout(() => runicEntryUpdateStates.delete(`${actor.uuid}:${operationId}`), 5000);
+}
+
+function restoreRunicEntryPresentationState(state, root) {
+    if (!state || !(root instanceof HTMLElement)) return;
+    const scroller = getRunicEntryScroller(root);
+    requestAnimationFrame(() => {
+        if (!root.isConnected) return;
+        const buttons = state.expanded
+            .map((identity) => findRunicEntryFocusedElement(root, identity))
+            .filter((button) => button instanceof HTMLElement);
+        let completed = false;
+        let observer = null;
+        const finish = () => {
+            if (completed || !root.isConnected) return;
+            completed = true;
+            observer?.disconnect();
+            if (scroller) {
+                scroller.scrollTop = state.scrollTop;
+                scroller.scrollLeft = state.scrollLeft;
+            }
+            findRunicEntryFocusedElement(root, state.focused)?.focus({ preventScroll: true });
+        };
+        const descriptionsRestored = () => buttons.every((button) =>
+            button.getAttribute("aria-expanded") === "true"
+        );
+        if (!descriptionsRestored()) {
+            observer = new MutationObserver(() => {
+                if (descriptionsRestored()) finish();
+            });
+            observer.observe(root, {
+                attributes: true,
+                subtree: true,
+                attributeFilter: ["aria-expanded"],
+            });
+        }
+        buttons.forEach((button) => {
+            if (button?.getAttribute("aria-expanded") !== "true") button?.click();
+        });
+        if (descriptionsRestored()) finish();
+        else setTimeout(finish, 1500);
+    });
 }
 
 function restoreRunicEntrySheetState(actor, operationId, root) {
     const key = `${actor?.uuid}:${operationId}`;
     const state = runicEntryUpdateStates.get(key);
-    if (!state || !root) return;
-    runicEntryUpdateStates.delete(key);
-    const scroller = root.closest(".window-content") ?? root.querySelector(".window-content");
-    requestAnimationFrame(() => {
-        if (scroller) { scroller.scrollTop = state.scrollTop; scroller.scrollLeft = state.scrollLeft; }
-        state.expanded.forEach((id) => root.querySelector(`[data-olegs-qol-description-key="${CSS.escape(id)}"], [data-olegs-qol-content-id="${CSS.escape(id)}"]`)?.click());
-        if (state.focused) root.querySelector(`[data-olegs-qol-description-key="${CSS.escape(state.focused)}"], [data-olegs-qol-content-id="${CSS.escape(state.focused)}"]`)?.focus();
+    if (!state || !root) return false;
+    if (state.restoredRoots?.has(root)) return false;
+    state.restoredRoots?.add(root);
+    restoreRunicEntryPresentationState(state, root);
+    return true;
+}
+
+function trackRunicEntryPresentationState(actor, root) {
+    if (!actor?.uuid || !(root instanceof HTMLElement) ||
+        !root.matches(".olegs-qol-runic-entry")) return;
+    const remember = () => {
+        if (!root.isConnected) return;
+        const state = readRunicEntryPresentationState(root);
+        if (state) runicEntryPresentationStates.set(actor.uuid, state);
+    };
+    root.addEventListener("focusin", remember);
+    getRunicEntryScroller(root)?.addEventListener("scroll", remember, { passive: true });
+    const observer = new MutationObserver(remember);
+    observer.observe(root, {
+        attributes: true,
+        subtree: true,
+        attributeFilter: ["aria-expanded"],
     });
+    if (!runicEntryPresentationStates.has(actor.uuid)) queueMicrotask(remember);
 }
 
 function confirmRunicEntryRemoval() {
@@ -4747,68 +4804,6 @@ function confirmRunicEntryRemoval() {
             close: () => finish(false),
         }).render(true);
     });
-}
-
-function bindRunicEntryVisibilityControls(root, sheet, actor) {
-    if (!isRunesmithChangesEnabled()) return;
-    const bind = (selector, enabled, errorKey, confirm = false) => {
-        const button = root.matches?.(selector)
-            ? root
-            : root.querySelector(selector);
-        if (!button || button.dataset.olegsQolBound === "true") return;
-
-        button.dataset.olegsQolBound = "true";
-        button.addEventListener("click", async (event) => {
-            event.preventDefault();
-            if (!isRunesmithChangesEnabled()) return;
-            if (button.dataset.olegsQolBusy === "true") return;
-            button.dataset.olegsQolBusy = "true";
-            button.disabled = true;
-            try {
-                if (
-                    !canManageRunicEntry(actor) ||
-                    isRunicEntryEnabled(actor) === enabled
-                ) {
-                    return;
-                }
-                if (confirm && !(await confirmRunicEntryRemoval())) return;
-                if (
-                    !canManageRunicEntry(actor) ||
-                    isRunicEntryEnabled(actor) === enabled
-                ) {
-                    return;
-                }
-
-                const operationId = `entry-${enabled ? "add" : "remove"}-${foundry.utils.randomID()}`;
-                captureRunicEntrySheetState(actor, operationId, root);
-                await actor.update(getRunicEntryFlagUpdate(enabled));
-                await injectRunicEntry(sheet, getApplicationElement(sheet.element));
-            } catch (error) {
-                console.error(
-                    `${MODULE_TITLE} | Failed to ${enabled ? "add" : "remove"} Runic Entry.`,
-                    { actorId: actor?.id, error }
-                );
-                ui.notifications.error(localizeModule(errorKey));
-            } finally {
-                delete button.dataset.olegsQolBusy;
-                if (root.contains(button)) {
-                    button.disabled = !canManageRunicEntry(actor);
-                }
-            }
-        });
-    };
-
-    bind(
-        '[data-olegs-qol-action="add-runic-entry"]',
-        true,
-        "Runesmith.error.addRunicEntryFailed"
-    );
-    bind(
-        '[data-olegs-qol-action="remove-runic-entry"]',
-        false,
-        "Runesmith.error.removeRunicEntryFailed",
-        true
-    );
 }
 
 function refreshRunicEntryCombatState() {
@@ -5124,11 +5119,22 @@ async function createAstilluInvocationMessage({ sourceActor, record, placement =
     });
 }
 
+function getRunicSpecificActionAttributes(record, action) {
+    const type = {
+        save: RUNIC_ENTRY_ACTIONS.RUNE_SAVE,
+        damage: RUNIC_ENTRY_ACTIONS.RUNE_DAMAGE,
+        template: RUNIC_ENTRY_ACTIONS.RUNE_TEMPLATE,
+        effect: RUNIC_ENTRY_ACTIONS.RUNE_EFFECT,
+    }[action];
+    if (!type || typeof record?.contentId !== "string") return "";
+    return `data-olegs-qol-action="${type}" data-olegs-qol-content-id="${escapeHtml(record.contentId)}" data-olegs-qol-placement="repertoire"`;
+}
+
 function getFeikrisActionButtons({ sourceActor, bearerActor = sourceActor, record, layout = "repertoire" }) {
     const data = getFeikrisInvocationData(sourceActor);
     if (!data) throw new Error("Feikris invocation data is unavailable.");
     const attributes = `data-olegs-qol-source-actor-uuid="${escapeHtml(sourceActor.uuid)}" data-olegs-qol-template-actor-uuid="${escapeHtml(bearerActor.uuid)}" data-olegs-qol-rune-uuid="${escapeHtml(record.uuid)}"`;
-    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)}"><button type="button" class="blue olegs-qol-esvadir-action" data-olegs-qol-feikris-action="save" ${attributes}>${escapeHtml(localizeModule("Runesmith.feikrisFortitudeSaveButton", { dc: data.dc }))}</button><button type="button" class="blue olegs-qol-esvadir-action" data-olegs-qol-feikris-action="template" ${attributes}>${escapeHtml(localizeModule("Runesmith.feikrisEmanationButton"))}</button></div>`;
+    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)}"><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "save")} data-olegs-qol-feikris-action="save" ${attributes}>${escapeHtml(localizeModule("Runesmith.feikrisFortitudeSaveButton", { dc: data.dc }))}</button><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "template")} data-olegs-qol-feikris-action="template" ${attributes}>${escapeHtml(localizeModule("Runesmith.feikrisEmanationButton"))}</button></div>`;
 }
 
 async function createFeikrisInvocationMessage({ sourceActor, bearerActor = sourceActor, record, placement = "repertoire", applicationId = null }) {
@@ -5447,7 +5453,7 @@ function getRanshuActionButtons({ sourceActor, record, invocationId = null, save
     const damageLabel = localizeModule("Runesmith.ranshuInvokeDamage", { formula: data.displayFormula });
     const disabled = targetCanSave ? "" : " disabled";
     const dataAttributes = `data-olegs-qol-source-actor-uuid="${escapeHtml(sourceActor.uuid)}" data-olegs-qol-rune-uuid="${escapeHtml(record.uuid)}"${invocationAttribute}`;
-    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)} olegs-qol-ranshu-actions"><button type="button" class="blue olegs-qol-esvadir-action" data-olegs-qol-ranshu-action="save" data-olegs-qol-ranshu-save-mode="${escapeHtml(saveMode)}" ${dataAttributes}${disabled}>${escapeHtml(saveLabel)}</button><button type="button" class="blue olegs-qol-esvadir-action" data-olegs-qol-ranshu-action="damage" ${dataAttributes}>${escapeHtml(damageLabel)}</button></div>`;
+    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)} olegs-qol-ranshu-actions"><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "save")} data-olegs-qol-ranshu-action="save" data-olegs-qol-ranshu-save-mode="${escapeHtml(saveMode)}" ${dataAttributes}${disabled}>${escapeHtml(saveLabel)}</button><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "damage")} data-olegs-qol-ranshu-action="damage" ${dataAttributes}>${escapeHtml(damageLabel)}</button></div>`;
 }
 
 async function createRanshuInvocationMessage({ sourceActor, record, invocation = null, placement = "repertoire" }) {
@@ -5572,7 +5578,7 @@ function getCamonicaActionButtons({ sourceActor, record, invocationId = null, sa
     const invocationAttribute = typeof invocationId === "string" && invocationId ? ` data-olegs-qol-camonica-invocation-id="${escapeHtml(invocationId)}"` : "";
     const disabled = targetCanSave ? "" : " disabled";
     const attributes = `data-olegs-qol-source-actor-uuid="${escapeHtml(sourceActor.uuid)}" data-olegs-qol-rune-uuid="${escapeHtml(record.uuid)}"${invocationAttribute}`;
-    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)}"><button type="button" class="blue olegs-qol-esvadir-action" data-olegs-qol-camonica-action="save" data-olegs-qol-camonica-save-mode="${escapeHtml(saveMode)}" ${attributes}${disabled}>${escapeHtml(localizeModule("Runesmith.camonicaWillSaveButton", { dc: data.dc }))}</button><button type="button" class="blue olegs-qol-esvadir-action" data-olegs-qol-camonica-action="damage" ${attributes}>${escapeHtml(localizeModule("Runesmith.camonicaInvokeDamage", { formula: data.displayFormula }))}</button></div>`;
+    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)}"><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "save")} data-olegs-qol-camonica-action="save" data-olegs-qol-camonica-save-mode="${escapeHtml(saveMode)}" ${attributes}${disabled}>${escapeHtml(localizeModule("Runesmith.camonicaWillSaveButton", { dc: data.dc }))}</button><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "damage")} data-olegs-qol-camonica-action="damage" ${attributes}>${escapeHtml(localizeModule("Runesmith.camonicaInvokeDamage", { formula: data.displayFormula }))}</button></div>`;
 }
 
 async function createCamonicaInvocationMessage({ sourceActor, record, invocation = null, placement = "repertoire" }) {
@@ -5688,7 +5694,7 @@ function getOraloqActionButtons({ sourceActor, record, bearerActor = null, saveM
     if (!data) throw new Error("Oraloq invocation data is unavailable.");
     const bearerAttribute = bearerActor?.uuid ? ` data-olegs-qol-oraloq-bearer-actor-uuid="${escapeHtml(bearerActor.uuid)}"` : "";
     const attributes = `data-olegs-qol-source-actor-uuid="${escapeHtml(sourceActor.uuid)}" data-olegs-qol-rune-uuid="${escapeHtml(record.uuid)}"${bearerAttribute}`;
-    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)} olegs-qol-oraloq-actions"><button type="button" class="blue olegs-qol-esvadir-action" data-olegs-qol-oraloq-action="save" data-olegs-qol-oraloq-save-mode="${escapeHtml(saveMode)}" ${attributes}>${escapeHtml(localizeModule("Runesmith.oraloqWillSaveButton", { dc: data.dc }))}</button><button type="button" class="blue olegs-qol-esvadir-action" data-olegs-qol-oraloq-action="damage" ${attributes}>${escapeHtml(localizeModule("Runesmith.oraloqInvokeDamage", { formula: data.displayFormula }))}</button></div>`;
+    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)} olegs-qol-oraloq-actions"><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "save")} data-olegs-qol-oraloq-action="save" data-olegs-qol-oraloq-save-mode="${escapeHtml(saveMode)}" ${attributes}>${escapeHtml(localizeModule("Runesmith.oraloqWillSaveButton", { dc: data.dc }))}</button><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "damage")} data-olegs-qol-oraloq-action="damage" ${attributes}>${escapeHtml(localizeModule("Runesmith.oraloqInvokeDamage", { formula: data.displayFormula }))}</button></div>`;
 }
 
 async function createOraloqInvocationEffect({ sourceActor, bearerActor, record, placement, applicationId }) {
@@ -5792,8 +5798,8 @@ function getAtrylActionButtons({ sourceActor, record, invocationId = null, saveM
     const disabled = targetCanSave ? "" : " disabled";
     const attributes = `data-olegs-qol-source-actor-uuid="${escapeHtml(sourceActor.uuid)}" data-olegs-qol-rune-uuid="${escapeHtml(record.uuid)}"${invocationAttribute}`;
     const saveLabel = escapeHtml(localizeModule(saveLabelKey, { dc: data.dc })).replaceAll("\n", "<br>");
-    const damage = includeDamage ? `<button type="button" class="blue olegs-qol-esvadir-action" data-olegs-qol-atryl-action="damage" ${attributes}>${escapeHtml(localizeModule("Runesmith.atrylInvokeDamage", { formula: data.displayFormula }))}</button>` : "";
-    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)}"><button type="button" class="blue olegs-qol-esvadir-action" data-olegs-qol-atryl-action="save" data-olegs-qol-atryl-save-mode="${escapeHtml(saveMode)}" ${attributes}${disabled}>${saveLabelMultiline ? saveLabel : escapeHtml(localizeModule(saveLabelKey, { dc: data.dc }))}</button>${damage}</div>`;
+    const damage = includeDamage ? `<button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "damage")} data-olegs-qol-atryl-action="damage" ${attributes}>${escapeHtml(localizeModule("Runesmith.atrylInvokeDamage", { formula: data.displayFormula }))}</button>` : "";
+    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)}"><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "save")} data-olegs-qol-atryl-action="save" data-olegs-qol-atryl-save-mode="${escapeHtml(saveMode)}" ${attributes}${disabled}>${saveLabelMultiline ? saveLabel : escapeHtml(localizeModule(saveLabelKey, { dc: data.dc }))}</button>${damage}</div>`;
 }
 
 async function createAtrylInvocationMessage({ sourceActor, record, invocation = null, placement = "repertoire" }) {
@@ -5927,7 +5933,7 @@ function getKojastriActionButtons({ sourceActor, record, energyType = null, save
     const damageLabel = isKojastriEnergyType(energyType)
         ? localizeModule("Runesmith.kojastriInvokeDamage", { formula: data.displayFormula, energy: localizeKojastriEnergy(energyType) })
         : localizeModule("Runesmith.kojastriRepertoireDamage", { formula: data.displayFormula });
-    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)}"><button type="button" class="blue olegs-qol-esvadir-action" data-olegs-qol-kojastri-action="save" data-olegs-qol-kojastri-save-mode="${escapeHtml(saveMode)}" ${attributes}>${escapeHtml(localizeModule("Runesmith.kojastriReflexSaveButton", { dc: data.dc }))}</button><button type="button" class="blue olegs-qol-esvadir-action" data-olegs-qol-kojastri-action="damage" ${attributes}>${escapeHtml(damageLabel)}</button></div>`;
+    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)}"><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "save")} data-olegs-qol-kojastri-action="save" data-olegs-qol-kojastri-save-mode="${escapeHtml(saveMode)}" ${attributes}>${escapeHtml(localizeModule("Runesmith.kojastriReflexSaveButton", { dc: data.dc }))}</button><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "damage")} data-olegs-qol-kojastri-action="damage" ${attributes}>${escapeHtml(damageLabel)}</button></div>`;
 }
 
 async function createKojastriInvocationMessage({ sourceActor, record, energyType, placement = "repertoire", applicationId = null }) {
@@ -6040,7 +6046,7 @@ function getLyskelActionButtons({ sourceActor, record, invocationId = null, save
     const invocationAttribute = typeof invocationId === "string" && invocationId ? ` data-olegs-qol-lyskel-invocation-id="${escapeHtml(invocationId)}"` : "";
     const disabled = targetCanSave ? "" : " disabled";
     const attributes = `data-olegs-qol-source-actor-uuid="${escapeHtml(sourceActor.uuid)}" data-olegs-qol-rune-uuid="${escapeHtml(record.uuid)}"${invocationAttribute}`;
-    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)}"><button type="button" class="blue olegs-qol-esvadir-action" data-olegs-qol-lyskel-action="save" data-olegs-qol-lyskel-save-mode="${escapeHtml(saveMode)}" ${attributes}${disabled}>${escapeHtml(localizeModule("Runesmith.lyskelFortitudeSaveButton", { dc: data.dc }))}</button><button type="button" class="blue olegs-qol-esvadir-action" data-olegs-qol-lyskel-action="damage" ${attributes}>${escapeHtml(localizeModule("Runesmith.lyskelInvokeDamage", { formula: data.displayFormula }))}</button></div>`;
+    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)}"><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "save")} data-olegs-qol-lyskel-action="save" data-olegs-qol-lyskel-save-mode="${escapeHtml(saveMode)}" ${attributes}${disabled}>${escapeHtml(localizeModule("Runesmith.lyskelFortitudeSaveButton", { dc: data.dc }))}</button><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "damage")} data-olegs-qol-lyskel-action="damage" ${attributes}>${escapeHtml(localizeModule("Runesmith.lyskelInvokeDamage", { formula: data.displayFormula }))}</button></div>`;
 }
 
 async function createLyskelInvocationMessage({ sourceActor, record, invocation = null, placement = "repertoire" }) {
@@ -6134,7 +6140,7 @@ function getZohkActionButtons({ sourceActor, record, bearerActor = null, layout 
     if (!data) throw new Error("Zohk invocation data is unavailable.");
     const bearerAttribute = bearerActor?.uuid ? ` data-olegs-qol-zohk-bearer-actor-uuid="${escapeHtml(bearerActor.uuid)}"` : "";
     const attributes = `data-olegs-qol-source-actor-uuid="${escapeHtml(sourceActor.uuid)}" data-olegs-qol-rune-uuid="${escapeHtml(record.uuid)}"${bearerAttribute}`;
-    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)}"><button type="button" class="blue olegs-qol-esvadir-action" data-olegs-qol-zohk-action="save" ${attributes}>${escapeHtml(localizeModule("Runesmith.zohkWillSaveButton", { dc: data.dc }))}</button></div>`;
+    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)}"><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "save")} data-olegs-qol-zohk-action="save" ${attributes}>${escapeHtml(localizeModule("Runesmith.zohkWillSaveButton", { dc: data.dc }))}</button></div>`;
 }
 
 async function createZohkInvocationMessage({ sourceActor, record, bearerActor = null, placement = "repertoire", applicationId = null }) {
@@ -6198,7 +6204,7 @@ function getThullaxActionButtons({ sourceActor, record, invocationId = null, sav
     const invocationAttribute = typeof invocationId === "string" && invocationId ? ` data-olegs-qol-thullax-invocation-id="${escapeHtml(invocationId)}"` : "";
     const disabled = targetCanSave ? "" : " disabled";
     const attributes = `data-olegs-qol-source-actor-uuid="${escapeHtml(sourceActor.uuid)}" data-olegs-qol-rune-uuid="${escapeHtml(record.uuid)}"${invocationAttribute}`;
-    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)}"><button type="button" class="blue olegs-qol-esvadir-action" data-olegs-qol-thullax-action="save" data-olegs-qol-thullax-save-mode="${escapeHtml(saveMode)}" ${attributes}${disabled}>${escapeHtml(localizeModule("Runesmith.thullaxFortitudeSaveButton", { dc: data.dc }))}</button><button type="button" class="blue olegs-qol-esvadir-action" data-olegs-qol-thullax-action="damage" ${attributes}>${escapeHtml(localizeModule("Runesmith.thullaxInvokeDamage", { formula: data.displayFormula }))}</button></div>`;
+    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)}"><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "save")} data-olegs-qol-thullax-action="save" data-olegs-qol-thullax-save-mode="${escapeHtml(saveMode)}" ${attributes}${disabled}>${escapeHtml(localizeModule("Runesmith.thullaxFortitudeSaveButton", { dc: data.dc }))}</button><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "damage")} data-olegs-qol-thullax-action="damage" ${attributes}>${escapeHtml(localizeModule("Runesmith.thullaxInvokeDamage", { formula: data.displayFormula }))}</button></div>`;
 }
 
 async function createThullaxInvocationMessage({ sourceActor, record, invocation = null, placement = "repertoire" }) {
@@ -6294,7 +6300,7 @@ function getEsvadirActionButtons({ sourceActor, record, invocationId = null, sav
     const saveLabel = localizeModule("Runesmith.esvadirReflexSaveButton", { dc: data.dc });
     const damageLabel = localizeModule("Runesmith.esvadirInvokeDamage", { formula: data.displayFormula });
     const dataAttributes = `data-olegs-qol-source-actor-uuid="${escapeHtml(sourceActor.uuid)}" data-olegs-qol-rune-uuid="${escapeHtml(record.uuid)}"${invocationAttribute}`;
-    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)}"><button type="button" class="blue olegs-qol-esvadir-action" data-olegs-qol-esvadir-action="save" data-olegs-qol-esvadir-save-mode="${escapeHtml(saveMode)}" ${dataAttributes}>${escapeHtml(saveLabel)}</button><button type="button" class="blue olegs-qol-esvadir-action" data-olegs-qol-esvadir-action="damage" ${dataAttributes}>${escapeHtml(damageLabel)}</button></div>`;
+    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)}"><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "save")} data-olegs-qol-esvadir-action="save" data-olegs-qol-esvadir-save-mode="${escapeHtml(saveMode)}" ${dataAttributes}>${escapeHtml(saveLabel)}</button><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "damage")} data-olegs-qol-esvadir-action="damage" ${dataAttributes}>${escapeHtml(damageLabel)}</button></div>`;
 }
 
 async function createEsvadirInvocationMessage({ sourceActor, record, invocation = null, placement = "repertoire" }) {
@@ -6898,8 +6904,513 @@ async function invokeRunesmithRune({ sourceActor, runeUuid, applicationId = null
     }
 }
 
-function bindRunicEntryRuneInteractions(root, actor, groups, etchedEntries = [], tracedEntries = []) {
+function getRunicSpecificActionName(type) {
+    return {
+        [RUNIC_ENTRY_ACTIONS.RUNE_SAVE]: "save",
+        [RUNIC_ENTRY_ACTIONS.RUNE_DAMAGE]: "damage",
+        [RUNIC_ENTRY_ACTIONS.RUNE_TEMPLATE]: "template",
+        [RUNIC_ENTRY_ACTIONS.RUNE_EFFECT]: "effect",
+    }[type] ?? null;
+}
+
+function getRunicSpecificActionRoot(element) {
+    return element?.closest?.("li.chat-message, .sheet") ?? element?.parentElement ?? null;
+}
+
+function getRunicSpecificSourceActorUuid(context) {
+    return context.actor?.uuid ??
+        context.element?.dataset?.olegsQolSourceActorUuid ??
+        null;
+}
+
+function getRunicSpecificRuneUuid(intent, context) {
+    return runeRegistry.get(intent.contentId)?.uuid ??
+        context.element?.dataset?.olegsQolRuneUuid ??
+        null;
+}
+
+function getRunicSpecificDataset(context, key) {
+    return context.element?.dataset?.[key];
+}
+
+function getRunicSpecificSaveMode(intent, context, key) {
+    return getRunicSpecificDataset(context, key) ??
+        (intent.placement === "repertoire" ? "inline" : null);
+}
+
+async function runRunicEntryVisibilityAction({ enabled, confirm = false, errorKey, context }) {
+    const { actor, sheet, root } = context;
     if (!isRunesmithChangesEnabled()) return;
+    try {
+        if (!canManageRunicEntry(actor) || isRunicEntryEnabled(actor) === enabled) return;
+        if (confirm && !(await confirmRunicEntryRemoval())) return;
+        if (!canManageRunicEntry(actor) || isRunicEntryEnabled(actor) === enabled) return;
+
+        const operationId = `entry-${enabled ? "add" : "remove"}-${foundry.utils.randomID()}`;
+        captureRunicEntrySheetState(actor, operationId, root);
+        await actor.update(getRunicEntryFlagUpdate(enabled));
+        await injectRunicEntry(sheet, getApplicationElement(sheet.element));
+    } catch (error) {
+        console.error(
+            `${MODULE_TITLE} | Failed to ${enabled ? "add" : "remove"} Runic Entry.`,
+            { actorId: actor?.id, error }
+        );
+        ui.notifications.error(localizeModule(errorKey));
+    }
+}
+
+async function toggleRunicEntryEmptyLevels() {
+    if (!isRunesmithChangesEnabled()) return;
+    try {
+        const hideEmptyLevels = !getHideEmptyRunicLevels();
+        await game.settings.set(
+            MODULE_ID,
+            RUNESMITH_HIDE_EMPTY_LEVELS_SETTING,
+            hideEmptyLevels
+        );
+        document.querySelectorAll(".olegs-qol-runic-entry").forEach((entry) =>
+            applyRunicEntryEmptyLevelVisibility(entry, hideEmptyLevels)
+        );
+    } catch (error) {
+        console.error(
+            `${MODULE_TITLE} | Failed to update empty Runic Entry level visibility.`,
+            error
+        );
+    }
+}
+
+function hasRunicSpecificActionData(actor, contentId) {
+    return Boolean({
+        [FEIKRIS_CONTENT_ID]: getFeikrisInvocationData,
+        [RANSHU_CONTENT_ID]: getRanshuInvocationData,
+        [CAMONICA_CONTENT_ID]: getCamonicaInvocationData,
+        [ORALOQ_CONTENT_ID]: getOraloqInvocationData,
+        [ATRYL_CONTENT_ID]: getAtrylInvocationData,
+        [PLUUNA_CONTENT_ID]: getPluunaInvocationData,
+        [KOJASTRI_CONTENT_ID]: getKojastriBaseInvocationData,
+        [LYSKEL_CONTENT_ID]: getLyskelInvocationData,
+        [ZOHK_CONTENT_ID]: getZohkInvocationData,
+        [THULLAX_CONTENT_ID]: getThullaxInvocationData,
+        [ESVADIR_CONTENT_ID]: getEsvadirInvocationData,
+    }[contentId]?.(actor));
+}
+
+function registerRunicSpecificActions(registry, contentId, types, execute) {
+    const surface = [FEIKRIS_CONTENT_ID, PLUUNA_CONTENT_ID].includes(contentId)
+        ? "invoke-result"
+        : "description";
+    for (const type of types) {
+        registry.register({
+            type,
+            contentId,
+            placements: "repertoire",
+            surface,
+            visible: ({ actor }) => hasRunicSpecificActionData(actor, contentId),
+        }, execute);
+    }
+}
+
+function getRunicEntryActionRegistry() {
+    if (runicEntryActionRegistry) return runicEntryActionRegistry;
+    const registry = new RunicEntryActionRegistry();
+
+    registry.register({
+        type: RUNIC_ENTRY_ACTIONS.ENTRY_ADD,
+        expose: false,
+        exclusive: true,
+        disableWhileRunning: true,
+    }, ({ context }) => runRunicEntryVisibilityAction({
+        enabled: true,
+        errorKey: "Runesmith.error.addRunicEntryFailed",
+        context,
+    }));
+    registry.register({
+        type: RUNIC_ENTRY_ACTIONS.ENTRY_REMOVE,
+        expose: false,
+        exclusive: true,
+        disableWhileRunning: true,
+    }, ({ context }) => runRunicEntryVisibilityAction({
+        enabled: false,
+        confirm: true,
+        errorKey: "Runesmith.error.removeRunicEntryFailed",
+        context,
+    }));
+    registry.register({
+        type: RUNIC_ENTRY_ACTIONS.MANAGE_REPERTOIRE,
+        expose: false,
+    }, ({ context }) => {
+        if (isRunesmithChangesEnabled()) return openRunesmithRepertoire(context.actor);
+        return null;
+    });
+    registry.register({
+        type: RUNIC_ENTRY_ACTIONS.TOGGLE_EMPTY_LEVELS,
+        expose: false,
+        exclusive: true,
+    }, () => toggleRunicEntryEmptyLevels());
+    registry.register({
+        type: RUNIC_ENTRY_ACTIONS.TOGGLE_DESCRIPTION,
+        placements: ["repertoire", "etched", "traced"],
+        expose: false,
+    }, ({ intent, context }) => {
+        if (!isRunesmithChangesEnabled()) return null;
+        return context.controller.toggleDescription({
+            intent,
+            element: context.element,
+        });
+    });
+
+    registry.register({
+        type: RUNIC_ENTRY_ACTIONS.CHAT,
+        placements: ["repertoire", "etched", "traced"],
+        visible: ({ record }) => Boolean(record),
+    }, async ({ intent, context }) => {
+        if (!isRunesmithChangesEnabled()) return;
+        const applicationEntry = intent.applicationId
+            ? context.etchedEntries.find((entry) => entry.applicationId === intent.applicationId) ??
+                context.tracedEntries.find((entry) => entry.applicationId === intent.applicationId)
+            : null;
+        if (applicationEntry?.diacritic) {
+            return sendRunesmithCompositeRuneCardToChat({
+                actor: context.actor,
+                baseRune: applicationEntry.baseRune,
+                diacritic: applicationEntry.diacritic.record,
+                compositeName: applicationEntry.compositeName,
+            });
+        }
+        const record = runeRegistry.get(intent.contentId);
+        if (record) {
+            return sendRunesmithRuneCardToChat({
+                actor: context.actor,
+                record,
+                event: context.event,
+            });
+        }
+    });
+    registry.register({
+        type: RUNIC_ENTRY_ACTIONS.ETCH,
+        placements: "repertoire",
+        visible: ({ record }) => Boolean(record),
+        enabled: ({ canEtch }) => Boolean(canEtch),
+        exclusive: true,
+    }, ({ intent, context }) => {
+        if (!isRunesmithChangesEnabled()) return null;
+        return openEtchRunesmithRune({
+            actor: context.actor,
+            contentId: intent.contentId,
+            onChanged: refreshRunicEntryForActor,
+            onBeforeUpdate: captureRunicEntrySheetState,
+        });
+    });
+    registry.register({
+        type: RUNIC_ENTRY_ACTIONS.TRACE,
+        placements: "repertoire",
+        visible: ({ record }) => record?.kind === "rune",
+        enabled: ({ canTrace }) => Boolean(canTrace),
+        exclusive: true,
+    }, ({ intent, context }) => {
+        if (!isRunesmithChangesEnabled()) return null;
+        return openTraceRunesmithRune({
+            actor: context.actor,
+            contentId: intent.contentId,
+            onChanged: refreshRunicEntryForActor,
+            onBeforeUpdate: captureRunicEntrySheetState,
+        });
+    });
+    registry.register({
+        type: RUNIC_ENTRY_ACTIONS.INVOKE,
+        placements: ["repertoire", "etched", "traced"],
+        visible: ({ record }) => record?.kind === "rune",
+        exclusive: true,
+    }, ({ intent, context }) => {
+        if (!isRunesmithChangesEnabled()) return null;
+        return invokeRunesmithRune({
+            sourceActor: context.actor,
+            runeUuid: intent.runeUuid ?? runeRegistry.get(intent.contentId)?.uuid,
+            applicationId: intent.applicationId,
+            placement: intent.placement,
+        });
+    });
+    registry.register({
+        type: RUNIC_ENTRY_ACTIONS.CONFIGURE,
+        placements: "etched",
+        visible: ({ configuration, record }) => Boolean(record && configuration?.required),
+        exclusive: true,
+        disableWhileRunning: true,
+    }, ({ intent, context }) => configureEtchedRunesmithApplication({
+        actor: context.actor,
+        applicationId: intent.applicationId,
+        onChanged: refreshRunicEntryForActor,
+        onBeforeUpdate: captureRunicEntrySheetState,
+    }));
+    registry.register({
+        type: RUNIC_ENTRY_ACTIONS.ATTACH_DIACRITIC,
+        placements: "traced",
+        visible: ({ record, hasDiacritic }) => Boolean(record && !hasDiacritic),
+        exclusive: true,
+        disableWhileRunning: true,
+    }, ({ intent, context }) => attachTracedRunesmithDiacritic({
+        actor: context.actor,
+        baseApplicationId: intent.applicationId,
+        onChanged: refreshRunicEntryForActor,
+        onBeforeUpdate: captureRunicEntrySheetState,
+    }));
+    registry.register({
+        type: RUNIC_ENTRY_ACTIONS.REPLACE_DIACRITIC,
+        placements: ["etched", "traced"],
+        visible: ({ hasDiacritic }) => Boolean(hasDiacritic),
+        exclusive: true,
+        disableWhileRunning: true,
+    }, ({ intent, context }) => {
+        const options = {
+            actor: context.actor,
+            baseApplicationId: intent.applicationId,
+            onChanged: refreshRunicEntryForActor,
+            onBeforeUpdate: captureRunicEntrySheetState,
+        };
+        return intent.placement === "traced"
+            ? replaceTracedRunesmithDiacritic(options)
+            : replaceEtchedRunesmithDiacritic(options);
+    });
+    registry.register({
+        type: RUNIC_ENTRY_ACTIONS.REMOVE_DIACRITIC,
+        placements: ["etched", "traced"],
+        visible: ({ hasDiacritic }) => Boolean(hasDiacritic),
+        exclusive: true,
+        disableWhileRunning: true,
+    }, ({ intent, context }) => {
+        const options = {
+            actor: context.actor,
+            baseApplicationId: intent.applicationId,
+            onChanged: refreshRunicEntryForActor,
+            onBeforeUpdate: captureRunicEntrySheetState,
+        };
+        return intent.placement === "traced"
+            ? removeTracedRunesmithDiacritic(options)
+            : removeEtchedRunesmithDiacritic(options);
+    });
+    registry.register({
+        type: RUNIC_ENTRY_ACTIONS.REMOVE_APPLICATION,
+        placements: ["etched", "traced"],
+        exclusive: true,
+        disableWhileRunning: true,
+    }, async ({ intent, context }) => {
+        if (intent.placement === "traced") {
+            return removeTracedRunesmithApplication({
+                actor: context.actor,
+                applicationId: intent.applicationId,
+                onChanged: refreshRunicEntryForActor,
+                onBeforeUpdate: captureRunicEntrySheetState,
+            });
+        }
+        const result = await removeEtchedRunesmithApplicationAndEffect({
+            actor: context.actor,
+            applicationId: intent.applicationId,
+            onChanged: refreshRunicEntryForActor,
+            onBeforeUpdate: captureRunicEntrySheetState,
+        });
+        if (!result?.ok) {
+            ui.notifications.error(localizeModule("Runesmith.passiveEffects.syncFailed"));
+        }
+        return result;
+    });
+
+    registerRunicSpecificActions(registry, FEIKRIS_CONTENT_ID, [
+        RUNIC_ENTRY_ACTIONS.RUNE_SAVE,
+        RUNIC_ENTRY_ACTIONS.RUNE_TEMPLATE,
+    ], ({ intent, context }) => runFeikrisManualAction({
+        sourceActorUuid: getRunicSpecificSourceActorUuid(context),
+        bearerActorUuid: getRunicSpecificDataset(context, "olegsQolTemplateActorUuid") ??
+            context.actor?.uuid ??
+            null,
+        runeUuid: getRunicSpecificRuneUuid(intent, context),
+        action: getRunicSpecificActionName(intent.type),
+    }));
+    registerRunicSpecificActions(registry, RANSHU_CONTENT_ID, [
+        RUNIC_ENTRY_ACTIONS.RUNE_SAVE,
+        RUNIC_ENTRY_ACTIONS.RUNE_DAMAGE,
+    ], ({ intent, context }) => runRanshuManualAction({
+        sourceActorUuid: getRunicSpecificSourceActorUuid(context),
+        runeUuid: getRunicSpecificRuneUuid(intent, context),
+        action: getRunicSpecificActionName(intent.type),
+        saveMode: getRunicSpecificSaveMode(intent, context, "olegsQolRanshuSaveMode"),
+        invocationId: getRunicSpecificDataset(context, "olegsQolRanshuInvocationId"),
+        damageFormula: getRunicSpecificDataset(context, "olegsQolRanshuDamageFormula"),
+        root: getRunicSpecificActionRoot(context.element),
+    }));
+    registerRunicSpecificActions(registry, CAMONICA_CONTENT_ID, [
+        RUNIC_ENTRY_ACTIONS.RUNE_SAVE,
+        RUNIC_ENTRY_ACTIONS.RUNE_DAMAGE,
+    ], ({ intent, context }) => runCamonicaManualAction({
+        sourceActorUuid: getRunicSpecificSourceActorUuid(context),
+        runeUuid: getRunicSpecificRuneUuid(intent, context),
+        action: getRunicSpecificActionName(intent.type),
+        saveMode: getRunicSpecificSaveMode(intent, context, "olegsQolCamonicaSaveMode"),
+        invocationId: getRunicSpecificDataset(context, "olegsQolCamonicaInvocationId"),
+        damageFormula: getRunicSpecificDataset(context, "olegsQolCamonicaDamageFormula"),
+        root: getRunicSpecificActionRoot(context.element),
+    }));
+    registerRunicSpecificActions(registry, ORALOQ_CONTENT_ID, [
+        RUNIC_ENTRY_ACTIONS.RUNE_SAVE,
+        RUNIC_ENTRY_ACTIONS.RUNE_DAMAGE,
+    ], ({ intent, context }) => runOraloqManualAction({
+        sourceActorUuid: getRunicSpecificSourceActorUuid(context),
+        bearerActorUuid: getRunicSpecificDataset(context, "olegsQolOraloqBearerActorUuid") ?? null,
+        runeUuid: getRunicSpecificRuneUuid(intent, context),
+        action: getRunicSpecificActionName(intent.type),
+        saveMode: getRunicSpecificSaveMode(intent, context, "olegsQolOraloqSaveMode"),
+        root: getRunicSpecificActionRoot(context.element),
+    }));
+    for (const contentId of [ATRYL_CONTENT_ID, PLUUNA_CONTENT_ID]) {
+        registerRunicSpecificActions(registry, contentId, [
+            RUNIC_ENTRY_ACTIONS.RUNE_SAVE,
+            RUNIC_ENTRY_ACTIONS.RUNE_DAMAGE,
+        ], ({ intent, context }) => runAtrylManualAction({
+            sourceActorUuid: getRunicSpecificSourceActorUuid(context),
+            runeUuid: getRunicSpecificRuneUuid(intent, context),
+            action: getRunicSpecificActionName(intent.type),
+            saveMode: getRunicSpecificSaveMode(intent, context, "olegsQolAtrylSaveMode"),
+            invocationId: getRunicSpecificDataset(context, "olegsQolAtrylInvocationId"),
+            root: getRunicSpecificActionRoot(context.element),
+        }));
+    }
+    registerRunicSpecificActions(registry, KOJASTRI_CONTENT_ID, [
+        RUNIC_ENTRY_ACTIONS.RUNE_SAVE,
+        RUNIC_ENTRY_ACTIONS.RUNE_DAMAGE,
+    ], ({ intent, context }) => runKojastriManualAction({
+        sourceActorUuid: getRunicSpecificSourceActorUuid(context),
+        runeUuid: getRunicSpecificRuneUuid(intent, context),
+        energyType: getRunicSpecificDataset(context, "olegsQolKojastriEnergy"),
+        action: getRunicSpecificActionName(intent.type),
+        saveMode: getRunicSpecificSaveMode(intent, context, "olegsQolKojastriSaveMode"),
+        root: getRunicSpecificActionRoot(context.element),
+    }));
+    registerRunicSpecificActions(registry, LYSKEL_CONTENT_ID, [
+        RUNIC_ENTRY_ACTIONS.RUNE_SAVE,
+        RUNIC_ENTRY_ACTIONS.RUNE_DAMAGE,
+    ], ({ intent, context }) => runLyskelManualAction({
+        sourceActorUuid: getRunicSpecificSourceActorUuid(context),
+        runeUuid: getRunicSpecificRuneUuid(intent, context),
+        action: getRunicSpecificActionName(intent.type),
+        saveMode: getRunicSpecificSaveMode(intent, context, "olegsQolLyskelSaveMode"),
+        invocationId: getRunicSpecificDataset(context, "olegsQolLyskelInvocationId"),
+        root: getRunicSpecificActionRoot(context.element),
+    }));
+    registerRunicSpecificActions(registry, ZOHK_CONTENT_ID, [
+        RUNIC_ENTRY_ACTIONS.RUNE_SAVE,
+    ], ({ intent, context }) => runZohkManualSave({
+        sourceActorUuid: getRunicSpecificSourceActorUuid(context),
+        runeUuid: getRunicSpecificRuneUuid(intent, context),
+        bearerActorUuid: getRunicSpecificDataset(context, "olegsQolZohkBearerActorUuid") ?? null,
+    }));
+    registerRunicSpecificActions(registry, THULLAX_CONTENT_ID, [
+        RUNIC_ENTRY_ACTIONS.RUNE_SAVE,
+        RUNIC_ENTRY_ACTIONS.RUNE_DAMAGE,
+    ], ({ intent, context }) => runThullaxManualAction({
+        sourceActorUuid: getRunicSpecificSourceActorUuid(context),
+        runeUuid: getRunicSpecificRuneUuid(intent, context),
+        action: getRunicSpecificActionName(intent.type),
+        saveMode: getRunicSpecificSaveMode(intent, context, "olegsQolThullaxSaveMode"),
+        invocationId: getRunicSpecificDataset(context, "olegsQolThullaxInvocationId"),
+        root: getRunicSpecificActionRoot(context.element),
+    }));
+    registerRunicSpecificActions(registry, ESVADIR_CONTENT_ID, [
+        RUNIC_ENTRY_ACTIONS.RUNE_SAVE,
+        RUNIC_ENTRY_ACTIONS.RUNE_DAMAGE,
+    ], ({ intent, context }) => runEsvadirManualAction({
+        sourceActorUuid: getRunicSpecificSourceActorUuid(context),
+        runeUuid: getRunicSpecificRuneUuid(intent, context),
+        action: getRunicSpecificActionName(intent.type),
+        saveMode: getRunicSpecificSaveMode(intent, context, "olegsQolEsvadirSaveMode"),
+        invocationId: getRunicSpecificDataset(context, "olegsQolEsvadirInvocationId"),
+        root: getRunicSpecificActionRoot(context.element),
+    }));
+
+    runicEntryActionRegistry = registry;
+    return registry;
+}
+
+function getRunicEntryDescriptionActions(actor, record, descriptionKey) {
+    if (descriptionKey !== record.contentId) return "";
+    if (record.contentId === ESVADIR_CONTENT_ID && getEsvadirInvocationData(actor)) {
+        return getEsvadirActionButtons({
+            sourceActor: actor,
+            record,
+            saveMode: "inline",
+            layout: "repertoire",
+        });
+    }
+    if (record.contentId === RANSHU_CONTENT_ID && getRanshuInvocationData(actor)) {
+        return getRanshuActionButtons({
+            sourceActor: actor,
+            record,
+            saveMode: "inline",
+            layout: "repertoire",
+        });
+    }
+    if (record.contentId === CAMONICA_CONTENT_ID && getCamonicaInvocationData(actor)) {
+        return getCamonicaActionButtons({
+            sourceActor: actor,
+            record,
+            saveMode: "inline",
+            layout: "repertoire",
+        });
+    }
+    if (record.contentId === ATRYL_CONTENT_ID && getAtrylInvocationData(actor)) {
+        return getAtrylActionButtons({
+            sourceActor: actor,
+            record,
+            saveMode: "inline",
+            layout: "repertoire",
+        });
+    }
+    if (record.contentId === ORALOQ_CONTENT_ID && getOraloqInvocationData(actor)) {
+        return getOraloqActionButtons({
+            sourceActor: actor,
+            record,
+            saveMode: "inline",
+            layout: "repertoire",
+        });
+    }
+    if (record.contentId === KOJASTRI_CONTENT_ID && getKojastriBaseInvocationData(actor)) {
+        return getKojastriActionButtons({
+            sourceActor: actor,
+            record,
+            saveMode: "inline",
+            layout: "repertoire",
+        });
+    }
+    if (record.contentId === THULLAX_CONTENT_ID && getThullaxInvocationData(actor)) {
+        return getThullaxActionButtons({
+            sourceActor: actor,
+            record,
+            saveMode: "inline",
+            layout: "repertoire",
+        });
+    }
+    if (record.contentId === LYSKEL_CONTENT_ID && getLyskelInvocationData(actor)) {
+        return getLyskelActionButtons({
+            sourceActor: actor,
+            record,
+            saveMode: "inline",
+            layout: "repertoire",
+        });
+    }
+    if (record.contentId === ZOHK_CONTENT_ID && getZohkInvocationData(actor)) {
+        return getZohkActionButtons({
+            sourceActor: actor,
+            record,
+            layout: "repertoire",
+        });
+    }
+    return "";
+}
+
+function createRunicEntryDescriptionLoader(
+    actor,
+    groups,
+    etchedEntries = [],
+    tracedEntries = []
+) {
     const recordsByDescriptionKey = new Map(
         groups.flatMap((group) =>
             group.records.map((record) => [record.contentId, record])
@@ -6911,297 +7422,53 @@ function bindRunicEntryRuneInteractions(root, actor, groups, etchedEntries = [],
             { baseRune: entry.record, diacritic: entry.diacritic?.record ?? null },
         ]))
     );
-    const descriptionsByKey = new Map(
-        [...root.querySelectorAll("[data-olegs-qol-rune-description]")].map(
-            (description) => [
-                description.dataset.olegsQolRuneDescription,
-                description,
-            ]
-        )
-    );
-    const enrichedDescriptions = new Map();
-    const loadingDescriptions = new Set();
-    const setDescriptionExpanded = (button, description, expanded) => {
-        const label = localizeModule(
-            expanded
-                ? "Runesmith.hideRuneDescription"
-                : "Runesmith.showRuneDescription"
-        );
-        button.setAttribute("aria-expanded", String(expanded));
-        button.setAttribute("aria-label", label);
-        button.setAttribute("title", label);
-        description.hidden = !expanded;
+
+    return async ({ descriptionKey }) => {
+        const source = recordsByDescriptionKey.get(descriptionKey);
+        const record = source?.baseRune ?? source;
+        const diacritic = source?.diacritic ?? null;
+        if (!record) {
+            throw new Error(`Runic Entry description source is unavailable: ${descriptionKey}`);
+        }
+
+        const document = await fromUuid(record.uuid);
+        const rawDescription = document?.system?.description?.value;
+        if (document?.documentName !== "Item" || typeof rawDescription !== "string") {
+            throw new Error(`Compendium Item ${record.uuid} has no description.`);
+        }
+        let combinedDescription = await TextEditor.enrichHTML(rawDescription, {
+            relativeTo: document,
+            rollData:
+                actor?.getRollData?.() ??
+                document.getRollData?.() ??
+                {},
+        });
+
+        if (diacritic) {
+            const diacriticDocument = await fromUuid(diacritic.uuid);
+            const rawDiacriticDescription = diacriticDocument?.system?.description?.value;
+            if (
+                diacriticDocument?.documentName !== "Item" ||
+                typeof rawDiacriticDescription !== "string"
+            ) {
+                throw new Error(`Compendium Item ${diacritic.uuid} has no description.`);
+            }
+            const enrichedDiacriticDescription = await TextEditor.enrichHTML(
+                rawDiacriticDescription,
+                {
+                    relativeTo: diacriticDocument,
+                    rollData:
+                        actor?.getRollData?.() ??
+                        diacriticDocument.getRollData?.() ??
+                        {},
+                }
+            );
+            combinedDescription += `<section class="olegs-qol-runic-entry__diacritic-description"><header><img src="${escapeHtml(diacritic.img)}" alt=""><strong>${escapeHtml(localizeModule("Runesmith.diacriticLabel"))}: ${escapeHtml(diacritic.name)}</strong><span>${escapeHtml(localizeModule("Runesmith.diacriticType"))}</span></header><div>${enrichedDiacriticDescription}</div></section>`;
+        }
+
+        return combinedDescription +
+            getRunicEntryDescriptionActions(actor, record, descriptionKey);
     };
-
-    root.querySelectorAll("[data-olegs-qol-toggle-rune-description]").forEach((button) => {
-        if (button.dataset.olegsQolBound === "true") return;
-        button.dataset.olegsQolBound = "true";
-        button.addEventListener("click", async (event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            if (!isRunesmithChangesEnabled()) return;
-            const contentId = button.dataset.olegsQolContentId;
-            const descriptionKey = button.dataset.olegsQolDescriptionKey ?? contentId;
-            const source = recordsByDescriptionKey.get(descriptionKey);
-            const record = source?.baseRune ?? source;
-            const diacritic = source?.diacritic ?? null;
-            const description = descriptionsByKey.get(descriptionKey);
-            if (!record || !description || loadingDescriptions.has(descriptionKey)) {
-                return;
-            }
-            if (button.getAttribute("aria-expanded") === "true") {
-                setDescriptionExpanded(button, description, false);
-                return;
-            }
-
-            const cachedDescription = enrichedDescriptions.get(descriptionKey);
-            if (cachedDescription !== undefined) {
-                description.innerHTML = cachedDescription;
-                bindEsvadirManualActions(description);
-                bindRanshuManualActions(description);
-                bindCamonicaManualActions(description);
-                bindAtrylManualActions(description);
-                bindOraloqManualActions(description);
-                bindKojastriManualActions(description);
-                bindLyskelManualActions(description);
-                bindZohkManualActions(description);
-                setDescriptionExpanded(button, description, true);
-                return;
-            }
-
-            loadingDescriptions.add(descriptionKey);
-            button.setAttribute("aria-busy", "true");
-            try {
-                const document = await fromUuid(record.uuid);
-                const rawDescription = document?.system?.description?.value;
-                if (
-                    document?.documentName !== "Item" ||
-                    typeof rawDescription !== "string"
-                ) {
-                    throw new Error(`Compendium Item ${record.uuid} has no description.`);
-                }
-                const enrichedDescription = await TextEditor.enrichHTML(
-                    rawDescription,
-                    {
-                        relativeTo: document,
-                        rollData:
-                            actor?.getRollData?.() ??
-                            document.getRollData?.() ??
-                            {},
-                    }
-                );
-                let combinedDescription = enrichedDescription;
-                if (diacritic) {
-                    const diacriticDocument = await fromUuid(diacritic.uuid);
-                    const rawDiacriticDescription = diacriticDocument?.system?.description?.value;
-                    if (diacriticDocument?.documentName !== "Item" || typeof rawDiacriticDescription !== "string") {
-                        throw new Error(`Compendium Item ${diacritic.uuid} has no description.`);
-                    }
-                    const enrichedDiacriticDescription = await TextEditor.enrichHTML(rawDiacriticDescription, {
-                        relativeTo: diacriticDocument,
-                        rollData: actor?.getRollData?.() ?? diacriticDocument.getRollData?.() ?? {},
-                    });
-                    combinedDescription += `<section class="olegs-qol-runic-entry__diacritic-description"><header><img src="${escapeHtml(diacritic.img)}" alt=""><strong>${escapeHtml(localizeModule("Runesmith.diacriticLabel"))}: ${escapeHtml(diacritic.name)}</strong><span>${escapeHtml(localizeModule("Runesmith.diacriticType"))}</span></header><div>${enrichedDiacriticDescription}</div></section>`;
-                }
-                if (record.contentId === ESVADIR_CONTENT_ID && descriptionKey === ESVADIR_CONTENT_ID) {
-                    if (getEsvadirInvocationData(actor)) combinedDescription += getEsvadirActionButtons({ sourceActor: actor, record, saveMode: "inline", layout: "repertoire" });
-                }
-                if (record.contentId === RANSHU_CONTENT_ID && descriptionKey === RANSHU_CONTENT_ID) {
-                    if (getRanshuInvocationData(actor)) combinedDescription += getRanshuActionButtons({ sourceActor: actor, record, saveMode: "inline", layout: "repertoire" });
-                }
-                if (record.contentId === CAMONICA_CONTENT_ID && descriptionKey === CAMONICA_CONTENT_ID) {
-                    if (getCamonicaInvocationData(actor)) combinedDescription += getCamonicaActionButtons({ sourceActor: actor, record, saveMode: "inline", layout: "repertoire" });
-                }
-                if (record.contentId === ATRYL_CONTENT_ID && descriptionKey === ATRYL_CONTENT_ID) {
-                    if (getAtrylInvocationData(actor)) combinedDescription += getAtrylActionButtons({ sourceActor: actor, record, saveMode: "inline", layout: "repertoire" });
-                }
-                if (record.contentId === ORALOQ_CONTENT_ID && descriptionKey === ORALOQ_CONTENT_ID) {
-                    if (getOraloqInvocationData(actor)) combinedDescription += getOraloqActionButtons({ sourceActor: actor, record, saveMode: "inline", layout: "repertoire" });
-                }
-                if (record.contentId === KOJASTRI_CONTENT_ID && descriptionKey === KOJASTRI_CONTENT_ID) {
-                    if (getKojastriBaseInvocationData(actor)) combinedDescription += getKojastriActionButtons({ sourceActor: actor, record, saveMode: "inline", layout: "repertoire" });
-                }
-                if (record.contentId === THULLAX_CONTENT_ID && descriptionKey === THULLAX_CONTENT_ID) {
-                    if (getThullaxInvocationData(actor)) combinedDescription += getThullaxActionButtons({ sourceActor: actor, record, saveMode: "inline", layout: "repertoire" });
-                }
-                if (record.contentId === LYSKEL_CONTENT_ID && descriptionKey === LYSKEL_CONTENT_ID) {
-                    if (getLyskelInvocationData(actor)) combinedDescription += getLyskelActionButtons({ sourceActor: actor, record, saveMode: "inline", layout: "repertoire" });
-                }
-                if (record.contentId === ZOHK_CONTENT_ID && descriptionKey === ZOHK_CONTENT_ID) {
-                    if (getZohkInvocationData(actor)) combinedDescription += getZohkActionButtons({ sourceActor: actor, record, layout: "repertoire" });
-                }
-                enrichedDescriptions.set(descriptionKey, combinedDescription);
-                if (!root.contains(description)) return;
-                description.innerHTML = combinedDescription;
-                bindEsvadirManualActions(description);
-                bindRanshuManualActions(description);
-                bindCamonicaManualActions(description);
-                bindAtrylManualActions(description);
-                bindOraloqManualActions(description);
-                bindKojastriManualActions(description);
-                bindThullaxManualActions(description);
-                bindLyskelManualActions(description);
-                bindZohkManualActions(description);
-                setDescriptionExpanded(button, description, true);
-            } catch (error) {
-                console.error(
-                    "Oleg's QoL | Failed to load Runesmith rune description.",
-                    { actorId: actor?.id, contentId, error }
-                );
-                ui.notifications.error(
-                    localizeModule("Runesmith.error.descriptionLoadFailed")
-                );
-            } finally {
-                loadingDescriptions.delete(descriptionKey);
-                button.removeAttribute("aria-busy");
-            }
-        });
-    });
-
-    root.querySelectorAll("[data-olegs-qol-send-rune-card]").forEach((button) => {
-        if (button.dataset.olegsQolBound === "true") return;
-        button.dataset.olegsQolBound = "true";
-        button.addEventListener("click", (event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            if (!isRunesmithChangesEnabled()) return;
-            const applicationId = button.dataset.olegsQolEtchedApplicationId ?? button.dataset.olegsQolTracedApplicationId;
-            const applicationEntry = applicationId
-                ? etchedEntries.find((entry) => entry.applicationId === button.dataset.olegsQolEtchedApplicationId)
-                    ?? tracedEntries.find((entry) => entry.applicationId === button.dataset.olegsQolTracedApplicationId)
-                : null;
-            if (applicationEntry?.diacritic) {
-                void sendRunesmithCompositeRuneCardToChat({
-                    actor,
-                    baseRune: applicationEntry.baseRune,
-                    diacritic: applicationEntry.diacritic.record,
-                    compositeName: applicationEntry.compositeName,
-                });
-            } else {
-                const record = runeRegistry.get(button.dataset.olegsQolContentId);
-                if (!record) return;
-                void sendRunesmithRuneCardToChat({ actor, record, event });
-            }
-        });
-    });
-
-    root.querySelectorAll("[data-olegs-qol-etch-rune]").forEach((button) => {
-        if (button.dataset.olegsQolBound === "true") return;
-        button.dataset.olegsQolBound = "true";
-        button.addEventListener("click", (event) => {
-            event.preventDefault();
-            if (!isRunesmithChangesEnabled()) return;
-            void openEtchRunesmithRune({ actor, contentId: button.dataset.olegsQolContentId, onChanged: refreshRunicEntryForActor, onBeforeUpdate: captureRunicEntrySheetState });
-        });
-    });
-    root.querySelectorAll("[data-olegs-qol-trace-rune]").forEach((button) => {
-        if (button.dataset.olegsQolBound === "true") return;
-        button.dataset.olegsQolBound = "true";
-        button.addEventListener("click", (event) => {
-            event.preventDefault();
-            if (!isRunesmithChangesEnabled()) return;
-            void openTraceRunesmithRune({ actor, contentId: button.dataset.olegsQolContentId, onChanged: refreshRunicEntryForActor, onBeforeUpdate: captureRunicEntrySheetState });
-        });
-    });
-    root.querySelectorAll("[data-olegs-qol-invoke-rune]").forEach((button) => {
-        if (button.dataset.olegsQolBound === "true") return;
-        button.dataset.olegsQolBound = "true";
-        button.addEventListener("click", (event) => {
-            event.preventDefault();
-            if (!isRunesmithChangesEnabled()) return;
-            if (button.disabled) return;
-            const placement = button.dataset.olegsQolInvokePlacement;
-            const applicationId = button.dataset.olegsQolApplicationId ?? null;
-            void invokeRunesmithRune({
-                sourceActor: actor,
-                runeUuid: button.dataset.olegsQolRuneUuid,
-                applicationId,
-                placement,
-            });
-        });
-    });
-    root.querySelectorAll("[data-olegs-qol-remove-etched]").forEach((button) => {
-        if (button.dataset.olegsQolBound === "true") return;
-        button.dataset.olegsQolBound = "true";
-        button.addEventListener("click", async (event) => {
-            event.preventDefault();
-            if (!isRunesmithChangesEnabled()) return;
-            if (button.disabled) return;
-            button.disabled = true;
-            try {
-                const applicationId = button.dataset.olegsQolApplicationId;
-                const result = await removeEtchedRunesmithApplicationAndEffect({ actor, applicationId, onChanged: refreshRunicEntryForActor, onBeforeUpdate: captureRunicEntrySheetState });
-                if (!result?.ok) ui.notifications.error(localizeModule("Runesmith.passiveEffects.syncFailed"));
-            } finally {
-                if (button.isConnected) button.disabled = false;
-            }
-        });
-    });
-    root.querySelectorAll("[data-olegs-qol-remove-traced]").forEach((button) => {
-        if (button.dataset.olegsQolBound === "true") return;
-        button.dataset.olegsQolBound = "true";
-        button.addEventListener("click", async (event) => {
-            event.preventDefault();
-            if (!isRunesmithChangesEnabled()) return;
-            if (button.disabled) return;
-            button.disabled = true;
-            try {
-                await removeTracedRunesmithApplication({ actor, applicationId: button.dataset.olegsQolApplicationId, onChanged: refreshRunicEntryForActor, onBeforeUpdate: captureRunicEntrySheetState });
-            } finally {
-                if (button.isConnected) button.disabled = false;
-            }
-        });
-    });
-    root.querySelectorAll("[data-olegs-qol-attach-traced-diacritic], [data-olegs-qol-remove-traced-diacritic], [data-olegs-qol-replace-traced-diacritic]").forEach((button) => {
-        if (button.dataset.olegsQolBound === "true") return;
-        button.dataset.olegsQolBound = "true";
-        button.addEventListener("click", async (event) => {
-            event.preventDefault();
-            if (!isRunesmithChangesEnabled()) return;
-            if (button.disabled) return;
-            button.disabled = true;
-            try {
-                const options = { actor, baseApplicationId: button.dataset.olegsQolApplicationId, onChanged: refreshRunicEntryForActor, onBeforeUpdate: captureRunicEntrySheetState };
-                if (button.matches("[data-olegs-qol-attach-traced-diacritic]")) await attachTracedRunesmithDiacritic(options);
-                else if (button.matches("[data-olegs-qol-replace-traced-diacritic]")) await replaceTracedRunesmithDiacritic(options);
-                else await removeTracedRunesmithDiacritic(options);
-            } finally {
-                if (button.isConnected) button.disabled = false;
-            }
-        });
-    });
-    root.querySelectorAll("[data-olegs-qol-configure-etched]").forEach((button) => {
-        if (button.dataset.olegsQolBound === "true") return;
-        button.dataset.olegsQolBound = "true";
-        button.addEventListener("click", async (event) => {
-            event.preventDefault();
-            if (!isRunesmithChangesEnabled()) return;
-            if (button.disabled) return;
-            button.disabled = true;
-            try {
-                await configureEtchedRunesmithApplication({ actor, applicationId: button.dataset.olegsQolApplicationId, onChanged: refreshRunicEntryForActor, onBeforeUpdate: captureRunicEntrySheetState });
-            } finally {
-                if (button.isConnected) button.disabled = false;
-            }
-        });
-    });
-    root.querySelectorAll("[data-olegs-qol-remove-diacritic], [data-olegs-qol-replace-diacritic]").forEach((button) => {
-        if (button.dataset.olegsQolBound === "true") return;
-        button.dataset.olegsQolBound = "true";
-        button.addEventListener("click", async (event) => {
-            event.preventDefault();
-            if (!isRunesmithChangesEnabled()) return;
-            if (button.disabled) return;
-            button.disabled = true;
-            try {
-                const options = { actor, baseApplicationId: button.dataset.olegsQolApplicationId, onChanged: refreshRunicEntryForActor, onBeforeUpdate: captureRunicEntrySheetState };
-                if (button.matches("[data-olegs-qol-remove-diacritic]")) await removeEtchedRunesmithDiacritic(options);
-                else await replaceEtchedRunesmithDiacritic(options);
-            } finally {
-                if (button.isConnected) button.disabled = false;
-            }
-        });
-    });
 }
 
 async function injectRunicEntry(sheet, html, hookName = "unknown") {
@@ -7254,7 +7521,10 @@ async function injectRunicEntry(sheet, html, hookName = "unknown") {
 
     if (!isRunesmithChangesEnabled() || !isRunesmith) {
         if (isRunesmith) runicEntrySheets.set(sheet.actor.uuid, sheet);
-        else runicEntrySheets.delete(sheet.actor?.uuid);
+        else {
+            runicEntrySheets.delete(sheet.actor?.uuid);
+            runicEntryPresentationStates.delete(sheet.actor?.uuid);
+        }
         debugRunicEntry("Runic Entry insertion skipped.", {
             hookName,
             reason: !isRunesmithChangesEnabled() ? "runesmith-changes-disabled" : "actor-is-not-runesmith",
@@ -7282,23 +7552,48 @@ async function injectRunicEntry(sheet, html, hookName = "unknown") {
         .forEach((element) => element.remove());
 
     const entryEnabled = isRunicEntryEnabled(sheet.actor);
+    const actionRegistry = getRunicEntryActionRegistry();
     const context = {
         entryEnabled,
         canManageEntry: canManageRunicEntry(sheet.actor),
         i18n: game.i18n.translations?.[I18N_PREFIX]?.Runesmith ?? {},
     };
 
+    let viewModel = null;
     let knownRunes = null;
     let etchedRunes = [];
     let tracedRunes = [];
     let hideEmptyRunicLevels = false;
     if (entryEnabled) {
         hideEmptyRunicLevels = getHideEmptyRunicLevels();
-        knownRunes = await getKnownRunicEntryGroups(sheet.actor);
+        viewModel = await buildRunicEntryViewModel(sheet.actor, {
+            actionRegistry,
+        });
+        knownRunes = getKnownRunicEntryGroups(sheet.actor, viewModel);
         etchedRunes = await getEtchedRunesmithEntries(sheet.actor);
         tracedRunes = await getTracedRunesmithEntries(sheet.actor);
-        const etchedMaximum = getEtchedRunesMaximum(sheet.actor) ?? 0;
+        const applicationViews = new Map(
+            viewModel.applications.map((application) => [
+                application.applicationId,
+                application,
+            ])
+        );
+        const attachApplicationView = (entry) => {
+            const application = applicationViews.get(entry.applicationId) ?? null;
+            return {
+                ...entry,
+                viewModel: application,
+                configuration: application?.configuration ?? null,
+                lifecycle: application?.lifecycle ?? null,
+                status: application?.status ?? null,
+                warnings: application?.warnings ?? [],
+                actions: application?.actions ?? [],
+            };
+        };
+        etchedRunes = etchedRunes.map(attachApplicationView);
+        tracedRunes = tracedRunes.map(attachApplicationView);
         Object.assign(context, {
+            viewModel,
             classDC: getRunicEntryClassDC(sheet.actor),
             hideEmptyRunicLevels,
             canManageRepertoire: canManageRunesmithRepertoire(sheet.actor),
@@ -7319,13 +7614,13 @@ async function injectRunicEntry(sheet, html, hookName = "unknown") {
             etchedRunes,
             hasEtchedRunes: etchedRunes.length > 0,
             etchedRunesCount: localizeModule("Runesmith.etchedRunesCount", {
-                current: getEtchedRunesUsedSlots(sheet.actor.flags?.[MODULE_ID]?.runesmith?.applications?.etched),
-                maximum: etchedMaximum,
+                current: viewModel.etched.usedSlots,
+                maximum: viewModel.etched.maximum,
             }),
             tracedRunes,
             hasTracedRunes: tracedRunes.length > 0,
             tracedRunesCount: localizeModule("Runesmith.tracedRunesCount", {
-                current: tracedRunes.length,
+                current: viewModel.traced.current,
             }),
         });
     }
@@ -7410,25 +7705,63 @@ async function injectRunicEntry(sheet, html, hookName = "unknown") {
     });
     if (entryEnabled) {
         applyRunicEntryEmptyLevelVisibility(inserted, hideEmptyRunicLevels);
-        bindRunicEntryEmptyLevelToggle(inserted);
-        bindRunicEntryManageRepertoire(inserted, sheet.actor);
-        bindRunicEntryRuneInteractions(
-            inserted,
-            sheet.actor,
-            knownRunes.groups,
-            etchedRunes,
-            tracedRunes
-        );
     }
-    bindRunicEntryVisibilityControls(inserted, sheet, sheet.actor);
+    mountRunicEntryController({
+        root: inserted,
+        registry: actionRegistry,
+        context: {
+            actor: sheet.actor,
+            sheet,
+            viewModel,
+            etchedEntries: etchedRunes,
+            tracedEntries: tracedRunes,
+        },
+        loadDescription: entryEnabled
+            ? createRunicEntryDescriptionLoader(
+                sheet.actor,
+                knownRunes.groups,
+                etchedRunes,
+                tracedRunes
+            )
+            : null,
+        descriptionLabel: (expanded) => localizeModule(
+            expanded
+                ? "Runesmith.hideRuneDescription"
+                : "Runesmith.showRuneDescription"
+        ),
+        onDescriptionError: (error, { contentId }) => {
+            console.error(
+                "Oleg's QoL | Failed to load Runesmith rune description.",
+                { actorId: sheet.actor?.id, contentId, error }
+            );
+            ui.notifications.error(
+                localizeModule("Runesmith.error.descriptionLoadFailed")
+            );
+        },
+        onActionError: (error, { intent }) => {
+            console.error("Oleg's QoL | Runic Entry action failed.", {
+                actorId: sheet.actor?.id,
+                intent,
+                error,
+            });
+        },
+    });
+    if (entryEnabled) trackRunicEntryPresentationState(sheet.actor, inserted);
+    let restoredOperationState = false;
     for (const [key] of runicEntryUpdateStates) {
         if (key.startsWith(`${sheet.actor.uuid}:`)) {
-            restoreRunicEntrySheetState(
+            restoredOperationState = restoreRunicEntrySheetState(
                 sheet.actor,
                 key.slice(sheet.actor.uuid.length + 1),
                 inserted
-            );
+            ) || restoredOperationState;
         }
+    }
+    if (entryEnabled && !restoredOperationState) {
+        restoreRunicEntryPresentationState(
+            runicEntryPresentationStates.get(sheet.actor.uuid),
+            inserted
+        );
     }
 }
 
