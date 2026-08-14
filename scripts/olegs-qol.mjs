@@ -96,6 +96,11 @@ const ICHELSU_CONTENT_ID = "runesmith.rune.ichelsu";
 const ULGATUS_CONTENT_ID = "runesmith.rune.ulgatus";
 const YUDICI_CONTENT_ID = "runesmith.rune.yudici";
 const KOJASTRI_CONTENT_ID = "runesmith.rune.kojastri";
+const RUNE_SPECIFIC_CONTROLS_PILOT_CONTENT_IDS = new Set([
+    ATRYL_CONTENT_ID,
+    FEIKRIS_CONTENT_ID,
+    KOJASTRI_CONTENT_ID,
+]);
 const JURROZ_OFF_GUARD_EFFECT_ID = "JurzOffGuard0001";
 const JURROZ_OFF_GUARD_EFFECT_UUID = `Compendium.${MODULE_ID}.effects.Item.${JURROZ_OFF_GUARD_EFFECT_ID}`;
 const JURROZ_INVOCATION_EFFECT_TEMPLATE_ID = "JurrozInvOffG001";
@@ -4588,6 +4593,9 @@ function getKnownRunicEntryGroups(actor, viewModel) {
                 }),
                 canEtch: actions.get(RUNIC_ENTRY_ACTIONS.ETCH)?.enabled ?? false,
                 canTrace: actions.get(RUNIC_ENTRY_ACTIONS.TRACE)?.enabled ?? false,
+                isRuneSpecificControlsPilot: RUNE_SPECIFIC_CONTROLS_PILOT_CONTENT_IDS.has(
+                    record.contentId
+                ),
                 runeSpecificActions: getRunicEntryDescriptionActions(
                     actor,
                     record,
@@ -4995,11 +5003,11 @@ function getRunicSpecificActionAttributes(record, action) {
     return `data-olegs-qol-action="${type}" data-olegs-qol-content-id="${escapeHtml(record.contentId)}" data-olegs-qol-placement="repertoire"`;
 }
 
-function getFeikrisActionButtons({ sourceActor, bearerActor = sourceActor, record, layout = "repertoire" }) {
+function getFeikrisActionButtons({ sourceActor, bearerActor = sourceActor, record, saveMode = "dialog", layout = "repertoire" }) {
     const data = getFeikrisInvocationData(sourceActor);
     if (!data) throw new Error("Feikris invocation data is unavailable.");
     const attributes = `data-olegs-qol-source-actor-uuid="${escapeHtml(sourceActor.uuid)}" data-olegs-qol-template-actor-uuid="${escapeHtml(bearerActor.uuid)}" data-olegs-qol-rune-uuid="${escapeHtml(record.uuid)}"`;
-    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)}"><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "save")} data-olegs-qol-feikris-action="save" ${attributes}>${escapeHtml(localizeModule("Runesmith.feikrisFortitudeSaveButton", { dc: data.dc }))}</button><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "template")} data-olegs-qol-feikris-action="template" ${attributes}>${escapeHtml(localizeModule("Runesmith.feikrisEmanationButton"))}</button></div>`;
+    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)}"><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "save")} data-olegs-qol-feikris-action="save" data-olegs-qol-feikris-save-mode="${escapeHtml(saveMode)}" ${attributes}>${escapeHtml(localizeModule("Runesmith.feikrisFortitudeSaveButton", { dc: data.dc }))}</button><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "template")} data-olegs-qol-feikris-action="template" ${attributes}>${escapeHtml(localizeModule("Runesmith.feikrisEmanationButton"))}</button></div>`;
 }
 
 async function createFeikrisInvocationMessage({ sourceActor, bearerActor = sourceActor, record, placement = "repertoire", applicationId = null }) {
@@ -5060,6 +5068,12 @@ async function rollFeikrisFortitudeSave({ sourceActor }) {
     }
 }
 
+async function postFeikrisManualSaveLink({ sourceActor }) {
+    const data = getFeikrisInvocationData(sourceActor);
+    if (!data) throw new Error("Feikris invocation data is unavailable.");
+    return postManualSavingThrowLink({ sourceActor, data, type: "fortitude", basic: false });
+}
+
 async function placeFeikrisEmanation({ bearerActor }) {
     if (bearerActor?.documentName !== "Actor") throw new Error("Feikris template bearer is unavailable.");
     const bearerToken = canvas.tokens?.placeables?.find((token) => token.actor?.uuid === bearerActor.uuid) ?? null;
@@ -5097,7 +5111,7 @@ async function placeFeikrisEmanation({ bearerActor }) {
     return canvas.regions.placeRegion(source);
 }
 
-async function runFeikrisManualAction({ sourceActorUuid, bearerActorUuid, runeUuid, action }) {
+async function runFeikrisManualAction({ sourceActorUuid, bearerActorUuid, runeUuid, action, saveMode = null }) {
     if (!isRunesmithChangesEnabled() || !["save", "template"].includes(action) ||
         ![sourceActorUuid, bearerActorUuid, runeUuid].every((value) => typeof value === "string" && value)) return;
     const [sourceActor, bearerActor] = await Promise.all([fromUuid(sourceActorUuid), fromUuid(bearerActorUuid)]);
@@ -5111,8 +5125,10 @@ async function runFeikrisManualAction({ sourceActorUuid, bearerActorUuid, runeUu
         return;
     }
     try {
-        if (action === "save") await rollFeikrisFortitudeSave({ sourceActor });
-        else await placeFeikrisEmanation({ bearerActor });
+        if (action === "save") {
+            if (saveMode === "inline") await postFeikrisManualSaveLink({ sourceActor });
+            else await rollFeikrisFortitudeSave({ sourceActor });
+        } else await placeFeikrisEmanation({ bearerActor });
     } catch (error) {
         console.error("Oleg's QoL | Failed to run Feikris invocation action.", error);
         ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
@@ -5144,6 +5160,7 @@ function bindFeikrisManualActions(root) {
                 bearerActorUuid: button.dataset.olegsQolTemplateActorUuid,
                 runeUuid: button.dataset.olegsQolRuneUuid,
                 action: button.dataset.olegsQolFeikrisAction,
+                saveMode: button.dataset.olegsQolFeikrisSaveMode,
             });
         });
     });
@@ -6942,10 +6959,16 @@ function getRunicEntryActionRegistry() {
         }
         const record = runeRegistry.get(intent.contentId);
         if (record) {
+            const actions = getRunicPilotActionButtons({
+                sourceActor: context.actor,
+                record,
+                presentation: "chat-card",
+            });
             return sendRunesmithRuneCardToChat({
                 actor: context.actor,
                 record,
                 event: context.event,
+                actions,
             });
         }
     });
@@ -7079,6 +7102,7 @@ function getRunicEntryActionRegistry() {
             null,
         runeUuid: getRunicSpecificRuneUuid(intent, context),
         action: getRunicSpecificActionName(intent.type),
+        saveMode: getRunicSpecificSaveMode(intent, context, "olegsQolFeikrisSaveMode"),
     }));
     registerRunicSpecificActions(registry, RANSHU_CONTENT_ID, [
         RUNIC_ENTRY_ACTIONS.RUNE_SAVE,
@@ -7184,8 +7208,29 @@ function getRunicEntryActionRegistry() {
     return registry;
 }
 
+function getRunicPilotActionButtons({ sourceActor, record, presentation }) {
+    const layout = presentation === "chat-card" ? "rune-card" : "repertoire";
+    const saveMode = presentation === "repertoire" ? "inline" : "dialog";
+    if (record?.contentId === ATRYL_CONTENT_ID && getAtrylInvocationData(sourceActor)) {
+        return getAtrylActionButtons({ sourceActor, record, saveMode, layout });
+    }
+    if (record?.contentId === FEIKRIS_CONTENT_ID && getFeikrisInvocationData(sourceActor)) {
+        return getFeikrisActionButtons({ sourceActor, record, saveMode, layout });
+    }
+    if (record?.contentId === KOJASTRI_CONTENT_ID && getKojastriBaseInvocationData(sourceActor)) {
+        return getKojastriActionButtons({ sourceActor, record, saveMode, layout });
+    }
+    return "";
+}
+
 function getRunicEntryDescriptionActions(actor, record, descriptionKey) {
     if (descriptionKey !== record.contentId) return "";
+    const pilotActions = getRunicPilotActionButtons({
+        sourceActor: actor,
+        record,
+        presentation: "repertoire",
+    });
+    if (pilotActions) return pilotActions;
     if (record.contentId === ESVADIR_CONTENT_ID && getEsvadirInvocationData(actor)) {
         return getEsvadirActionButtons({
             sourceActor: actor,
@@ -7210,24 +7255,8 @@ function getRunicEntryDescriptionActions(actor, record, descriptionKey) {
             layout: "repertoire",
         });
     }
-    if (record.contentId === ATRYL_CONTENT_ID && getAtrylInvocationData(actor)) {
-        return getAtrylActionButtons({
-            sourceActor: actor,
-            record,
-            saveMode: "inline",
-            layout: "repertoire",
-        });
-    }
     if (record.contentId === ORALOQ_CONTENT_ID && getOraloqInvocationData(actor)) {
         return getOraloqActionButtons({
-            sourceActor: actor,
-            record,
-            saveMode: "inline",
-            layout: "repertoire",
-        });
-    }
-    if (record.contentId === KOJASTRI_CONTENT_ID && getKojastriBaseInvocationData(actor)) {
-        return getKojastriActionButtons({
             sourceActor: actor,
             record,
             saveMode: "inline",

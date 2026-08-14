@@ -85,7 +85,7 @@
                         </div>
                         <div id="{{descriptionId}}" class="olegs-qol-runic-entry__rune-description" data-olegs-qol-rune-description="{{contentId}}" hidden>
                             <div class="olegs-qol-runic-entry__description-content" data-olegs-qol-rune-description-content></div>
-                            {{#if runeSpecificActions}}<div class="olegs-qol-runic-entry__rune-specific-actions">{{{runeSpecificActions}}}</div>{{/if}}
+                            {{#if runeSpecificActions}}{{#if isRuneSpecificControlsPilot}}<section class="olegs-qol-runic-entry__rune-control-section olegs-qol-runic-entry__rune-control-section--pilot" aria-label="{{../../i18n.runeSpecificActions}}"><header class="olegs-qol-runic-entry__rune-control-header">{{../../i18n.runeSpecificActions}}</header><div class="olegs-qol-runic-entry__rune-specific-actions">{{{runeSpecificActions}}}</div></section>{{else}}<div class="olegs-qol-runic-entry__rune-specific-actions">{{{runeSpecificActions}}}</div>{{/if}}{{/if}}
                         </div>
                     </li>
                     {{/each}}

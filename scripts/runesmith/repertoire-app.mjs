@@ -137,7 +137,7 @@ export async function openRunesmithRuneSheet(record) {
     }
 }
 
-export async function sendRunesmithRuneCardToChat({ actor, record, event }) {
+export async function sendRunesmithRuneCardToChat({ actor, record, event, actions = "" }) {
     if (!record?.uuid) {
         console.error(
             "Oleg's QoL | Failed to send Runesmith rune card: record was not found.",
@@ -155,7 +155,12 @@ export async function sendRunesmithRuneCardToChat({ actor, record, event }) {
         const item = actor && document.actor?.uuid !== actor.uuid
             ? new document.constructor(document.toObject(), { parent: actor })
             : document;
-        await item.toMessage(event);
+        const message = await item.toMessage(event);
+        if (typeof actions === "string" && actions && message?.update) {
+            await message.update({
+                content: `${message.content}<section class="olegs-qol-runesmith-rune-card__actions" aria-label="${escapeHtml(localize("runeSpecificActions"))}">${actions}</section>`,
+            });
+        }
     } catch (error) {
         console.error("Oleg's QoL | Failed to send Runesmith rune card to chat.", error);
         ui.notifications.error(localize("error.sendCardFailed"));

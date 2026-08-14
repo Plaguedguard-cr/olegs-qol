@@ -196,6 +196,7 @@
     "diacriticBaseRune": "Diacritic is applied to a base rune",
     "diacritics": "Diacritics",
     "runeActions": "Rune actions",
+    "runeSpecificActions": "Actions",
     "trace": "Trace",
     "etch": "Etch",
     "invoke": "Invoke",

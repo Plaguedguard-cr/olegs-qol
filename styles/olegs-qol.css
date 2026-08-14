@@ -1615,6 +1615,25 @@
 .olegs-qol-runesmith-composite-card__diacritic { margin-top: 0.75rem; padding: 0.6rem; border-left: 4px solid var(--color-pf-primary, #7a3131); background: color-mix(in srgb, var(--bg, #222) 80%, var(--color-pf-primary, #7a3131)); }
 .olegs-qol-runesmith-composite-card__diacritic header span { display: block; font-size: var(--font-size-11, 0.8rem); }
 
+.olegs-qol-runesmith-rune-card__actions {
+    margin-top: 0.5rem;
+    padding-top: 0.4rem;
+    border-top: 1px solid color-mix(in srgb, var(--color-border-light-2, #7a7971) 70%, transparent);
+}
+
+.olegs-qol-runesmith-rune-card__actions .olegs-qol-esvadir-actions--rune-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.25rem;
+    margin: 0;
+}
+
+.olegs-qol-runesmith-rune-card__actions .olegs-qol-esvadir-action {
+    width: 100%;
+    min-height: 1.75rem;
+    margin: 0;
+}
+
 .olegs-qol-runic-entry__rune-icon:is(:hover, :focus-visible) {
     border-color: var(--color-pf-secondary);
     box-shadow: 0 0 0 1px var(--color-pf-secondary);
@@ -2199,6 +2218,42 @@
 
 .olegs-qol-runic-entry--shell .olegs-qol-runic-entry__rune-specific-actions {
     margin-top: var(--space-6, 0.375rem);
+}
+
+.olegs-qol-runic-entry--shell .olegs-qol-runic-entry__rune-control-section--pilot {
+    margin-top: var(--space-6, 0.375rem);
+    padding-top: var(--space-5, 0.3rem);
+    border-top: 1px solid color-mix(in srgb, var(--olegs-qol-rune-border) 60%, transparent);
+}
+
+.olegs-qol-runic-entry--shell .olegs-qol-runic-entry__rune-control-header {
+    margin-bottom: var(--space-3, 0.2rem);
+    color: var(--color-text-dark-secondary, #4b4a44);
+    font-size: var(--font-size-10, 0.625rem);
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+}
+
+.olegs-qol-runic-entry--shell .olegs-qol-runic-entry__rune-control-section--pilot .olegs-qol-runic-entry__rune-specific-actions {
+    margin-top: 0;
+}
+
+.olegs-qol-runic-entry--shell .olegs-qol-runic-entry__rune-control-section--pilot .olegs-qol-esvadir-actions--repertoire {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-4, 0.25rem);
+    margin: 0;
+}
+
+.olegs-qol-runic-entry--shell .olegs-qol-runic-entry__rune-control-section--pilot .olegs-qol-esvadir-actions--repertoire .olegs-qol-esvadir-action {
+    width: 100%;
+    min-height: 1.55rem;
+    margin: 0;
+    padding: 0.1rem 0.38rem;
+    font-size: var(--font-size-11, 0.6875rem);
+    line-height: 1.15;
+    text-align: center;
 }
 
 .olegs-qol-runic-entry--shell .olegs-qol-runic-entry__applications {

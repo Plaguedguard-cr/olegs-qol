@@ -196,6 +196,7 @@
     "diacriticBaseRune": "Диакритика наносится на базовую руну",
     "diacritics": "Диакритики",
     "runeActions": "Действия с руной",
+    "runeSpecificActions": "Действия",
     "trace": "Начертить",
     "etch": "Выгравировать",
     "invoke": "Воззвать",
