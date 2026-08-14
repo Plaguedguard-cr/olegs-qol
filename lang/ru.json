@@ -54,7 +54,7 @@
   },
   "Runesmith": {
     "addRunicEntry": "Добавить руническую запись",
-    "title": "Руническая запись",
+    "title": "Рунический репертуар",
     "classDcRunesmith": "КС класса Рунописец",
     "classDcValueAria": "КС класса пока недоступна",
     "manageRepertoire": "Управлять репертуаром",
@@ -122,6 +122,13 @@
     "etchedRunesCount": "Выгравированные руны: {current} / {maximum}",
     "tracedRunes": "Начертанные руны",
     "tracedRunesCount": "Начертанные руны: {current}",
+    "etchedBadge": "Выгравировано",
+    "tracedBadge": "Начертано",
+    "applicationUnavailable": "Недоступно",
+    "runeApplications": "Применения рун",
+    "applicationsRequiringAttention": "Применения, требующие внимания",
+    "tracedLifecycleCombat": "Срок отслеживается в бою",
+    "dormant": "Бездействует",
     "combatEnd": {
       "title": "Завершение боя: Traced Runes",
       "body": "Бой завершён. Очистить traced-руны, нанесённые персонажем {name}, и связанные с ними эффекты?",

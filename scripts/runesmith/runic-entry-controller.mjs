@@ -9,6 +9,12 @@ function getActionElement(root, event) {
     return action && (action === root || root.contains(action)) ? action : null;
 }
 
+function getDescriptionContentElement(description) {
+    return description?.querySelector?.(
+        "[data-olegs-qol-rune-description-content]"
+    ) ?? description;
+}
+
 export class RunicEntryController {
     #root;
     #registry;
@@ -60,6 +66,7 @@ export class RunicEntryController {
         const description = descriptionKey
             ? this.#root.querySelector(`[data-olegs-qol-rune-description="${CSS.escape(descriptionKey)}"]`)
             : null;
+        const descriptionContent = getDescriptionContentElement(description);
         if (!contentId || !(description instanceof HTMLElement) || this.#loadingDescriptions.has(descriptionKey)) {
             return null;
         }
@@ -70,7 +77,7 @@ export class RunicEntryController {
 
         const cached = this.#descriptionCache.get(descriptionKey);
         if (cached !== undefined) {
-            description.innerHTML = cached;
+            descriptionContent.innerHTML = cached;
             this.#setDescriptionExpanded(element, description, true);
             return true;
         }
@@ -82,7 +89,7 @@ export class RunicEntryController {
             if (typeof html !== "string") throw new Error("Runic Entry description loader returned invalid content.");
             this.#descriptionCache.set(descriptionKey, html);
             if (!this.#root.contains(description)) return null;
-            description.innerHTML = html;
+            descriptionContent.innerHTML = html;
             this.#setDescriptionExpanded(element, description, true);
             return true;
         } catch (error) {
@@ -93,6 +100,7 @@ export class RunicEntryController {
             element.removeAttribute("aria-busy");
         }
     }
+
 
     #setDescriptionExpanded(button, description, expanded) {
         const label = this.#descriptionLabel?.(expanded);

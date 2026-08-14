@@ -54,7 +54,7 @@
   },
   "Runesmith": {
     "addRunicEntry": "Add Runic Entry",
-    "title": "Runic Entry",
+    "title": "Runic Repertoire",
     "classDcRunesmith": "Class DC Runesmith",
     "classDcValueAria": "Class DC not yet available",
     "manageRepertoire": "Manage Repertoire",
@@ -122,6 +122,13 @@
     "etchedRunesCount": "Etched Runes: {current} / {maximum}",
     "tracedRunes": "Traced Runes",
     "tracedRunesCount": "Traced Runes: {current}",
+    "etchedBadge": "Etched",
+    "tracedBadge": "Traced",
+    "applicationUnavailable": "Unavailable",
+    "runeApplications": "Rune Applications",
+    "applicationsRequiringAttention": "Applications requiring attention",
+    "tracedLifecycleCombat": "Duration tracked in combat",
+    "dormant": "Dormant",
     "combatEnd": {
       "title": "Combat Ended: Traced Runes",
       "body": "Combat has ended. Clear the traced runes created by {name} and their linked effects?",

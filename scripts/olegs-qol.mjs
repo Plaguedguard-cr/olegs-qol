@@ -206,8 +206,6 @@ const RUNIC_ENTRY_TEMPLATE =
     `modules/${MODULE_ID}/templates/runesmith/runic-entry.hbs`;
 const runicEntryWarnings = new Set();
 const runicEntrySheets = new Map();
-const runicEntryUpdateStates = new Map();
-const runicEntryPresentationStates = new Map();
 let runicEntryActionRegistry = null;
 const tracedRuneCombatSnapshots = new Map();
 const jurrozCombatSnapshots = new Map();
@@ -4524,7 +4522,18 @@ function warnRunicEntryOnce(kind, actor, contentId, details = {}) {
     });
 }
 
-function getKnownRunicEntryGroups(actor, viewModel) {
+function groupRunicApplicationsByContentId(entries) {
+    const grouped = new Map();
+    for (const entry of entries) {
+        if (typeof entry?.contentId !== "string" || !entry.contentId) continue;
+        const current = grouped.get(entry.contentId) ?? [];
+        current.push(entry);
+        grouped.set(entry.contentId, current);
+    }
+    return grouped;
+}
+
+function getKnownRunicEntryGroups(actor, viewModel, etchedEntries = [], tracedEntries = []) {
     if (!viewModel?.registryAvailable) {
         console.error(
             "Oleg's QoL | Runesmith rune registry is unavailable for Runic Entry."
@@ -4552,6 +4561,8 @@ function getKnownRunicEntryGroups(actor, viewModel) {
         }
     }
 
+    const etchedByContentId = groupRunicApplicationsByContentId(etchedEntries);
+    const tracedByContentId = groupRunicApplicationsByContentId(tracedEntries);
     const groups = viewModel.repertoire.groups.map((group) => ({
         level: group.level,
         records: group.runes.map((viewRecord) => {
@@ -4566,6 +4577,9 @@ function getKnownRunicEntryGroups(actor, viewModel) {
             const actions = new Map(
                 viewRecord.actions.map((action) => [action.type, action])
             );
+            const etchedApplications = etchedByContentId.get(viewRecord.contentId) ?? [];
+            const tracedApplications = tracedByContentId.get(viewRecord.contentId) ?? [];
+            const applications = [...etchedApplications, ...tracedApplications];
             return {
                 ...record,
                 viewModel: viewRecord,
@@ -4590,6 +4604,20 @@ function getKnownRunicEntryGroups(actor, viewModel) {
                 }),
                 canEtch: actions.get(RUNIC_ENTRY_ACTIONS.ETCH)?.enabled ?? false,
                 canTrace: actions.get(RUNIC_ENTRY_ACTIONS.TRACE)?.enabled ?? false,
+                etchedApplications,
+                tracedApplications,
+                hasApplications: applications.length > 0,
+                requiresConfiguration: etchedApplications.some((entry) =>
+                    entry.requiresConfiguration
+                ),
+                hasUnavailableApplication: applications.some((entry) =>
+                    entry.status?.available === false
+                ),
+                runeSpecificActions: getRunicEntryDescriptionActions(
+                    actor,
+                    record,
+                    viewRecord.contentId
+                ),
                 etchUnavailableTitle: isRunesmithInActiveCombat(actor)
                     ? localizeModule("Runesmith.combatUnavailable")
                     : localizeModule("Runesmith.runeUnavailableCurrentLevel"),
@@ -4635,144 +4663,6 @@ async function refreshRunicEntryForActor(actor) {
     const sheetRoot = getApplicationElement(sheet?.element);
     if (!sheet || !sheetRoot) return;
     await injectRunicEntry(sheet, sheetRoot);
-}
-
-function getRunicEntryScroller(entry, sheetRoot = null) {
-    return entry?.closest(".spell-collections") ??
-        entry?.closest(".window-content") ??
-        sheetRoot?.querySelector?.(".window-content") ??
-        null;
-}
-
-function getRunicEntryElementIdentity(element) {
-    if (!(element instanceof HTMLElement)) return null;
-    const dataset = element.dataset;
-    return {
-        action: dataset.olegsQolAction ?? null,
-        descriptionKey: dataset.olegsQolDescriptionKey ?? null,
-        contentId: dataset.olegsQolContentId ?? null,
-        placement: dataset.olegsQolPlacement ?? dataset.olegsQolInvokePlacement ?? null,
-        applicationId: dataset.olegsQolApplicationId ?? null,
-    };
-}
-
-function getRunicEntryFocusedIdentity(entry) {
-    const element = document.activeElement;
-    if (!(element instanceof HTMLElement) || !entry?.contains(element)) return null;
-    return getRunicEntryElementIdentity(element);
-}
-
-function findRunicEntryFocusedElement(root, identity) {
-    if (!identity) return null;
-    const selectors = Object.entries({
-        "data-olegs-qol-action": identity.action,
-        "data-olegs-qol-description-key": identity.descriptionKey,
-        "data-olegs-qol-content-id": identity.contentId,
-        "data-olegs-qol-placement": identity.placement,
-        "data-olegs-qol-application-id": identity.applicationId,
-    }).filter(([, value]) => value).map(([attribute, value]) =>
-        `[${attribute}="${CSS.escape(value)}"]`
-    );
-    return selectors.length ? root.querySelector(selectors.join("")) : null;
-}
-
-function readRunicEntryPresentationState(entry, sheetRoot = null) {
-    if (!(entry instanceof HTMLElement)) return null;
-    const scroller = getRunicEntryScroller(entry, sheetRoot);
-    return {
-        scrollTop: scroller?.scrollTop ?? 0,
-        scrollLeft: scroller?.scrollLeft ?? 0,
-        expanded: [...entry.querySelectorAll(
-            '[data-olegs-qol-toggle-rune-description][aria-expanded="true"]'
-        )].map((button) => getRunicEntryElementIdentity(button)),
-        focused: getRunicEntryFocusedIdentity(entry),
-    };
-}
-
-function captureRunicEntrySheetState(actor, operationId, root = null) {
-    const sheet = runicEntrySheets.get(actor?.uuid);
-    const sheetRoot = root ?? getApplicationElement(sheet?.element);
-    if (!sheetRoot) return;
-    const entry = sheetRoot.querySelector(".olegs-qol-runic-entry");
-    const presentation = readRunicEntryPresentationState(entry, sheetRoot);
-    if (!presentation) return;
-    runicEntryPresentationStates.set(actor.uuid, presentation);
-    const state = {
-        ...presentation,
-        restoredRoots: new WeakSet(),
-    };
-    runicEntryUpdateStates.set(`${actor.uuid}:${operationId}`, state);
-    setTimeout(() => runicEntryUpdateStates.delete(`${actor.uuid}:${operationId}`), 5000);
-}
-
-function restoreRunicEntryPresentationState(state, root) {
-    if (!state || !(root instanceof HTMLElement)) return;
-    const scroller = getRunicEntryScroller(root);
-    requestAnimationFrame(() => {
-        if (!root.isConnected) return;
-        const buttons = state.expanded
-            .map((identity) => findRunicEntryFocusedElement(root, identity))
-            .filter((button) => button instanceof HTMLElement);
-        let completed = false;
-        let observer = null;
-        const finish = () => {
-            if (completed || !root.isConnected) return;
-            completed = true;
-            observer?.disconnect();
-            if (scroller) {
-                scroller.scrollTop = state.scrollTop;
-                scroller.scrollLeft = state.scrollLeft;
-            }
-            findRunicEntryFocusedElement(root, state.focused)?.focus({ preventScroll: true });
-        };
-        const descriptionsRestored = () => buttons.every((button) =>
-            button.getAttribute("aria-expanded") === "true"
-        );
-        if (!descriptionsRestored()) {
-            observer = new MutationObserver(() => {
-                if (descriptionsRestored()) finish();
-            });
-            observer.observe(root, {
-                attributes: true,
-                subtree: true,
-                attributeFilter: ["aria-expanded"],
-            });
-        }
-        buttons.forEach((button) => {
-            if (button?.getAttribute("aria-expanded") !== "true") button?.click();
-        });
-        if (descriptionsRestored()) finish();
-        else setTimeout(finish, 1500);
-    });
-}
-
-function restoreRunicEntrySheetState(actor, operationId, root) {
-    const key = `${actor?.uuid}:${operationId}`;
-    const state = runicEntryUpdateStates.get(key);
-    if (!state || !root) return false;
-    if (state.restoredRoots?.has(root)) return false;
-    state.restoredRoots?.add(root);
-    restoreRunicEntryPresentationState(state, root);
-    return true;
-}
-
-function trackRunicEntryPresentationState(actor, root) {
-    if (!actor?.uuid || !(root instanceof HTMLElement) ||
-        !root.matches(".olegs-qol-runic-entry")) return;
-    const remember = () => {
-        if (!root.isConnected) return;
-        const state = readRunicEntryPresentationState(root);
-        if (state) runicEntryPresentationStates.set(actor.uuid, state);
-    };
-    root.addEventListener("focusin", remember);
-    getRunicEntryScroller(root)?.addEventListener("scroll", remember, { passive: true });
-    const observer = new MutationObserver(remember);
-    observer.observe(root, {
-        attributes: true,
-        subtree: true,
-        attributeFilter: ["aria-expanded"],
-    });
-    if (!runicEntryPresentationStates.has(actor.uuid)) queueMicrotask(remember);
 }
 
 function confirmRunicEntryRemoval() {
@@ -6946,8 +6836,6 @@ async function runRunicEntryVisibilityAction({ enabled, confirm = false, errorKe
         if (confirm && !(await confirmRunicEntryRemoval())) return;
         if (!canManageRunicEntry(actor) || isRunicEntryEnabled(actor) === enabled) return;
 
-        const operationId = `entry-${enabled ? "add" : "remove"}-${foundry.utils.randomID()}`;
-        captureRunicEntrySheetState(actor, operationId, root);
         await actor.update(getRunicEntryFlagUpdate(enabled));
         await injectRunicEntry(sheet, getApplicationElement(sheet.element));
     } catch (error) {
@@ -7098,7 +6986,6 @@ function getRunicEntryActionRegistry() {
             actor: context.actor,
             contentId: intent.contentId,
             onChanged: refreshRunicEntryForActor,
-            onBeforeUpdate: captureRunicEntrySheetState,
         });
     });
     registry.register({
@@ -7113,7 +7000,6 @@ function getRunicEntryActionRegistry() {
             actor: context.actor,
             contentId: intent.contentId,
             onChanged: refreshRunicEntryForActor,
-            onBeforeUpdate: captureRunicEntrySheetState,
         });
     });
     registry.register({
@@ -7140,7 +7026,6 @@ function getRunicEntryActionRegistry() {
         actor: context.actor,
         applicationId: intent.applicationId,
         onChanged: refreshRunicEntryForActor,
-        onBeforeUpdate: captureRunicEntrySheetState,
     }));
     registry.register({
         type: RUNIC_ENTRY_ACTIONS.ATTACH_DIACRITIC,
@@ -7152,7 +7037,6 @@ function getRunicEntryActionRegistry() {
         actor: context.actor,
         baseApplicationId: intent.applicationId,
         onChanged: refreshRunicEntryForActor,
-        onBeforeUpdate: captureRunicEntrySheetState,
     }));
     registry.register({
         type: RUNIC_ENTRY_ACTIONS.REPLACE_DIACRITIC,
@@ -7165,7 +7049,6 @@ function getRunicEntryActionRegistry() {
             actor: context.actor,
             baseApplicationId: intent.applicationId,
             onChanged: refreshRunicEntryForActor,
-            onBeforeUpdate: captureRunicEntrySheetState,
         };
         return intent.placement === "traced"
             ? replaceTracedRunesmithDiacritic(options)
@@ -7182,7 +7065,6 @@ function getRunicEntryActionRegistry() {
             actor: context.actor,
             baseApplicationId: intent.applicationId,
             onChanged: refreshRunicEntryForActor,
-            onBeforeUpdate: captureRunicEntrySheetState,
         };
         return intent.placement === "traced"
             ? removeTracedRunesmithDiacritic(options)
@@ -7199,14 +7081,12 @@ function getRunicEntryActionRegistry() {
                 actor: context.actor,
                 applicationId: intent.applicationId,
                 onChanged: refreshRunicEntryForActor,
-                onBeforeUpdate: captureRunicEntrySheetState,
             });
         }
         const result = await removeEtchedRunesmithApplicationAndEffect({
             actor: context.actor,
             applicationId: intent.applicationId,
             onChanged: refreshRunicEntryForActor,
-            onBeforeUpdate: captureRunicEntrySheetState,
         });
         if (!result?.ok) {
             ui.notifications.error(localizeModule("Runesmith.passiveEffects.syncFailed"));
@@ -7466,8 +7346,7 @@ function createRunicEntryDescriptionLoader(
             combinedDescription += `<section class="olegs-qol-runic-entry__diacritic-description"><header><img src="${escapeHtml(diacritic.img)}" alt=""><strong>${escapeHtml(localizeModule("Runesmith.diacriticLabel"))}: ${escapeHtml(diacritic.name)}</strong><span>${escapeHtml(localizeModule("Runesmith.diacriticType"))}</span></header><div>${enrichedDiacriticDescription}</div></section>`;
         }
 
-        return combinedDescription +
-            getRunicEntryDescriptionActions(actor, record, descriptionKey);
+        return combinedDescription;
     };
 }
 
@@ -7523,7 +7402,6 @@ async function injectRunicEntry(sheet, html, hookName = "unknown") {
         if (isRunesmith) runicEntrySheets.set(sheet.actor.uuid, sheet);
         else {
             runicEntrySheets.delete(sheet.actor?.uuid);
-            runicEntryPresentationStates.delete(sheet.actor?.uuid);
         }
         debugRunicEntry("Runic Entry insertion skipped.", {
             hookName,
@@ -7569,7 +7447,6 @@ async function injectRunicEntry(sheet, html, hookName = "unknown") {
         viewModel = await buildRunicEntryViewModel(sheet.actor, {
             actionRegistry,
         });
-        knownRunes = getKnownRunicEntryGroups(sheet.actor, viewModel);
         etchedRunes = await getEtchedRunesmithEntries(sheet.actor);
         tracedRunes = await getTracedRunesmithEntries(sheet.actor);
         const applicationViews = new Map(
@@ -7583,15 +7460,33 @@ async function injectRunicEntry(sheet, html, hookName = "unknown") {
             return {
                 ...entry,
                 viewModel: application,
+                placement: application?.placement ?? null,
                 configuration: application?.configuration ?? null,
                 lifecycle: application?.lifecycle ?? null,
                 status: application?.status ?? null,
                 warnings: application?.warnings ?? [],
                 actions: application?.actions ?? [],
+                lifecycleLabel: application?.placement === "traced"
+                    ? application.lifecycle?.mode === "combat"
+                        ? localizeModule("Runesmith.tracedLifecycleCombat")
+                        : localizeModule("Runesmith.tracedExpiryManual")
+                    : null,
+                isDormant: entry.contentId === "runesmith.rune.ulgatus" &&
+                    entry.options?.ulgatusState === "cooldown",
             };
         };
         etchedRunes = etchedRunes.map(attachApplicationView);
         tracedRunes = tracedRunes.map(attachApplicationView);
+        knownRunes = getKnownRunicEntryGroups(
+            sheet.actor,
+            viewModel,
+            etchedRunes,
+            tracedRunes
+        );
+        const knownContentIds = new Set(viewModel.repertoire.knownContentIds);
+        const attentionApplications = [...etchedRunes, ...tracedRunes].filter(
+            (entry) => !knownContentIds.has(entry.contentId)
+        );
         Object.assign(context, {
             viewModel,
             classDC: getRunicEntryClassDC(sheet.actor),
@@ -7617,11 +7512,15 @@ async function injectRunicEntry(sheet, html, hookName = "unknown") {
                 current: viewModel.etched.usedSlots,
                 maximum: viewModel.etched.maximum,
             }),
+            etchedRunesCurrent: viewModel.etched.usedSlots,
+            etchedRunesMaximum: viewModel.etched.maximum,
             tracedRunes,
             hasTracedRunes: tracedRunes.length > 0,
             tracedRunesCount: localizeModule("Runesmith.tracedRunesCount", {
                 current: viewModel.traced.current,
             }),
+            attentionApplications,
+            hasAttentionApplications: attentionApplications.length > 0,
         });
     }
 
@@ -7746,23 +7645,6 @@ async function injectRunicEntry(sheet, html, hookName = "unknown") {
             });
         },
     });
-    if (entryEnabled) trackRunicEntryPresentationState(sheet.actor, inserted);
-    let restoredOperationState = false;
-    for (const [key] of runicEntryUpdateStates) {
-        if (key.startsWith(`${sheet.actor.uuid}:`)) {
-            restoredOperationState = restoreRunicEntrySheetState(
-                sheet.actor,
-                key.slice(sheet.actor.uuid.length + 1),
-                inserted
-            ) || restoredOperationState;
-        }
-    }
-    if (entryEnabled && !restoredOperationState) {
-        restoreRunicEntryPresentationState(
-            runicEntryPresentationStates.get(sheet.actor.uuid),
-            inserted
-        );
-    }
 }
 
 function registerRunicEntrySheetHook() {
