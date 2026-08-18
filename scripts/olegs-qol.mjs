@@ -61,6 +61,7 @@ import {
 } from "./runesmith/runic-entry-action-registry.mjs";
 import { mountRunicEntryController } from "./runesmith/runic-entry-controller.mjs";
 import { buildRunicEntryViewModel } from "./runesmith/runic-entry-view-model.mjs";
+import { openQuickDamage } from "./quick-damage/quick-damage-app.mjs";
 
 const MODULE_ID = "olegs-qol";
 const MODULE_TITLE = "Oleg's QoL";
@@ -96,10 +97,14 @@ const ICHELSU_CONTENT_ID = "runesmith.rune.ichelsu";
 const ULGATUS_CONTENT_ID = "runesmith.rune.ulgatus";
 const YUDICI_CONTENT_ID = "runesmith.rune.yudici";
 const KOJASTRI_CONTENT_ID = "runesmith.rune.kojastri";
-const RUNE_SPECIFIC_CONTROLS_PILOT_CONTENT_IDS = new Set([
+const RUNE_SPECIFIC_ACTIONS_CONTENT_IDS = new Set([
     ATRYL_CONTENT_ID,
     FEIKRIS_CONTENT_ID,
     KOJASTRI_CONTENT_ID,
+    RANSHU_CONTENT_ID,
+    CAMONICA_CONTENT_ID,
+    ORALOQ_CONTENT_ID,
+    THULLAX_CONTENT_ID,
 ]);
 const JURROZ_OFF_GUARD_EFFECT_ID = "JurzOffGuard0001";
 const JURROZ_OFF_GUARD_EFFECT_UUID = `Compendium.${MODULE_ID}.effects.Item.${JURROZ_OFF_GUARD_EFFECT_ID}`;
@@ -380,6 +385,9 @@ const SKILL_NOTEBOOK_AUTOMATED_FLAG =
     "skillNotebookAutomated";
 const SKILL_NOTEBOOK_DATA_VERSION = 1;
 const SKILL_NOTEBOOK_AUTOMATED_DATA_VERSION = 2;
+const QUICK_DAMAGE_MACRO_NAME = "Quick Damage";
+const QUICK_DAMAGE_MACRO_ID = "QuickDmgMacro001";
+const QUICK_DAMAGE_ICON = `modules/${MODULE_ID}/assets/quick-damage.svg`;
 const SKILL_NOTEBOOK_SAVE_DELAY_MS = 300;
 const SKILL_NOTEBOOK_LORE_NAME_DELAY_MS = 450;
 const SKILL_NOTEBOOK_SKILLS = Object.freeze([
@@ -4593,7 +4601,7 @@ function getKnownRunicEntryGroups(actor, viewModel) {
                 }),
                 canEtch: actions.get(RUNIC_ENTRY_ACTIONS.ETCH)?.enabled ?? false,
                 canTrace: actions.get(RUNIC_ENTRY_ACTIONS.TRACE)?.enabled ?? false,
-                isRuneSpecificControlsPilot: RUNE_SPECIFIC_CONTROLS_PILOT_CONTENT_IDS.has(
+                isRuneSpecificControlsPilot: RUNE_SPECIFIC_ACTIONS_CONTENT_IDS.has(
                     record.contentId
                 ),
                 runeSpecificActions: getRunicEntryDescriptionActions(
@@ -6125,7 +6133,27 @@ async function openThullaxSaveDialog({ sourceActor, targetActor = null, invocati
     }
 }
 
-async function openThullaxDamageDialog({ sourceActor, root }) {
+async function addThullaxPersistentAcidToDamageDialog({ existingWindows, data }) {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve));
+        const dialog = Object.values(ui.windows ?? {}).find((application) => !existingWindows.has(application) && application?.formulaData?.base && application?.context?.type === "damage-roll");
+        if (!dialog) continue;
+        dialog.formulaData.modifiers.push(new game.pf2e.Modifier({
+            label: localizeModule("Runesmith.thullaxPersistentDamage", { value: data.scaling }),
+            slug: "thullax-persistent-acid",
+            modifier: data.scaling,
+            type: "untyped",
+            damageType: "acid",
+            damageCategory: "persistent",
+            enabled: false,
+            ignored: true,
+        }));
+        dialog.render(false);
+        return;
+    }
+}
+
+async function openThullaxDamageDialog({ sourceActor, root, includePersistent = false }) {
     const data = getThullaxInvocationData(sourceActor);
     if (!data || !(root instanceof HTMLElement)) throw new Error("Thullax damage dialog is unavailable.");
     const enriched = await TextEditor.enrichHTML(`@Damage[${data.formula}|baseFormula:${data.formula}|immutable:true]`, { relativeTo: sourceActor, rollData: sourceActor.getRollData?.() ?? {} });
@@ -6133,7 +6161,12 @@ async function openThullaxDamageDialog({ sourceActor, root }) {
     const link = container.querySelector("a[data-damage-roll]");
     if (!(link instanceof HTMLElement)) throw new Error("PF2e damage link is unavailable.");
     link.classList.add("olegs-qol-esvadir-hidden-roll"); root.append(link);
-    try { await TextEditor._onClickInlineRoll({ target: link, ctrlKey: false, metaKey: false, shiftKey: !game.user?.settings?.showDamageDialogs }); }
+    try {
+        const existingWindows = new Set(Object.values(ui.windows ?? {}));
+        const roll = TextEditor._onClickInlineRoll({ target: link, ctrlKey: false, metaKey: false, shiftKey: !game.user?.settings?.showDamageDialogs });
+        if (includePersistent) await addThullaxPersistentAcidToDamageDialog({ existingWindows, data });
+        await roll;
+    }
     finally { link.remove(); }
 }
 
@@ -6147,7 +6180,7 @@ async function runThullaxManualAction({ sourceActorUuid, runeUuid, action, saveM
         const message = invocationId ? game.messages?.contents?.find((entry) => entry?.flags?.[MODULE_ID]?.[THULLAX_INVOCATION_FLAG]?.invocationId === invocationId) : null;
         const invocation = message?.flags?.[MODULE_ID]?.[THULLAX_INVOCATION_FLAG] ?? null;
         if (invocation && (invocation.sourceActorUuid !== sourceActor.uuid || invocation.runeUuid !== record.uuid || invocation.processed)) throw new Error("Thullax invocation is unavailable.");
-        if (action === "damage") await openThullaxDamageDialog({ sourceActor, root });
+        if (action === "damage") await openThullaxDamageDialog({ sourceActor, root, includePersistent: !invocationId });
         else if (saveMode === "inline") await postThullaxManualSaveLink({ sourceActor });
         else await openThullaxSaveDialog({ sourceActor, targetActor: invocation?.targetActorUuid ? await fromUuid(invocation.targetActorUuid) : null, invocationId });
     } catch (error) { console.error("Oleg's QoL | Failed to run Thullax invocation action.", error); ui.notifications.error(localizeModule("Runesmith.error.invokeFailed")); }
@@ -6959,7 +6992,7 @@ function getRunicEntryActionRegistry() {
         }
         const record = runeRegistry.get(intent.contentId);
         if (record) {
-            const actions = getRunicPilotActionButtons({
+            const actions = getRunicActionButtons({
                 sourceActor: context.actor,
                 record,
                 presentation: "chat-card",
@@ -7208,7 +7241,7 @@ function getRunicEntryActionRegistry() {
     return registry;
 }
 
-function getRunicPilotActionButtons({ sourceActor, record, presentation }) {
+function getRunicActionButtons({ sourceActor, record, presentation }) {
     const layout = presentation === "chat-card" ? "rune-card" : "repertoire";
     const saveMode = presentation === "repertoire" ? "inline" : "dialog";
     if (record?.contentId === ATRYL_CONTENT_ID && getAtrylInvocationData(sourceActor)) {
@@ -7220,12 +7253,24 @@ function getRunicPilotActionButtons({ sourceActor, record, presentation }) {
     if (record?.contentId === KOJASTRI_CONTENT_ID && getKojastriBaseInvocationData(sourceActor)) {
         return getKojastriActionButtons({ sourceActor, record, saveMode, layout });
     }
+    if (record?.contentId === RANSHU_CONTENT_ID && getRanshuInvocationData(sourceActor)) {
+        return getRanshuActionButtons({ sourceActor, record, saveMode, layout });
+    }
+    if (record?.contentId === CAMONICA_CONTENT_ID && getCamonicaInvocationData(sourceActor)) {
+        return getCamonicaActionButtons({ sourceActor, record, saveMode, layout });
+    }
+    if (record?.contentId === ORALOQ_CONTENT_ID && getOraloqInvocationData(sourceActor)) {
+        return getOraloqActionButtons({ sourceActor, record, saveMode, layout });
+    }
+    if (record?.contentId === THULLAX_CONTENT_ID && getThullaxInvocationData(sourceActor)) {
+        return getThullaxActionButtons({ sourceActor, record, saveMode, layout });
+    }
     return "";
 }
 
 function getRunicEntryDescriptionActions(actor, record, descriptionKey) {
     if (descriptionKey !== record.contentId) return "";
-    const pilotActions = getRunicPilotActionButtons({
+    const pilotActions = getRunicActionButtons({
         sourceActor: actor,
         record,
         presentation: "repertoire",
@@ -7233,38 +7278,6 @@ function getRunicEntryDescriptionActions(actor, record, descriptionKey) {
     if (pilotActions) return pilotActions;
     if (record.contentId === ESVADIR_CONTENT_ID && getEsvadirInvocationData(actor)) {
         return getEsvadirActionButtons({
-            sourceActor: actor,
-            record,
-            saveMode: "inline",
-            layout: "repertoire",
-        });
-    }
-    if (record.contentId === RANSHU_CONTENT_ID && getRanshuInvocationData(actor)) {
-        return getRanshuActionButtons({
-            sourceActor: actor,
-            record,
-            saveMode: "inline",
-            layout: "repertoire",
-        });
-    }
-    if (record.contentId === CAMONICA_CONTENT_ID && getCamonicaInvocationData(actor)) {
-        return getCamonicaActionButtons({
-            sourceActor: actor,
-            record,
-            saveMode: "inline",
-            layout: "repertoire",
-        });
-    }
-    if (record.contentId === ORALOQ_CONTENT_ID && getOraloqInvocationData(actor)) {
-        return getOraloqActionButtons({
-            sourceActor: actor,
-            record,
-            saveMode: "inline",
-            layout: "repertoire",
-        });
-    }
-    if (record.contentId === THULLAX_CONTENT_ID && getThullaxInvocationData(actor)) {
-        return getThullaxActionButtons({
             sourceActor: actor,
             record,
             saveMode: "inline",
@@ -10610,6 +10623,7 @@ Hooks.once("ready", async () => {
             openCombatActions,
             openSkillNotebook,
             openSkillNotebookAutomated,
+            openQuickDamage,
             handleTelekineticManeuverMessage,
             handleBloodspraySavingThrowMessage,
             localize: localizeModule,
@@ -10617,11 +10631,16 @@ Hooks.once("ready", async () => {
         };
     }
 
+    // Macro restoration is independent of automation wrappers. Keep the
+    // standalone utility available even if an unrelated PF2e wrapper fails.
+    if (game.user.isGM && (!game.users.activeGM || game.users.activeGM === game.user)) {
+        await ensureMacroCompendium();
+    }
+
     installApplyDamageWrapper();
 
     if (game.user.isGM && (!game.users.activeGM || game.users.activeGM === game.user)) {
         await ensureEffectCompendium();
-        await ensureMacroCompendium();
         await removeLegacyMacro();
         await removeLegacyWhispersWorldMacro();
         await rebuildGuidingShotActivationRegistry();
@@ -18330,6 +18349,7 @@ async function ensureMacroCompendium() {
         getCombatActionsMacroSource(),
         getSkillNotebookMacroSource(),
         getSkillNotebookAutomatedMacroSource(),
+        getQuickDamageMacroSource(),
     ];
 
     const index = await pack.getIndex();
@@ -20447,6 +20467,21 @@ function getJurrozOffGuardEffectSource() {
             tokenIcon: { show: false }, unidentified: false, fromSpell: false, badge: null, context: null,
         },
         flags: { [MODULE_ID]: { jurrozOffGuardTemplate: { feature: JURROZ_CONTENT_ID } } },
+    };
+}
+
+function getQuickDamageMacroSource() {
+    return {
+        _id: QUICK_DAMAGE_MACRO_ID,
+        name: QUICK_DAMAGE_MACRO_NAME,
+        type: "script",
+        img: QUICK_DAMAGE_ICON,
+        command: `game.modules.get("${MODULE_ID}")?.api?.openQuickDamage();`,
+        scope: "global",
+        ownership: {
+            default: CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER,
+        },
+        flags: {},
     };
 }
 

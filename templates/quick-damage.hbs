@@ -1,0 +1,31 @@
+<form class="olegs-qol-quick-damage__form olegs-qol-quick-damage__form--component-{{componentIndex}}" autocomplete="off">
+    <nav class="olegs-qol-quick-damage__components" aria-label="{{i18n.dice}}">
+        {{#each components}}
+        <button type="button" class="olegs-qol-quick-damage__component {{#if active}}is-active{{/if}}" data-quick-damage-component="{{index}}">{{label}}</button>
+        {{/each}}
+    </nav>
+    <section class="olegs-qol-quick-damage__dice" aria-label="{{i18n.dice}}">
+        {{#each dice}}
+        <button type="button" class="olegs-qol-quick-damage__die {{#if selected}}is-selected{{/if}}" data-quick-damage-die="{{die}}" aria-label="d{{die}}">
+            <span class="olegs-qol-quick-damage__die-count">{{count}}</span><span>d{{die}}</span>
+        </button>
+        {{/each}}
+    </section>
+    <div class="olegs-qol-quick-damage__options">
+        <label><span>{{i18n.bonus}}</span><input type="number" step="1" value="{{component.bonus}}" data-quick-damage-bonus></label>
+        <label class="olegs-qol-quick-damage__persistent"><input type="checkbox" {{#if component.persistent}}checked{{/if}} data-quick-damage-persistent><span>{{i18n.persistent}}</span></label>
+    </div>
+    <div class="olegs-qol-quick-damage__types">
+        {{#each groups}}
+        <section class="olegs-qol-quick-damage__type-group">
+            <h3>{{label}}</h3>
+            <div class="olegs-qol-quick-damage__type-buttons">
+                {{#each types}}
+                <button type="button" class="olegs-qol-quick-damage__type {{#if selected}}is-selected{{/if}}" data-quick-damage-type="{{slug}}">{{label}}</button>
+                {{/each}}
+            </div>
+        </section>
+        {{/each}}
+    </div>
+    <footer><button type="submit" class="default">{{i18n.roll}}</button></footer>
+</form>

@@ -778,6 +778,25 @@
       "rank": "Spell Rank",
       "apply": "Apply Effect"
     }
+  },
+  "QuickDamage": {
+    "title": "Quick Damage",
+    "component": "Type {number}",
+    "dice": "Dice",
+    "bonus": "Bonus",
+    "persistent": "Persistent Damage",
+    "roll": "Damage",
+    "category": {
+      "physical": "Physical",
+      "elemental": "Elemental",
+      "other": "Other"
+    },
+    "error": {
+      "empty": "Add dice or a bonus to at least one damage type.",
+      "damageTypeRequired": "Choose a damage type for Type {number}.",
+      "damageRollUnavailable": "The PF2e Damage Roll class is unavailable.",
+      "rollFailed": "Quick Damage could not create the damage roll."
+    }
   }
   }
 }

@@ -778,6 +778,25 @@
       "rank": "Ранг заклинания",
       "apply": "Наложить эффект"
     }
+  },
+  "QuickDamage": {
+    "title": "Быстрый урон",
+    "component": "Тип {number}",
+    "dice": "Кубики",
+    "bonus": "Бонус",
+    "persistent": "Продолжительный урон",
+    "roll": "Урон",
+    "category": {
+      "physical": "Физический",
+      "elemental": "Элементальный",
+      "other": "Прочий"
+    },
+    "error": {
+      "empty": "Добавьте кубики или бонус хотя бы к одному типу урона.",
+      "damageTypeRequired": "Выберите тип урона для Типа {number}.",
+      "damageRollUnavailable": "Класс PF2e Damage Roll недоступен.",
+      "rollFailed": "Не удалось создать бросок быстрого урона."
+    }
   }
   }
 }
