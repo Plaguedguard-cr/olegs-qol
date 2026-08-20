@@ -149,3 +149,12 @@ Restore/remove only technical Foundry pack churn; never discard real source/loca
 Stage files explicitly; never use git add ..
 
 Before committing, check git diff --cached --check, git diff --cached --stat, and git status --short.
+
+### Runesmith chat action layout
+
+For all Runesmith chat surfaces, including rune cards, Invoke cards, reminder cards, and similar action cards:
+
+- When a card contains multiple functional action buttons, render them vertically.
+- Each action button must occupy its own row and use the full available width.
+- Do not render action pairs or groups horizontally (for example, Save + Damage or Save + Invoke Damage).
+- This is the default Runesmith chat UI behavior and must be applied through shared presentation/CSS where possible, not configured separately for individual runes.
