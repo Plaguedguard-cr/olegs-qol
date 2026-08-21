@@ -2,6 +2,7 @@ import { runeRegistry } from "./rune-registry.mjs";
 import { getRunesmithCharacterLevel } from "./repertoire-app.mjs";
 import { getPreparedUnarmedStrikes, matchesEtchDamageRequirement } from "./etched-runes.mjs";
 import { getEtchTargetProfile } from "./etch-target-profiles.mjs";
+import { getRunesmithApplicationIcon, validAttachedDiacritic } from "./diacritic-compatibility.mjs";
 
 const MODULE_ID = "olegs-qol";
 const FLAG_KEY = "passiveRuneEffect";
@@ -43,6 +44,21 @@ const SUPPORTED_CONTENT_IDS = new Set([
     "runesmith.rune.zohk",
 ]);
 const KOJASTRI_ENERGY_TYPES = new Set(["cold", "electricity", "fire"]);
+const SANCTIFIED_DIACRITIC_EFFECTS = Object.freeze({
+    "runesmith.diacritic.inth": Object.freeze({ bearerTrait: "holy", damageTrait: "unholy" }),
+    "runesmith.diacritic.sar": Object.freeze({ bearerTrait: "unholy", damageTrait: "holy" }),
+});
+const PF2E_ENFEEBLED_CONDITION_UUID = "Compendium.pf2e.conditionitems.Item.MIRkyAjyBeXivMa7";
+
+export function getApplicationEffectTraits(application) {
+    const diacriticTrait = validAttachedDiacritic(application?.diacritic)
+        ? SANCTIFIED_DIACRITIC_EFFECTS[application.diacritic.contentId]?.damageTrait ?? null
+        : null;
+    return [
+        ...(application?.contentId === "runesmith.rune.kojastri" ? [getKojastriEnergyType(application)].filter(Boolean) : []),
+        ...[diacriticTrait].filter(Boolean),
+    ];
+}
 
 function isRunesmithChangesEnabled() {
     try {
@@ -91,9 +107,14 @@ function isLegacyTilusSourceSideEffect(actor, effect, sourceActor) {
     return flags?.contentId === "runesmith.rune.tilus" && flags?.sourceActorUuid === sourceActor?.uuid && actor?.uuid === sourceActor?.uuid;
 }
 
+function hasSanctifiedDiacritic(application) {
+    return validAttachedDiacritic(application?.diacritic) &&
+        Object.hasOwn(SANCTIFIED_DIACRITIC_EFFECTS, application.diacritic.contentId);
+}
+
 function isSupportedApplication(application) {
     return isObject(application) && typeof application.applicationId === "string" &&
-        SUPPORTED_CONTENT_IDS.has(application.contentId);
+        (SUPPORTED_CONTENT_IDS.has(application.contentId) || hasSanctifiedDiacritic(application));
 }
 
 function getRunesmithLevel(actor) {
@@ -190,7 +211,16 @@ async function resolveUuid(uuid) {
 }
 
 async function resolveCarrier(application) {
-    if (!isSupportedApplication(application) || application.targetKind === "custom") return null;
+    if (!isSupportedApplication(application)) return null;
+
+    // Inth-/Sar- apply to the bearer of every compatible base rune, including
+    // a rune that otherwise has no passive Effect implementation.
+    if (hasSanctifiedDiacritic(application)) {
+        const actor = await resolveUuid(application.bearerActorUuid);
+        return actor?.documentName === "Actor" ? { actor, item: null, strike: null } : null;
+    }
+
+    if (application.targetKind === "custom") return null;
 
     if (application.targetKind === "creature") {
         if (![
@@ -516,7 +546,7 @@ export function getCamonicaPassiveDescription(sourceActor, localize) {
     });
 }
 
-function buildRules(application, sourceActor, carrier) {
+function buildBaseRules(application, sourceActor, carrier) {
     const configuration = getPassiveConfiguration(application, carrier.actor);
     switch (application.contentId) {
         case "runesmith.rune.astillu":
@@ -710,6 +740,29 @@ function buildRules(application, sourceActor, carrier) {
     }
 }
 
+function getSanctifiedDiacriticEnfeebledRule(application, carrier) {
+    const definition = validAttachedDiacritic(application?.diacritic)
+        ? SANCTIFIED_DIACRITIC_EFFECTS[application.diacritic.contentId]
+        : null;
+    const traits = carrier?.actor?.system?.traits?.value;
+    if (!definition || !Array.isArray(traits) || !traits.includes(definition.bearerTrait)) return [];
+    return [{
+        key: "GrantItem",
+        uuid: PF2E_ENFEEBLED_CONDITION_UUID,
+        flag: "sanctifiedDiacriticEnfeebled",
+        allowDuplicate: true,
+        alterations: [{ mode: "override", property: "badge-value", value: 2 }],
+        onDeleteActions: { grantee: "cascade", granter: "cascade" },
+    }];
+}
+
+function buildRules(application, sourceActor, carrier) {
+    return [
+        ...getSanctifiedDiacriticEnfeebledRule(application, carrier),
+        ...buildBaseRules(application, sourceActor, carrier),
+    ];
+}
+
 function buildDescription(application, sourceActor, carrier, localize) {
     const configuration = getPassiveConfiguration(application, carrier.actor);
     switch (application.contentId) {
@@ -840,9 +893,9 @@ function buildEffectSource({ sourceActor, application, carrier, record, localize
         ...(carrier.strike ? { strikeId: application.strikeId } : {}),
     };
     return {
-        name: localize(nameKey),
+        name: nameKey ? localize(nameKey) : record.name,
         type: "effect",
-        img: record.img,
+        img: getRunesmithApplicationIcon(record, application.diacritic),
         system: {
             description: {
                 value: buildDescription(application, sourceActor, carrier, localize),
@@ -851,7 +904,7 @@ function buildEffectSource({ sourceActor, application, carrier, record, localize
             rules: buildRules(application, sourceActor, carrier),
             slug: `effect-${application.contentId.replaceAll(".", "-")}`,
             level: { value: 1 },
-            traits: { value: application.contentId === "runesmith.rune.kojastri" ? [getKojastriEnergyType(application)].filter(Boolean) : [], otherTags: [] },
+            traits: { value: getApplicationEffectTraits(application), otherTags: [] },
             duration: ulgatusState === "cooldown"
                 ? { value: 10, unit: "minutes", expiry: null, sustained: false }
                 : { value: -1, unit: "unlimited", expiry: null, sustained: false },
@@ -896,6 +949,22 @@ function comparableEffect(effectOrSource) {
 
 function effectMatches(effect, source) {
     return JSON.stringify(comparableEffect(effect)) === JSON.stringify(comparableEffect(source));
+}
+
+function hasSanctifiedDiacriticGrant(effectOrSource) {
+    const rules = effectOrSource?.system?.rules ?? [];
+    return Array.isArray(rules) && rules.some((rule) =>
+        rule?.key === "GrantItem" && rule?.flag === "sanctifiedDiacriticEnfeebled"
+    );
+}
+
+function requiresSanctifiedDiacriticGrantRecreation(actor, effect, source) {
+    const currentHasGrant = hasSanctifiedDiacriticGrant(effect);
+    const desiredHasGrant = hasSanctifiedDiacriticGrant(source);
+    if (currentHasGrant !== desiredHasGrant) return true;
+    if (!desiredHasGrant) return false;
+    const grantedId = effect?.flags?.pf2e?.itemGrants?.sanctifiedDiacriticEnfeebled?.id;
+    return typeof grantedId !== "string" || !actor?.items?.has?.(grantedId);
 }
 
 function getAllPassiveEffects() {
@@ -965,7 +1034,12 @@ async function buildSynchronizationPlan(sourceActor, applicationId, localize) {
             continue;
         }
         seen.add(effectKey);
-        if (!effectMatches(effect, target.source)) planOperation(operations, "update", actor, effect, target.source);
+        if (requiresSanctifiedDiacriticGrantRecreation(actor, effect, target.source)) {
+            planOperation(operations, "delete", actor, effect);
+            planOperation(operations, "create", target.actor, null, target.source);
+        } else if (!effectMatches(effect, target.source)) {
+            planOperation(operations, "update", actor, effect, target.source);
+        }
     }
     for (const [effectKey, target] of desired) {
         if (!seen.has(effectKey)) planOperation(operations, "create", target.actor, null, target.source);

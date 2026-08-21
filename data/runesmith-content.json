@@ -74,7 +74,7 @@
         },
         "category": "class",
         "description": {
-          "value": "<p><strong>Usage</strong> drawn on a creature or object</p><p><strong>Traced Benefit</strong> This rune is often placed on a stone in a hearth, its power ensuring the stone remains warm through the night. The bearer’s fire resistance, if any, is reduced by 5. Its immunities are unaffected.</p><p><strong>Invocation</strong> The bearer takes 1d8 fire damage with a basic Fortitude save. On a critical failure, it's also dazzled for 1 round.</p><p><strong>Level (+2)</strong> The reduction in fire resistance increases by 1, and the damage of the invocation increases by 1d8.</p>"
+          "value": "<p><strong>Usage</strong> drawn on a creature or object</p><p><strong>Traced Benefit</strong> This rune is often placed on a stone in a hearth, its power ensuring the stone remains warm through the night. The bearer’s fire resistance, if any, is reduced by 5. Its immunities are unaffected.</p><p><strong>Invocation</strong> The bearer takes 1d8 fire damage with a basic Fortitude save. On a critical failure, it's also @UUID[Compendium.pf2e.conditionitems.Item.TkIyaNPgTZFBCCuh]{Dazzled} for 1 round.</p><p><strong>Level (+2)</strong> The reduction in fire resistance increases by 1, and the damage of the invocation increases by 1d8.</p>"
         },
         "level": {
           "value": 1
@@ -227,7 +227,7 @@
         },
         "category": "class",
         "description": {
-          "value": "<p><strong>Usage</strong> drawn on a willing creature</p><p><strong>Traced</strong> This scratched rune reminds the bearer to stand strong against fear when near allies. As long as the rune-bearer is within 10 feet of one of its allies, whenever it would reduce its frightened condition by 1, it instead reduces it by 2.</p><p><strong>Invocation</strong> The essence of the rune is released outward, easing the minds of others. Each ally of the rune-bearer within a 10-foot emanation reduces their frightened condition by 2.</p>"
+          "value": "<p><strong>Usage</strong> drawn on a willing creature</p><p><strong>Traced</strong> This scratched rune reminds the bearer to stand strong against fear when near allies. As long as the rune-bearer is within 10 feet of one of its allies, whenever it would reduce its @UUID[Compendium.pf2e.conditionitems.Item.TBSHQspnbcqxsmjL]{Frightened} condition by 1, it instead reduces it by 2.</p><p><strong>Invocation</strong> The essence of the rune is released outward, easing the minds of others. Each ally of the rune-bearer within a 10-foot emanation reduces their @UUID[Compendium.pf2e.conditionitems.Item.TBSHQspnbcqxsmjL]{Frightened} condition by 2.</p>"
         },
         "level": {
           "value": 1
@@ -279,7 +279,7 @@
         },
         "category": "class",
         "description": {
-          "value": "<p><strong>Usage</strong> drawn on a creature</p><p><strong>Traced</strong> This rune of looping swirls is difficult to look straight at and stirs up a psychic cacophony in a foe's mind. The first time each round the rune-bearer takes an action with the concentrate trait, the turmoil increases, dealing it 2 mental damage.</p><p><strong>Invocation</strong> The cacophony fragments and expands rapidly in a mental explosion, dealing 1d4 mental damage to the rune- bearer with a basic Will save. On a failure, the rune-bearer is stupefied 1 for 1 round (or stupefied 2 on a critical failure).</p><p>Level (+2) The damage from the mental turmoil increases by 1 and the damage of the invocation increases by 1d4.</p>"
+          "value": "<p><strong>Usage</strong> drawn on a creature</p><p><strong>Traced</strong> This rune of looping swirls is difficult to look straight at and stirs up a psychic cacophony in a foe's mind. The first time each round the rune-bearer takes an action with the concentrate trait, the turmoil increases, dealing it 2 mental damage.</p><p><strong>Invocation</strong> The cacophony fragments and expands rapidly in a mental explosion, dealing 1d4 mental damage to the rune- bearer with a basic Will save. On a failure, the rune-bearer is @UUID[Compendium.pf2e.conditionitems.Item.e1XGnhKNSQIm5IXg]{Stupefied 1} for 1 round (or @UUID[Compendium.pf2e.conditionitems.Item.e1XGnhKNSQIm5IXg]{Stupefied 2} on a critical failure).</p><p>Level (+2) The damage from the mental turmoil increases by 1 and the damage of the invocation increases by 1d4.</p>"
         },
         "level": {
           "value": 1
@@ -481,7 +481,7 @@
         },
         "category": "class",
         "description": {
-          "value": "<p><strong>Usage</strong> drawn on a creature or object</p><p><strong>Traced</strong> This rune is often placed on chests and boxes to keep their contents from spoiling, even in the hottest of climates. The rune-bearer takes a –5-foot circumstance penalty to its Speeds and becomes so cold that movement becomes dangerous; if the bearer takes a move action, it becomes clumsy 1 until the beginning of its next turn.</p><p><strong>Invocation</strong> The rune-bearer takes 1d4 cold damage, with a basic Fortitude save. All squares on the ground in the bearer's space and adjacent squares are covered in snow, becoming difficult terrain for 1 round.</p><p>Level (+2) The damage of the invocation increases by 1d4.</p>"
+          "value": "<p><strong>Usage</strong> drawn on a creature or object</p><p><strong>Traced</strong> This rune is often placed on chests and boxes to keep their contents from spoiling, even in the hottest of climates. The rune-bearer takes a –5-foot circumstance penalty to its Speeds and becomes so cold that movement becomes dangerous; if the bearer takes a move action, it becomes @UUID[Compendium.pf2e.conditionitems.Item.i3OJZU2nk64Df3xm]{Clumsy 1} until the beginning of its next turn.</p><p><strong>Invocation</strong> The rune-bearer takes 1d4 cold damage, with a basic Fortitude save. All squares on the ground in the bearer's space and adjacent squares are covered in snow, becoming difficult terrain for 1 round.</p><p>Level (+2) The damage of the invocation increases by 1d4.</p>"
         },
         "level": {
           "value": 1
@@ -634,7 +634,7 @@
         },
         "category": "class",
         "description": {
-          "value": "<p><strong>Usage</strong> drawn on a creature or armor</p><p><strong>Traced</strong> While many runes emit a faint glow, illumination is the focus of this simple rune. The rune sheds bright light in a 20-foot emanation (and dim light to 40 feet). Creatures in the emanation take a –1 item penalty to Stealth checks.</p><p><strong>Invocation</strong> Each creature in the light must succeed at a Fortitude save against your class DC or be dazzled for 1 round. The light fades, but the target still sheds dim light in a 20-foot emanation for 1 round.</p>"
+          "value": "<p><strong>Usage</strong> drawn on a creature or armor</p><p><strong>Traced</strong> While many runes emit a faint glow, illumination is the focus of this simple rune. The rune sheds bright light in a 20-foot emanation (and dim light to 40 feet). Creatures in the emanation take a –1 item penalty to Stealth checks.</p><p><strong>Invocation</strong> Each creature in the light must succeed at a Fortitude save against your class DC or be @UUID[Compendium.pf2e.conditionitems.Item.TkIyaNPgTZFBCCuh]{Dazzled} for 1 round. The light fades, but the target still sheds dim light in a 20-foot emanation for 1 round.</p>"
         },
         "level": {
           "value": 1
@@ -891,7 +891,7 @@
         },
         "category": "class",
         "description": {
-          "value": "<p><strong>Usage</strong> drawn on a creature</p><p><strong>Traced</strong> Upon close inspection, this rune comprises hundreds of smaller characters of various runic languages. When you etch or trace this rune, choose one language you know. The rune-bearer can speak and understand the chosen language and gains a +1 status bonus to Society checks and to Lore checks related to writing (such as Library Lore and Scribing Lore).</p><p><strong>Invocation</strong> The rune-bearer's voice rings clear and true, allowing them to automatically succeed at any flat check that could disrupt an auditory action (such as the one imposed by the deafened condition) for 1 round. During this time, the bearer can also speak their true mind even if they are currently confused , controlled , or otherwise unable to speak.</p><p>Level (9th) The bonus increases to +2. Level (17th) The bonus increases to +3.</p>"
+          "value": "<p><strong>Usage</strong> drawn on a creature</p><p><strong>Traced</strong> Upon close inspection, this rune comprises hundreds of smaller characters of various runic languages. When you etch or trace this rune, choose one language you know. The rune-bearer can speak and understand the chosen language and gains a +1 status bonus to Society checks and to Lore checks related to writing (such as Library Lore and Scribing Lore).</p><p><strong>Invocation</strong> The rune-bearer's voice rings clear and true, allowing them to automatically succeed at any flat check that could disrupt an auditory action (such as the one imposed by the @UUID[Compendium.pf2e.conditionitems.Item.9PR9y0bi4JPKnHPR]{Deafened} condition) for 1 round. During this time, the bearer can also speak their true mind even if they are currently @UUID[Compendium.pf2e.conditionitems.Item.yblD8fOR1J8rDwEQ]{Confused}, @UUID[Compendium.pf2e.conditionitems.Item.9qGBRpbX9NEwtAAr]{Controlled}, or otherwise unable to speak.</p><p>Level (9th) The bonus increases to +2. Level (17th) The bonus increases to +3.</p>"
         },
         "level": {
           "value": 1
@@ -1849,7 +1849,7 @@
         },
         "category": "class",
         "description": {
-          "value": "<p><strong>Usage</strong> drawn on armor</p><p><strong>Traced</strong> A faction of the constructed beings called automatons developed this rune to avoid the weaknesses of flesh. When the creature wearing the armor would gain or increase the value of their drained , enfeebled , or sickened condition, the rune attempts to prevent the imposition. The bearer attempts a DC 15 flat check . On a success, it doesn't gain or increase the value of that condition, but the rune goes temporarily dormant for 10 minutes. While dormant, the rune can't protect the bearer from conditions but can be invoked.</p><p><strong>Invocation</strong> The rune causes the armor to grow around the creature wearing it, fortifying any vulnerable spots. For 1 minute, the wearer gains resistance 10 to critical hits.</p><p>Level (17th) The DC of the flat check decreases to 10 and the resistance to critical hits increases to 20.</p>"
+          "value": "<p><strong>Usage</strong> drawn on armor</p><p><strong>Traced</strong> A faction of the constructed beings called automatons developed this rune to avoid the weaknesses of flesh. When the creature wearing the armor would gain or increase the value of their @UUID[Compendium.pf2e.conditionitems.Item.4D2KBtexWXa6oUMR]{Drained}, @UUID[Compendium.pf2e.conditionitems.Item.MIRkyAjyBeXivMa7]{Enfeebled}, or @UUID[Compendium.pf2e.conditionitems.Item.fesd1n5eVhpCSS18]{Sickened} condition, the rune attempts to prevent the imposition. The bearer attempts a DC 15 flat check . On a success, it doesn't gain or increase the value of that condition, but the rune goes temporarily dormant for 10 minutes. While dormant, the rune can't protect the bearer from conditions but can be invoked.</p><p><strong>Invocation</strong> The rune causes the armor to grow around the creature wearing it, fortifying any vulnerable spots. For 1 minute, the wearer gains resistance 10 to critical hits.</p><p>Level (17th) The DC of the flat check decreases to 10 and the resistance to critical hits increases to 20.</p>"
         },
         "level": {
           "value": 9
@@ -2001,7 +2001,7 @@
         },
         "category": "class",
         "description": {
-          "value": "<p><strong>Usage</strong> drawn on a rune</p><p><strong>Traced</strong> This set of angular accents around the base rune channels the essence of fiendish corruption. The base rune gains the unholy trait, as does any damage it deals. If applied to a holy creature, that creature is enfeebled 2 for as long as it bears the rune.</p><p><strong>Invocation</strong> ( fire ) When the base rune is invoked, it burns away in unholy black fire that lingers on its target. In addition to the base rune's normal effect, the target takes 2d4 persistent fire damage .</p><p>Level (+2) The persistent fire damage increases by 2d4.</p>"
+          "value": "<p><strong>Usage</strong> drawn on a rune</p><p><strong>Traced</strong> This set of angular accents around the base rune channels the essence of fiendish corruption. The base rune gains the unholy trait, as does any damage it deals. If applied to a holy creature, that creature is @UUID[Compendium.pf2e.conditionitems.Item.MIRkyAjyBeXivMa7]{Enfeebled 2} for as long as it bears the rune.</p><p><strong>Invocation</strong> ( fire ) When the base rune is invoked, it burns away in unholy black fire that lingers on its target. In addition to the base rune's normal effect, the target takes 2d4 persistent fire damage .</p><p>Level (+2) The persistent fire damage increases by 2d4.</p>"
         },
         "level": {
           "value": 13
@@ -2102,7 +2102,7 @@
         },
         "category": "class",
         "description": {
-          "value": "<p><strong>Usage</strong> drawn on a rune</p><p><strong>Traced</strong> Clean arcs of gold faintly glow on the base rune, evoking celestial order and serenity. The base rune gains the holy trait, as does any damage it deals. If applied to an unholy creature, that creature is enfeebled 2 for as long as it bears the rune.</p><p><strong>Invocation</strong> When the base rune is invoked, it shines with holy light that harshly judges the target for any of its sins. In addition to the base rune's normal effect, the target is drained 1 .</p>"
+          "value": "<p><strong>Usage</strong> drawn on a rune</p><p><strong>Traced</strong> Clean arcs of gold faintly glow on the base rune, evoking celestial order and serenity. The base rune gains the holy trait, as does any damage it deals. If applied to an unholy creature, that creature is @UUID[Compendium.pf2e.conditionitems.Item.MIRkyAjyBeXivMa7]{Enfeebled 2} for as long as it bears the rune.</p><p><strong>Invocation</strong> When the base rune is invoked, it shines with holy light that harshly judges the target for any of its sins. In addition to the base rune's normal effect, the target is @UUID[Compendium.pf2e.conditionitems.Item.4D2KBtexWXa6oUMR]{Drained 1}.</p>"
         },
         "level": {
           "value": 13

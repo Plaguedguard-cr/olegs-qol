@@ -4,6 +4,7 @@ import { getEtchTargetProfile, validateEtchTargetProfiles } from "./etch-target-
 import { executeAuthorityAsGM } from "../authority/socketlib-authority.mjs";
 import {
     getAtrylResistanceReduction,
+    getApplicationEffectTraits,
     getKojastriEnergyType,
     getPassiveRuneDescription,
     getPassiveRuneRules,
@@ -13,6 +14,7 @@ import {
     getCompositeRuneName,
     getDiacriticCompatibility,
     getEtchedRunesUsedSlots,
+    getRunesmithApplicationIcon,
     isDiacriticContentId,
     validAttachedDiacritic,
     validateDiacriticCompatibility,
@@ -42,8 +44,6 @@ function isRunesmithChangesEnabled() {
     }
 }
 const TRACED_RUNE_PLACEHOLDER_TYPE = "traced-rune-placeholder";
-const TRACED_RUNE_ICON = `modules/${MODULE_ID}/assets/icons/runesmith-rune-traced.png`;
-const TRACED_RUNE_DIACRITIC_ICON = `modules/${MODULE_ID}/assets/icons/runesmith-rune-diacritic-traced.png`;
 // The current normalized usage metadata preserves target categories but omits
 // these three printed damage restrictions. Keep the missing machine-readable
 // constraints here, keyed by immutable content IDs rather than display text.
@@ -863,9 +863,25 @@ function getTracedRunePresentation(application) {
     const diacritic = validAttachedDiacritic(application?.diacritic) ? runeRegistry.get(application.diacritic.contentId) : null;
     return {
         name: diacritic ? getCompositeRuneName(rune, diacritic) ?? rune.name : rune.name,
-        img: diacritic ? TRACED_RUNE_DIACRITIC_ICON : TRACED_RUNE_ICON,
+        img: getRunesmithApplicationIcon(rune, application?.diacritic, "traced"),
         runeUuid: rune.uuid,
     };
+}
+
+function hasSanctifiedDiacriticGrant(effectOrSource) {
+    const rules = effectOrSource?.system?.rules ?? [];
+    return Array.isArray(rules) && rules.some((rule) =>
+        rule?.key === "GrantItem" && rule?.flag === "sanctifiedDiacriticEnfeebled"
+    );
+}
+
+function requiresSanctifiedDiacriticGrantRecreation(actor, effect, source) {
+    const currentHasGrant = hasSanctifiedDiacriticGrant(effect);
+    const desiredHasGrant = hasSanctifiedDiacriticGrant(source);
+    if (currentHasGrant !== desiredHasGrant) return true;
+    if (!desiredHasGrant) return false;
+    const grantedId = effect?.flags?.pf2e?.itemGrants?.sanctifiedDiacriticEnfeebled?.id;
+    return typeof grantedId !== "string" || !actor?.items?.has?.(grantedId);
 }
 
 function getUlgatusEffectState(application) {
@@ -910,6 +926,10 @@ function getTracedRuneExpiryDescription(application, sourceActor, existingDescri
 }
 
 async function getTracedPassiveCarrier(application, bearerActor) {
+    if (validAttachedDiacritic(application?.diacritic) &&
+        ["runesmith.diacritic.inth", "runesmith.diacritic.sar"].includes(application.diacritic.contentId)) {
+        return bearerActor?.documentName === "Actor" ? { actor: bearerActor, item: null, strike: null } : null;
+    }
     if (["runesmith.rune.astillu", "runesmith.rune.feikris", "runesmith.rune.ledria", "runesmith.rune.rehgog", "runesmith.rune.pluuna", "runesmith.rune.tilus", "runesmith.rune.zohk", "runesmith.rune.baruiel", "runesmith.rune.ichelsu", "runesmith.rune.jurroz", "runesmith.rune.oraloq"].includes(application?.contentId) &&
         application.targetKind === "creature" && application.targetUuid === bearerActor?.uuid) {
         return { actor: bearerActor, item: null, strike: null };
@@ -977,7 +997,7 @@ async function createTracedRunePlaceholderSource({ sourceActorUuid, sourceActor,
             rules: carrier ? getPassiveRuneRules(application, sourceActor, carrier) : [],
             slug: null,
             level: { value: 1 },
-            traits: { value: application.contentId === "runesmith.rune.kojastri" ? [getKojastriEnergyType(application)].filter(Boolean) : [], otherTags: [] },
+            traits: { value: getApplicationEffectTraits(application), otherTags: [] },
             duration: ulgatusState === "cooldown"
                 ? { value: 10, unit: "minutes", expiry: null, sustained: false }
                 : { value: -1, unit: "unlimited", expiry: null, sustained: false },
@@ -1052,7 +1072,11 @@ async function synchronizeTracedRunePlaceholderEffect({ sourceActor, application
                         currentPrimary.flags?.[MODULE_ID]?.tracedRunePlaceholder,
                         source.flags?.[MODULE_ID]?.tracedRunePlaceholder,
                     );
-                if (needsUpdate) await targetActor.updateEmbeddedDocuments("Item", [{
+                if (requiresSanctifiedDiacriticGrantRecreation(targetActor, currentPrimary, source)) {
+                    await targetActor.deleteEmbeddedDocuments("Item", [currentPrimary.id]);
+                    const [created] = await targetActor.createEmbeddedDocuments("Item", [source]);
+                    if (!created) return false;
+                } else if (needsUpdate) await targetActor.updateEmbeddedDocuments("Item", [{
                     _id: currentPrimary.id,
                     name: source.name,
                     img: presentation.img,
@@ -1060,7 +1084,7 @@ async function synchronizeTracedRunePlaceholderEffect({ sourceActor, application
                     "system.rules": source.system.rules,
                     "system.slug": null,
                     "system.level": { value: 1 },
-                    "system.traits": { value: [], otherTags: [] },
+                    "system.traits": source.system.traits,
                     "system.duration": source.system.duration,
                     "system.tokenIcon.show": true,
                     "system.unidentified": false,
@@ -2283,7 +2307,7 @@ export async function getEtchedRunesmithEntries(actor) {
                 ? { ...application.diacritic, contentId: typeof application.diacritic.contentId === "string" ? application.diacritic.contentId : "", record: attached ?? { name: localize("missingRuneData"), img: "" }, sendCardAria: localize("sendRuneToChatName", { name: attached?.name ?? localize("missingRuneData") }) }
                 : null,
             canReplaceDiacritic: Boolean(attached),
-            img: attached ? `modules/${MODULE_ID}/assets/icons/runesmith-rune-diacritic.png` : record?.img,
+            img: getRunesmithApplicationIcon(record, application.diacritic),
             compositeName: attached ? getCompositeRuneName(record, attached) ?? localize("missingRuneData") : record?.name ?? localize("unknownEtchedRune"),
             name: attached ? getCompositeRuneName(record, attached) ?? localize("missingRuneData") : record?.name ?? localize("unknownEtchedRune"),
             sendCardAria: attached || application.diacritic
@@ -2332,7 +2356,7 @@ export async function getTracedRunesmithEntries(actor) {
             diacritic: application.diacritic && typeof application.diacritic === "object"
                 ? { ...application.diacritic, contentId: typeof application.diacritic.contentId === "string" ? application.diacritic.contentId : "", record: attached ?? { name: localize("missingRuneData"), img: "" }, sendCardAria: localize("sendRuneToChatName", { name: attached?.name ?? localize("missingRuneData") }) }
                 : null,
-            img: attached ? `modules/${MODULE_ID}/assets/icons/runesmith-rune-diacritic-traced.png` : `modules/${MODULE_ID}/assets/icons/runesmith-rune-traced.png`,
+            img: getRunesmithApplicationIcon(record, application.diacritic, "traced"),
             compositeName: attached ? getCompositeRuneName(record, attached) ?? localize("missingRuneData") : record?.name ?? localize("unknownTracedRune"),
             name: attached ? getCompositeRuneName(record, attached) ?? localize("missingRuneData") : record?.name ?? localize("unknownTracedRune"),
             sendCardAria: attached || application.diacritic

@@ -6,7 +6,10 @@ const INVOCATION_DIACRITIC_IDS = new Set([
     "runesmith.diacritic.ur",
     "runesmith.diacritic.kit",
     "runesmith.diacritic.ti",
+    "runesmith.diacritic.inth",
+    "runesmith.diacritic.sar",
 ]);
+const SANCTIFIED_DAMAGE_TRAITS = new Set(["holy", "unholy"]);
 
 function isPositiveInteger(value) {
     return Number.isInteger(value) && value > 0;
@@ -55,6 +58,7 @@ export function getInvocationDiacriticModifier({ application, baseRune, applicat
         nonlethal: false,
         bearerSaveStatusPenalty: 0,
         damageType: null,
+        damageTrait: null,
     };
     if (modifier.contentId === "runesmith.diacritic.ur") {
         modifier.damageStatusBonus = 2 + Math.floor(runesmithLevel / 2);
@@ -65,6 +69,10 @@ export function getInvocationDiacriticModifier({ application, baseRune, applicat
         modifier.damageType = tiDamageType;
     } else if (modifier.contentId === "runesmith.diacritic.ti") {
         return null;
+    } else if (modifier.contentId === "runesmith.diacritic.inth") {
+        modifier.damageTrait = "unholy";
+    } else if (modifier.contentId === "runesmith.diacritic.sar") {
+        modifier.damageTrait = "holy";
     }
     // ChatMessage flag preparation normalizes this snapshot in place. It is
     // already detached from the application, so it must remain mutable here.
@@ -80,10 +88,14 @@ export function isInvocationDiacriticModifier(value) {
         (value.bearerTokenUuid !== null && (typeof value.bearerTokenUuid !== "string" || !value.bearerTokenUuid)) ||
         !value.applicationOptions || typeof value.applicationOptions !== "object" || Array.isArray(value.applicationOptions) ||
         !Number.isInteger(value.damageStatusBonus) || !Number.isInteger(value.bearerSaveStatusPenalty) ||
-        typeof value.nonlethal !== "boolean" || (value.damageType !== null && !isTiDamageType(value.damageType))) return false;
-    return (value.contentId === "runesmith.diacritic.ur" && value.damageStatusBonus > 0 && !value.nonlethal && !value.damageType) ||
-        (value.contentId === "runesmith.diacritic.kit" && value.damageStatusBonus === 0 && value.nonlethal && value.bearerSaveStatusPenalty === -1 && !value.damageType) ||
-        (value.contentId === "runesmith.diacritic.ti" && value.damageStatusBonus === 0 && !value.nonlethal && value.bearerSaveStatusPenalty === 0 && isTiDamageType(value.damageType));
+        typeof value.nonlethal !== "boolean" || (value.damageType !== null && !isTiDamageType(value.damageType)) ||
+        (value.damageTrait !== undefined && value.damageTrait !== null && !SANCTIFIED_DAMAGE_TRAITS.has(value.damageTrait))) return false;
+    const damageTrait = value.damageTrait ?? null;
+    return (value.contentId === "runesmith.diacritic.ur" && value.damageStatusBonus > 0 && !value.nonlethal && !value.damageType && !damageTrait) ||
+        (value.contentId === "runesmith.diacritic.kit" && value.damageStatusBonus === 0 && value.nonlethal && value.bearerSaveStatusPenalty === -1 && !value.damageType && !damageTrait) ||
+        (value.contentId === "runesmith.diacritic.ti" && value.damageStatusBonus === 0 && !value.nonlethal && value.bearerSaveStatusPenalty === 0 && isTiDamageType(value.damageType) && !damageTrait) ||
+        (value.contentId === "runesmith.diacritic.inth" && value.damageStatusBonus === 0 && !value.nonlethal && value.bearerSaveStatusPenalty === 0 && !value.damageType && damageTrait === "unholy") ||
+        (value.contentId === "runesmith.diacritic.sar" && value.damageStatusBonus === 0 && !value.nonlethal && value.bearerSaveStatusPenalty === 0 && !value.damageType && damageTrait === "holy");
 }
 
 /** Replaces only elemental components belonging to the current Invocation. */

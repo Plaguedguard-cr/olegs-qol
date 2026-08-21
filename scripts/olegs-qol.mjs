@@ -142,7 +142,7 @@ function getInvocationPresentationRecord(record, application) {
 }
 
 function requiresInvocationDiacriticModifier(application) {
-    return ["runesmith.diacritic.ur", "runesmith.diacritic.kit", "runesmith.diacritic.ti"]
+    return ["runesmith.diacritic.ur", "runesmith.diacritic.kit", "runesmith.diacritic.ti", "runesmith.diacritic.inth", "runesmith.diacritic.sar"]
         .includes(application?.diacritic?.contentId);
 }
 
@@ -182,6 +182,52 @@ function withSunDiacriticPostInvoke(handler) {
         } catch (error) {
             console.error("Oleg's QoL | Failed to retrace a Sun diacritic invocation.", { sourceActorUuid: sourceActor.uuid, applicationId: snapshot.applicationId, error });
         }
+        return result;
+    };
+}
+
+function getSanctifiedInvocationDiacriticModifier(sourceActor, payload) {
+    const applications = sourceActor?.flags?.[MODULE_ID]?.runesmith?.applications?.[payload?.placement];
+    const application = Array.isArray(applications)
+        ? applications.find((entry) => entry?.applicationId === payload?.applicationId && entry?.contentId === payload?.contentId)
+        : null;
+    const baseRune = runeRegistry.get(payload?.contentId);
+    if (!application || baseRune?.kind !== "rune") return null;
+    const modifier = getAuthorityInvocationDiacriticModifier({ application, baseRune, applications, sourceActor });
+    return ["runesmith.diacritic.inth", "runesmith.diacritic.sar"].includes(modifier?.contentId)
+        ? modifier
+        : null;
+}
+
+function withSanctifiedInvocationPresentation(handler) {
+    return async (payload) => {
+        let sourceActor = null;
+        try {
+            sourceActor = typeof payload?.sourceActorUuid === "string" ? await fromUuid(payload.sourceActorUuid) : null;
+        } catch {
+            return handler(payload);
+        }
+        if (sourceActor?.documentName !== "Actor") return handler(payload);
+        await runeRegistry.initialize();
+        const applications = sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.[payload?.placement];
+        const application = Array.isArray(applications)
+            ? applications.find((entry) => entry?.applicationId === payload?.applicationId && entry?.contentId === payload?.contentId)
+            : null;
+        const modifier = getSanctifiedInvocationDiacriticModifier(sourceActor, payload);
+        if (["runesmith.diacritic.inth", "runesmith.diacritic.sar"].includes(application?.diacritic?.contentId) && !modifier) {
+            return { ok: false, code: "diacritic-application-unavailable" };
+        }
+        if (!modifier) return handler(payload);
+        const existingMessageIds = new Set((game.messages?.contents ?? []).map((message) => message.id));
+        const result = await handler(payload);
+        if (!result?.ok) return result;
+        const message = (game.messages?.contents ?? []).find((entry) =>
+            !existingMessageIds.has(entry.id) &&
+            entry?.flags?.[MODULE_ID]?.runesmithInvoke?.sourceActorUuid === sourceActor.uuid &&
+            entry.flags[MODULE_ID].runesmithInvoke.contentId === payload.contentId &&
+            entry.flags[MODULE_ID].runesmithInvoke.applicationId === payload.applicationId
+        );
+        if (message) await message.update({ [`flags.${MODULE_ID}.runesmithInvoke.diacriticModifier`]: modifier });
         return result;
     };
 }
@@ -249,7 +295,7 @@ async function addInvocationDamageStatusBonus({ existingWindows, modifier }) {
 async function openInvocationDamageRoll({ sourceActor, root, formula, modifier = null }) {
     if (!(root instanceof HTMLElement) || typeof formula !== "string") throw new Error("Runesmith invocation damage roll is unavailable.");
     const adjustedFormula = getInvocationDamagePresentation({ formula, displayFormula: formula, damageType: null, modifier }).formula;
-    const traits = isInvocationDiacriticModifier(modifier) && modifier.nonlethal ? "|traits:nonlethal" : "";
+    const traits = getInvocationDamageTraitSuffix(modifier);
     const enriched = await TextEditor.enrichHTML(`@Damage[${adjustedFormula}|baseFormula:${adjustedFormula}|immutable:true${traits}]`, {
         relativeTo: sourceActor,
         rollData: sourceActor.getRollData?.() ?? {},
@@ -264,6 +310,13 @@ async function openInvocationDamageRoll({ sourceActor, root, formula, modifier =
         await addInvocationDamageStatusBonus({ existingWindows, modifier });
         await roll;
     } finally { link.remove(); }
+}
+
+function getInvocationDamageTraitSuffix(modifier = null) {
+    const damageTraits = isInvocationDiacriticModifier(modifier)
+        ? [modifier.nonlethal ? "nonlethal" : null, modifier.damageTrait].filter(Boolean)
+        : [];
+    return damageTraits.length ? `|traits:${damageTraits.join(",")}` : "";
 }
 const JURROZ_OFF_GUARD_EFFECT_ID = "JurzOffGuard0001";
 const JURROZ_OFF_GUARD_EFFECT_UUID = `Compendium.${MODULE_ID}.effects.Item.${JURROZ_OFF_GUARD_EFFECT_ID}`;
@@ -888,34 +941,34 @@ initializeSocketLibAuthority({
         ["openStrategicAssessment", openStrategicAssessmentForGm],
         ["synchronizePassiveRuneEffects", synchronizePassiveRuneEffectsAuthority],
         ["removePassiveRuneEffects", removePassiveRuneEffectsAuthority],
-        ["invokeAstillu", invokeAstilluAuthority],
-        ["invokeFeikris", invokeFeikrisAuthority],
-        ["invokeJurroz", invokeJurrozAuthority],
+        ["invokeAstillu", withSanctifiedInvocationPresentation(invokeAstilluAuthority)],
+        ["invokeFeikris", withSanctifiedInvocationPresentation(invokeFeikrisAuthority)],
+        ["invokeJurroz", withSanctifiedInvocationPresentation(invokeJurrozAuthority)],
         ["applyJurrozOffGuard", applyJurrozOffGuardAuthority],
         ["configureJurrozInvocationEffect", configureJurrozInvocationEffectAuthority],
-        ["invokeEsvadir", invokeEsvadirAuthority],
-        ["invokeRehgog", invokeRehgogAuthority],
-        ["invokeMarssyl", invokeMarssylAuthority],
-        ["invokeRanshu", invokeRanshuAuthority],
-        ["invokeSertum", invokeSertumAuthority],
-        ["invokeTilus", invokeTilusAuthority],
-        ["invokePluuna", invokePluunaAuthority],
-        ["invokeLedria", invokeLedriaAuthority],
-        ["invokeIchelsu", invokeIchelsuAuthority],
-        ["invokeUlgatus", invokeUlgatusAuthority],
+        ["invokeEsvadir", withSanctifiedInvocationPresentation(invokeEsvadirAuthority)],
+        ["invokeRehgog", withSanctifiedInvocationPresentation(invokeRehgogAuthority)],
+        ["invokeMarssyl", withSanctifiedInvocationPresentation(invokeMarssylAuthority)],
+        ["invokeRanshu", withSanctifiedInvocationPresentation(invokeRanshuAuthority)],
+        ["invokeSertum", withSanctifiedInvocationPresentation(invokeSertumAuthority)],
+        ["invokeTilus", withSanctifiedInvocationPresentation(invokeTilusAuthority)],
+        ["invokePluuna", withSanctifiedInvocationPresentation(invokePluunaAuthority)],
+        ["invokeLedria", withSanctifiedInvocationPresentation(invokeLedriaAuthority)],
+        ["invokeIchelsu", withSanctifiedInvocationPresentation(invokeIchelsuAuthority)],
+        ["invokeUlgatus", withSanctifiedInvocationPresentation(invokeUlgatusAuthority)],
         ["resolveUlgatusConditionChange", resolveUlgatusConditionChangeAuthority],
         ["restoreUlgatusActiveEffect", restoreUlgatusActiveEffectAuthority],
-        ["invokeYudici", invokeYudiciAuthority],
-        ["invokeKojastri", invokeKojastriAuthority],
-        ["invokeAtryl", invokeAtrylAuthority],
-        ["invokeOraloq", invokeOraloqAuthority],
-        ["invokeBaruiel", invokeBaruielAuthority],
-        ["invokeThullax", invokeThullaxAuthority],
-        ["invokeLyskel", invokeLyskelAuthority],
-        ["invokeZohk", invokeZohkAuthority],
-        ["invokeCamonica", invokeCamonicaAuthority],
-        ["invokeHoltrik", invokeHoltrikAuthority],
-        ["invokeOljinex", invokeOljinexAuthority],
+        ["invokeYudici", withSanctifiedInvocationPresentation(invokeYudiciAuthority)],
+        ["invokeKojastri", withSanctifiedInvocationPresentation(invokeKojastriAuthority)],
+        ["invokeAtryl", withSanctifiedInvocationPresentation(invokeAtrylAuthority)],
+        ["invokeOraloq", withSanctifiedInvocationPresentation(invokeOraloqAuthority)],
+        ["invokeBaruiel", withSanctifiedInvocationPresentation(invokeBaruielAuthority)],
+        ["invokeThullax", withSanctifiedInvocationPresentation(invokeThullaxAuthority)],
+        ["invokeLyskel", withSanctifiedInvocationPresentation(invokeLyskelAuthority)],
+        ["invokeZohk", withSanctifiedInvocationPresentation(invokeZohkAuthority)],
+        ["invokeCamonica", withSanctifiedInvocationPresentation(invokeCamonicaAuthority)],
+        ["invokeHoltrik", withSanctifiedInvocationPresentation(invokeHoltrikAuthority)],
+        ["invokeOljinex", withSanctifiedInvocationPresentation(invokeOljinexAuthority)],
         ["resolveEsvadirInvocationSave", resolveEsvadirInvocationSaveAuthority],
         ["resolveRanshuInvocationSave", resolveRanshuInvocationSaveAuthority],
         ["resolveAtrylInvocationSave", resolveAtrylInvocationSaveAuthority],
@@ -3086,7 +3139,7 @@ async function invokeOraloqAuthority({ sourceActorUuid, runeUuid, contentId, app
             }))?.ok);
         }
         if (!removed) return { ok: false, code: "oraloq-effect-removal-failed" };
-        await createOraloqInvocationEffect({ sourceActor, bearerActor, record, placement, applicationId });
+        await createOraloqInvocationEffect({ sourceActor, bearerActor, record, placement, applicationId, diacriticModifier });
         await createOraloqInvocationMessage({ sourceActor, bearerActor, record: getInvocationPresentationRecord(record, application), placement, applicationId, diacriticModifier });
         return { ok: true };
     } catch (error) {
@@ -4926,13 +4979,36 @@ function getMarssylRecord(runeUuid = null) {
     return record?.kind === "rune" && (!runeUuid || record.uuid === runeUuid) ? record : null;
 }
 
+function getMarssylInvocationData(sourceActor) {
+    const dc = Number(getRunicEntryClassDC(sourceActor)?.value);
+    return Number.isInteger(dc) && dc > 0 ? { dc } : null;
+}
+
+function getMarssylRepertoireSaveButton({ sourceActor, record }) {
+    const data = getMarssylInvocationData(sourceActor);
+    if (!data) throw new Error("Marssyl invocation data is unavailable.");
+    const attributes = `data-olegs-qol-source-actor-uuid="${escapeHtml(sourceActor.uuid)}" data-olegs-qol-rune-uuid="${escapeHtml(record.uuid)}"`;
+    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--repertoire"><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "save")} ${attributes}>${escapeHtml(localizeModule("Runesmith.marssylFortitudeSaveButton", { dc: data.dc }))}</button></div>`;
+}
+
+async function runMarssylRepertoireSaveAction({ sourceActorUuid, runeUuid }) {
+    if (!isRunesmithChangesEnabled() || typeof sourceActorUuid !== "string") return;
+    const sourceActor = await fromUuid(sourceActorUuid);
+    await runeRegistry.initialize();
+    if (!getRunesmithPrimaryClass(sourceActor) || !getMarssylRecord(runeUuid) || !getMarssylInvocationData(sourceActor)) {
+        ui.notifications.error(localizeModule("Runesmith.error.invokeUnavailable"));
+        return;
+    }
+    await postManualSavingThrowLink({ sourceActor, data: getMarssylInvocationData(sourceActor), type: "fortitude", basic: false });
+}
+
 async function createMarssylInvocationMessage({ sourceActor, record, invocation = null, placement = "repertoire" }) {
-    const description = await TextEditor.enrichHTML(localizeModule("Runesmith.marssylInvocationDescription"), {
+    const marssylDescription = await TextEditor.enrichHTML(localizeModule("Runesmith.marssylInvocationDescription"), {
         relativeTo: sourceActor, rollData: sourceActor?.getRollData?.() ?? {},
     });
     return ChatMessage.create({
         speaker: ChatMessage.getSpeaker({ actor: sourceActor }),
-        content: `<article class="olegs-qol-esvadir-invocation"><h2>${escapeHtml(record.name)}</h2>${description}</article>`,
+        content: `<article class="olegs-qol-esvadir-invocation"><h2>${escapeHtml(record.name)}</h2>${marssylDescription}${placement === "repertoire" ? getMarssylRepertoireSaveButton({ sourceActor, record }) : ""}</article>`,
         flags: { [MODULE_ID]: {
             [MARSSYL_INVOCATION_FLAG]: invocation ? { ...invocation, runeUuid: record.uuid, contentId: record.contentId } : undefined,
             runesmithInvoke: { sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId: invocation?.applicationId ?? null },
@@ -5660,11 +5736,11 @@ function getOraloqRecord(runeUuid = null) {
     return record?.kind === "rune" && (!runeUuid || record.uuid === runeUuid) ? record : null;
 }
 
-async function getOraloqInvocationDescription(sourceActor) {
+async function getOraloqInvocationDescription(sourceActor, modifier = null) {
     const data = getOraloqInvocationData(sourceActor);
     if (!data) throw new Error("Oraloq invocation data is unavailable.");
     const saveLink = `@Check[type:will|dc:${data.dc}]{${localizeModule("Runesmith.oraloqWillSaveButton", { dc: data.dc })}}`;
-    const damageLink = `@Damage[${data.formula}|baseFormula:${data.formula}|immutable:true]{${localizeModule("Runesmith.oraloqInvokeDamage", { formula: data.displayFormula })}}`;
+    const damageLink = `@Damage[${data.formula}|baseFormula:${data.formula}|immutable:true${getInvocationDamageTraitSuffix(modifier)}]{${localizeModule("Runesmith.oraloqInvokeDamage", { formula: data.displayFormula })}}`;
     return TextEditor.enrichHTML(localizeModule("Runesmith.oraloqInvocationDescription", { saveLink, damageLink }), {
         relativeTo: sourceActor,
         rollData: sourceActor.getRollData?.() ?? {},
@@ -5680,8 +5756,8 @@ function getOraloqActionButtons({ sourceActor, record, bearerActor = null, saveM
     return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)} olegs-qol-oraloq-actions"><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "save")} data-olegs-qol-oraloq-save-mode="${escapeHtml(saveMode)}" ${attributes}>${escapeHtml(localizeModule("Runesmith.oraloqWillSaveButton", { dc: data.dc }))}</button><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "damage")} ${attributes}>${escapeHtml(damageLabel)}</button></div>`;
 }
 
-async function createOraloqInvocationEffect({ sourceActor, bearerActor, record, placement, applicationId }) {
-    const description = await getOraloqInvocationDescription(sourceActor);
+async function createOraloqInvocationEffect({ sourceActor, bearerActor, record, placement, applicationId, diacriticModifier = null }) {
+    const description = await getOraloqInvocationDescription(sourceActor, diacriticModifier);
     const [effect] = await bearerActor.createEmbeddedDocuments("Item", [{
         name: localizeModule("Runesmith.oraloqInvocationEffectName"), type: "effect", img: record.img,
         system: {
@@ -5700,7 +5776,7 @@ async function createOraloqInvocationEffect({ sourceActor, bearerActor, record, 
 }
 
 async function createOraloqInvocationMessage({ sourceActor, bearerActor = null, record, placement = "repertoire", applicationId = null, diacriticModifier = null }) {
-    const description = await getOraloqInvocationDescription(sourceActor);
+    const description = await getOraloqInvocationDescription(sourceActor, diacriticModifier);
     return ChatMessage.create({
         speaker: ChatMessage.getSpeaker({ actor: sourceActor }),
         content: `<article class="olegs-qol-esvadir-invocation"><h2>${escapeHtml(record.name)}</h2>${description}${getOraloqActionButtons({ sourceActor, bearerActor, record, saveMode: placement === "repertoire" ? "inline" : "dialog", layout: placement === "repertoire" ? "repertoire" : "chat", modifier: diacriticModifier })}</article>`,
@@ -6247,7 +6323,7 @@ async function openThullaxDamageDialog({ sourceActor, root, includePersistent = 
     const data = getThullaxInvocationData(sourceActor);
     if (!data || !(root instanceof HTMLElement)) throw new Error("Thullax damage dialog is unavailable.");
     const formula = getInvocationDamagePresentation({ formula: data.formula, displayFormula: data.displayFormula, damageType: "acid", modifier }).formula;
-    const traits = isInvocationDiacriticModifier(modifier) && modifier.nonlethal ? "|traits:nonlethal" : "";
+    const traits = getInvocationDamageTraitSuffix(modifier);
     const enriched = await TextEditor.enrichHTML(`@Damage[${formula}|baseFormula:${formula}|immutable:true${traits}]`, { relativeTo: sourceActor, rollData: sourceActor.getRollData?.() ?? {} });
     const container = document.createElement("div"); container.innerHTML = enriched;
     const link = container.querySelector("a[data-damage-roll]");
@@ -6422,10 +6498,53 @@ function bindRunicEntryChatActions(root) {
     });
 }
 
+function decorateSanctifiedInvocationChatCard(message, root) {
+    const invocation = message?.flags?.[MODULE_ID]?.runesmithInvoke ?? null;
+    const modifier = invocation?.diacriticModifier;
+    if (!(root instanceof HTMLElement) || !isInvocationDiacriticModifier(modifier) ||
+        !["runesmith.diacritic.inth", "runesmith.diacritic.sar"].includes(modifier.contentId)) return;
+    const card = root.querySelector(".olegs-qol-esvadir-invocation");
+    if (!(card instanceof HTMLElement)) return;
+
+    if (modifier.contentId === "runesmith.diacritic.inth" &&
+        !card.querySelector("[data-olegs-qol-inth-persistent-fire]")) {
+        const actions = card.querySelector(".olegs-qol-esvadir-actions") ?? card.appendChild(document.createElement("div"));
+        actions.classList.add("olegs-qol-esvadir-actions", "olegs-qol-esvadir-actions--chat");
+        const button = document.createElement("button");
+        button.type = "button";
+        button.classList.add("blue", "olegs-qol-esvadir-action");
+        button.dataset.olegsQolAction = RUNIC_ENTRY_ACTIONS.RUNE_DIACRITIC_DAMAGE;
+        button.dataset.olegsQolContentId = invocation.contentId;
+        button.dataset.olegsQolPlacement = invocation.placement;
+        button.dataset.olegsQolSourceActorUuid = invocation.sourceActorUuid;
+        button.dataset.olegsQolRuneUuid = invocation.runeUuid;
+        button.dataset.olegsQolInthPersistentFire = "true";
+        button.textContent = localizeModule("Runesmith.inthPersistentFireDamageButton");
+        actions.append(button);
+    }
+
+    if (modifier.contentId === "runesmith.diacritic.sar" &&
+        !card.querySelector("[data-olegs-qol-sar-drained]")) {
+        const description = document.createElement("p");
+        description.dataset.olegsQolSarDrained = "true";
+        description.textContent = `${localizeModule("Runesmith.sarInvocationEffect")} `;
+        const effect = document.createElement("a");
+        effect.classList.add("content-link");
+        effect.dataset.link = "";
+        effect.dataset.uuid = "Compendium.pf2e.conditionitems.Item.4D2KBtexWXa6oUMR";
+        effect.dataset.id = "4D2KBtexWXa6oUMR";
+        effect.draggable = true;
+        effect.textContent = localizeModule("Runesmith.sarDrainedOne");
+        description.append(effect);
+        card.append(description);
+    }
+}
+
 function bindEsvadirChatActions(message, html) {
     if (!isRunesmithChangesEnabled()) return;
     const root = getApplicationElement(html);
     if (root) {
+        decorateSanctifiedInvocationChatCard(message, root);
         bindRunicEntryChatActions(root);
         bindRanshuTurnReminderActions(root);
         bindCamonicaTurnReminderActions(root);
@@ -6922,6 +7041,7 @@ function getRunicSpecificActionName(type) {
     return {
         [RUNIC_ENTRY_ACTIONS.RUNE_SAVE]: "save",
         [RUNIC_ENTRY_ACTIONS.RUNE_DAMAGE]: "damage",
+        [RUNIC_ENTRY_ACTIONS.RUNE_DIACRITIC_DAMAGE]: "diacritic-damage",
         [RUNIC_ENTRY_ACTIONS.RUNE_TEMPLATE]: "template",
         [RUNIC_ENTRY_ACTIONS.RUNE_EFFECT]: "effect",
     }[type] ?? null;
@@ -7228,6 +7348,32 @@ function getRunicEntryActionRegistry() {
         }
         return result;
     });
+    registry.register({
+        type: RUNIC_ENTRY_ACTIONS.RUNE_DIACRITIC_DAMAGE,
+        placements: ["etched", "traced"],
+        expose: false,
+    }, async ({ intent, context }) => {
+        if (!isRunesmithChangesEnabled()) return;
+        const root = getRunicSpecificActionRoot(context.element);
+        const modifier = getChatMessageInvocationDiacriticModifier(root);
+        const sourceActorUuid = getRunicSpecificSourceActorUuid(context);
+        if (!isInvocationDiacriticModifier(modifier) || modifier.contentId !== "runesmith.diacritic.inth" ||
+            modifier.sourceActorUuid !== sourceActorUuid || modifier.baseRuneContentId !== intent.contentId) {
+            throw new Error("Inth persistent fire damage is unavailable.");
+        }
+        const sourceActor = await fromUuid(sourceActorUuid);
+        if (!getRunesmithPrimaryClass(sourceActor) || !(game.user?.isGM || sourceActor?.isOwner)) {
+            throw new Error("Inth persistent fire damage is unavailable.");
+        }
+        await openInvocationDamageRoll({ sourceActor, root, formula: "2d4[persistent,fire]", modifier });
+    });
+
+    registerRunicSpecificActions(registry, MARSSYL_CONTENT_ID, [
+        RUNIC_ENTRY_ACTIONS.RUNE_SAVE,
+    ], ({ intent, context }) => runMarssylRepertoireSaveAction({
+        sourceActorUuid: getRunicSpecificSourceActorUuid(context),
+        runeUuid: getRunicSpecificRuneUuid(intent, context),
+    }));
 
     registerRunicSpecificActions(registry, FEIKRIS_CONTENT_ID, [
         RUNIC_ENTRY_ACTIONS.RUNE_SAVE,

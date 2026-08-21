@@ -20,6 +20,7 @@ export const RUNIC_ENTRY_ACTIONS = Object.freeze({
     REMOVE_APPLICATION: "application.remove",
     RUNE_SAVE: "rune.save",
     RUNE_DAMAGE: "rune.damage",
+    RUNE_DIACRITIC_DAMAGE: "rune.diacritic-damage",
     RUNE_TEMPLATE: "rune.template",
     RUNE_EFFECT: "rune.effect",
 });

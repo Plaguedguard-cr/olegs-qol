@@ -20,6 +20,9 @@ const ELEMENTAL_DAMAGE_RUNES = new Set([
 const SINGLE_COPY_DIACRITICS = new Set([
     "runesmith.diacritic.av", "runesmith.diacritic.per", "runesmith.diacritic.sun", "runesmith.diacritic.nesh",
 ]);
+const ETCHED_RUNE_DIACRITIC_ICON = "modules/olegs-qol/assets/icons/runesmith-rune-diacritic.png";
+const TRACED_RUNE_ICON = "modules/olegs-qol/assets/icons/runesmith-rune-traced.png";
+const TRACED_RUNE_DIACRITIC_ICON = "modules/olegs-qol/assets/icons/runesmith-rune-diacritic-traced.png";
 
 /** Stable content-ID compatibility data derived from the packaged Runesmith documents. */
 export const DIACRITIC_COMPATIBILITY = Object.freeze(Object.fromEntries(DIACRITIC_IDS.map((contentId) => [contentId, Object.freeze({
@@ -53,6 +56,13 @@ export function getCompositeRuneName(baseRune, diacritic) {
     const baseName = getRuneShortName(baseRune);
     const prefix = getRuneShortName(diacritic);
     return prefix && baseName ? `${prefix}${baseName}` : baseName ?? prefix ?? null;
+}
+
+/** Shared application presentation for repertoire rows and bearer Effects. */
+export function getRunesmithApplicationIcon(baseRune, diacritic, placement = "etched") {
+    const attached = validAttachedDiacritic(diacritic);
+    if (placement === "traced") return attached ? TRACED_RUNE_DIACRITIC_ICON : TRACED_RUNE_ICON;
+    return attached ? ETCHED_RUNE_DIACRITIC_ICON : baseRune?.img ?? "";
 }
 
 export function getDiacriticCompatibility(diacritic, baseRune, applications = []) {
