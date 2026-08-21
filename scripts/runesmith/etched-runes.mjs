@@ -17,6 +17,7 @@ import {
     validAttachedDiacritic,
     validateDiacriticCompatibility,
 } from "./diacritic-compatibility.mjs";
+import { isRunesmithDiacriticOnCooldown } from "./diacritic-cooldowns.mjs";
 
 const MODULE_ID = "olegs-qol";
 const I18N_PREFIX = "OLEGSQOL.Runesmith";
@@ -92,6 +93,7 @@ export function canEtchRunesmithRune(actor, record) {
     return Boolean(isRunesmith(actor) && canUpdate(actor) && !isRunesmithInActiveCombat(actor) &&
         ["rune", "diacritic"].includes(record?.kind) && record.level <= (getRunesmithCharacterLevel(actor) ?? 0) &&
         getKnownRunesmithContentIds(actor).has(record.contentId) &&
+        !isRunesmithDiacriticOnCooldown(actor, record.contentId) &&
         (record.kind !== "diacritic" || getEtchedRunesUsedSlots(readEtched(actor)) < (getEtchedRunesMaximum(actor) ?? 0)) &&
         (record.kind === "diacritic" || Boolean(profile)));
 }
@@ -1482,6 +1484,49 @@ function openTraceTargetChoice(record, candidates, onSelect, onClose, { sourceAc
     return true;
 }
 
+/** Recreates a consumed application through the normal Traced save path, without a dialog. */
+export async function retraceRunesmithApplicationAuthority({ sourceActor, application }) {
+    if (!isRunesmithChangesEnabled() || !isRunesmith(sourceActor) || !canUpdate(sourceActor) || !validApplication(application)) {
+        return { ok: false, code: "traceFailed" };
+    }
+    if (application.targetKind === "custom" || typeof application.bearerActorUuid !== "string") {
+        return { ok: false, code: "traceUnsupportedTarget" };
+    }
+    const targetActor = await resolveUuid(application.bearerActorUuid);
+    const targetTokenDocument = typeof application.bearerTokenUuid === "string"
+        ? await resolveUuid(application.bearerTokenUuid)
+        // Etched applications have no token UUID. Only use an unambiguous active bearer token,
+        // so the normal Traced save path still owns validation and persistence.
+        : (() => {
+            const activeTokens = (targetActor?.getActiveTokens?.(false, true) ?? targetActor?.getActiveTokens?.())
+                .map((token) => token?.document ?? token)
+                .filter((token) => token?.documentName === "Token" && token?.actor?.uuid === targetActor?.uuid);
+            return activeTokens.length === 1 ? activeTokens[0] : null;
+        })();
+    const targetToken = targetTokenDocument?.documentName === "Token"
+        ? targetTokenDocument
+        : targetTokenDocument?.document ?? null;
+    if (targetActor?.documentName !== "Actor" || targetToken?.actor?.uuid !== targetActor.uuid) {
+        return { ok: false, code: "traceFailed" };
+    }
+    const profile = getEtchTargetProfile(application.contentId);
+    if (!profile || !validateEtchTargetProfiles(runeRegistry.getAll())) return { ok: false, code: "traceFailed" };
+    const candidate = getApplicationTargets(targetActor, profile, sourceActor, targetToken).targets.find((entry) =>
+        entry.kind === application.targetKind && entry.uuid === application.targetUuid && entry.strikeId === application.strikeId
+    );
+    if (!candidate) return { ok: false, code: "traceUnsupportedTarget" };
+    const saved = await saveTracedRuneApplication({
+        sourceActor,
+        contentId: application.contentId,
+        targetActor,
+        targetToken,
+        candidate,
+        passiveOptions: foundry.utils.deepClone(application.options ?? {}),
+        saveOptions: { notify: false, returnResult: true, allowedTargetTokenUuid: targetToken.uuid },
+    });
+    return saved?.ok ? { ok: true } : { ok: false, code: saved?.code ?? "traceFailed" };
+}
+
 /**
  * Presentation-neutral snapshot of the optional configuration attached to a
  * rune application. The application flags remain the source of truth.
@@ -1986,6 +2031,7 @@ async function getEtchedBaseCandidates(actor, diacritic, replacingApplicationId 
             baseRune,
             bearer: application.targetKind === "custom" ? localize("custom") : bearerActor?.name ?? localize("missingBearer"),
             targetKind: application.targetKind,
+            sourceActor: actor,
         });
     }
     return candidates;
@@ -1993,8 +2039,19 @@ async function getEtchedBaseCandidates(actor, diacritic, replacingApplicationId 
 
 function diacriticChoiceContent(diacritic, candidates, titleKey) {
     const kindLabel = (kind) => ({ creature: localize("body"), item: localize("item"), strike: localize("unarmedAttack") }[kind] ?? localize("target"));
+    const unavailable = isRunesmithDiacriticOnCooldown(candidates[0]?.sourceActor, diacritic.contentId);
     const rows = candidates.map((candidate) => `<label class="olegs-qol-etch__choice"><input type="radio" name="base-application" value="${escapeHtml(candidate.application.applicationId)}"><img src="${escapeHtml(candidate.baseRune.img)}" alt=""><span><strong>${escapeHtml(candidate.baseRune.name.split(",", 1)[0])}</strong><small>${escapeHtml(localize("bearer"))}: ${escapeHtml(candidate.bearer)} · ${escapeHtml(kindLabel(candidate.targetKind))}</small></span></label>`).join("");
-    return `<div class="olegs-qol-etch"><p><strong>${escapeHtml(diacritic.name)}</strong></p><h3>${escapeHtml(localize(titleKey))}</h3><div class="olegs-qol-etch__choices">${rows}</div></div>`;
+    const displayedRows = unavailable
+        ? rows.replaceAll('class="olegs-qol-etch__choice"', 'class="olegs-qol-etch__choice is-disabled olegs-qol-etch__choice--unavailable"').replaceAll('<input type="radio"', '<input type="radio" disabled').replaceAll("<strong>", `<strong><i class="fa-solid fa-lock" aria-hidden="true"></i> ${escapeHtml(localize("sunCooldownUnavailable"))}: `)
+        : rows;
+    return `<div class="olegs-qol-etch"><p><strong>${escapeHtml(diacritic.name)}</strong></p><h3>${escapeHtml(localize(titleKey))}</h3><div class="olegs-qol-etch__choices">${displayedRows}</div></div>`;
+}
+
+function diacriticSelectorChoices(actor, candidates) {
+    return candidates.map((record) => {
+        const unavailable = isRunesmithDiacriticOnCooldown(actor, record.contentId);
+        return `<label class="olegs-qol-etch__choice ${unavailable ? "is-disabled olegs-qol-etch__choice--unavailable" : ""}"><input type="radio" name="diacritic" value="${escapeHtml(record.contentId)}" ${unavailable ? "disabled" : ""}><img src="${escapeHtml(record.img)}" alt=""><span><strong>${unavailable ? '<i class="fa-solid fa-lock" aria-hidden="true"></i> ' : ""}${escapeHtml(record.name)}</strong>${unavailable ? `<small>${escapeHtml(localize("sunCooldownUnavailable"))}</small>` : ""}</span></label>`;
+    }).join("");
 }
 
 async function updateAttachedDiacritic({ actor, baseApplicationId, diacriticContentId, replacing = false, onChanged, onBeforeUpdate, applicationState = "etched" }) {
@@ -2007,6 +2064,10 @@ async function updateAttachedDiacritic({ actor, baseApplicationId, diacriticCont
         if (!diacritic || diacritic.kind !== "diacritic" || !isDiacriticContentId(diacriticContentId) ||
             !getKnownRunesmithContentIds(actor).has(diacriticContentId) || diacritic.level > (getRunesmithCharacterLevel(actor) ?? 0)) {
             ui.notifications.error(localize("error.createFailed"));
+            return false;
+        }
+        if (isRunesmithDiacriticOnCooldown(actor, diacriticContentId)) {
+            ui.notifications.warn(localize("sunCooldownUnavailable"));
             return false;
         }
         const current = readApplications(actor, applicationState);
@@ -2053,6 +2114,10 @@ async function updateAttachedDiacritic({ actor, baseApplicationId, diacriticCont
 }
 
 async function openDiacriticEtch({ actor, diacritic, onChanged, onBeforeUpdate }) {
+    if (isRunesmithDiacriticOnCooldown(actor, diacritic?.contentId)) {
+        ui.notifications.warn(localize("sunCooldownUnavailable"));
+        return;
+    }
     if (!validateDiacriticCompatibility(runeRegistry.getAll())) { ui.notifications.error(localize("error.createFailed")); return; }
     const candidates = await getEtchedBaseCandidates(actor, diacritic);
     if (!candidates.length) { ui.notifications.warn(localize("noCompatibleEtchedRunes")); return; }
@@ -2076,7 +2141,7 @@ async function chooseTracedRunesmithDiacritic({ actor, baseApplicationId, onChan
         .map((entry) => entry.record);
     if (!candidates.length) { ui.notifications.warn(localize("noCompatibleKnownDiacritics")); return; }
     const actionKey = replacing ? "replaceDiacritic" : "attachDiacritic";
-    const content = `<div class="olegs-qol-etch"><h3>${escapeHtml(localize(actionKey))}</h3><div class="olegs-qol-etch__choices">${candidates.map((record) => `<label class="olegs-qol-etch__choice"><input type="radio" name="diacritic" value="${escapeHtml(record.contentId)}"><img src="${escapeHtml(record.img)}" alt=""><span><strong>${escapeHtml(record.name)}</strong></span></label>`).join("")}</div></div>`;
+    const content = `<div class="olegs-qol-etch"><h3>${escapeHtml(localize(actionKey))}</h3><div class="olegs-qol-etch__choices">${diacriticSelectorChoices(actor, candidates)}</div></div>`;
     const contentId = await choose(localize(actionKey), content, localize(actionKey), (root) => root.querySelector('input[name="diacritic"]:checked')?.value ?? null);
     if (!contentId) return;
     await updateAttachedDiacritic({ actor, baseApplicationId, diacriticContentId: contentId, replacing, onChanged, onBeforeUpdate, applicationState: "traced" });
@@ -2120,20 +2185,38 @@ export async function removeTracedRunesmithDiacritic({ actor, baseApplicationId,
     } finally { changingDiacritics.delete(operationKey); }
 }
 
-export async function replaceEtchedRunesmithDiacritic({ actor, baseApplicationId, onChanged, onBeforeUpdate }) {
-    if (!isRunesmithChangesEnabled()) return false;
+async function chooseEtchedRunesmithDiacritic({ actor, baseApplicationId, onChanged, onBeforeUpdate, replacing = false }) {
     if (!isRunesmith(actor) || !canUpdate(actor)) { ui.notifications.error(localize("error.noPermission")); return; }
     const application = readEtched(actor).find((entry) => entry?.applicationId === baseApplicationId);
-    if (!validApplication(application) || !validAttachedDiacritic(application.diacritic)) { ui.notifications.error(localize("error.createFailed")); return; }
-    const currentId = application.diacritic.contentId;
+    if (!validApplication(application) || (replacing ? !validAttachedDiacritic(application.diacritic) : validAttachedDiacritic(application.diacritic))) {
+        ui.notifications.error(localize("error.createFailed"));
+        return;
+    }
+    if (!validateDiacriticCompatibility(runeRegistry.getAll())) { ui.notifications.error(localize("error.createFailed")); return; }
     const known = getKnownRunesmithContentIds(actor);
     const level = getRunesmithCharacterLevel(actor) ?? 0;
-    const candidates = (await Promise.all(runeRegistry.getByKind("diacritic").filter((record) => record.contentId !== currentId && known.has(record.contentId) && record.level <= level).map(async (record) => ({ record, candidates: await getEtchedBaseCandidates(actor, record, baseApplicationId) })))).filter((entry) => entry.candidates.some((candidate) => candidate.application.applicationId === baseApplicationId)).map((entry) => entry.record);
+    const currentId = replacing ? application.diacritic.contentId : null;
+    const candidates = (await Promise.all(runeRegistry.getByKind("diacritic")
+        .filter((record) => record.contentId !== currentId && known.has(record.contentId) && record.level <= level)
+        .map(async (record) => ({ record, candidates: await getEtchedBaseCandidates(actor, record, replacing ? baseApplicationId : null) }))))
+        .filter((entry) => entry.candidates.some((candidate) => candidate.application.applicationId === baseApplicationId))
+        .map((entry) => entry.record);
     if (!candidates.length) { ui.notifications.warn(localize("noCompatibleKnownDiacritics")); return; }
-    const content = `<div class="olegs-qol-etch"><h3>${escapeHtml(localize("replaceDiacritic"))}</h3><div class="olegs-qol-etch__choices">${candidates.map((record) => `<label class="olegs-qol-etch__choice"><input type="radio" name="diacritic" value="${escapeHtml(record.contentId)}"><img src="${escapeHtml(record.img)}" alt=""><span><strong>${escapeHtml(record.name)}</strong></span></label>`).join("")}</div></div>`;
-    const contentId = await choose(localize("replaceDiacritic"), content, localize("replaceDiacritic"), (root) => root.querySelector('input[name="diacritic"]:checked')?.value ?? null);
+    const actionKey = replacing ? "replaceDiacritic" : "attachDiacritic";
+    const content = `<div class="olegs-qol-etch"><h3>${escapeHtml(localize(actionKey))}</h3><div class="olegs-qol-etch__choices">${diacriticSelectorChoices(actor, candidates)}</div></div>`;
+    const contentId = await choose(localize(actionKey), content, localize(actionKey), (root) => root.querySelector('input[name="diacritic"]:checked')?.value ?? null);
     if (!contentId) return;
-    await updateAttachedDiacritic({ actor, baseApplicationId, diacriticContentId: contentId, replacing: true, onChanged, onBeforeUpdate });
+    await updateAttachedDiacritic({ actor, baseApplicationId, diacriticContentId: contentId, replacing, onChanged, onBeforeUpdate });
+}
+
+export async function attachEtchedRunesmithDiacritic(options) {
+    if (!isRunesmithChangesEnabled()) return false;
+    return chooseEtchedRunesmithDiacritic({ ...options, replacing: false });
+}
+
+export async function replaceEtchedRunesmithDiacritic(options) {
+    if (!isRunesmithChangesEnabled()) return false;
+    return chooseEtchedRunesmithDiacritic({ ...options, replacing: true });
 }
 
 export async function removeEtchedRunesmithDiacritic({ actor, baseApplicationId, onChanged, onBeforeUpdate }) {

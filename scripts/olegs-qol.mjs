@@ -13,6 +13,7 @@ import {
 import {
     canEtchRunesmithRune,
     getAvailableRunicApplications,
+    attachEtchedRunesmithDiacritic,
     attachTracedRunesmithDiacritic,
     configureEtchedRunesmithApplication,
     getEtchedRunesmithEntries,
@@ -31,12 +32,14 @@ import {
     removeTracedRunePlaceholderAuthority,
     matchesEtchDamageRequirement,
     removeEtchedRunesmithDiacritic,
+    retraceRunesmithApplicationAuthority,
     removeEtchedRunesmithApplication,
     removeTracedRunesmithApplication,
     removeTracedRunesmithDiacritic,
     replaceTracedRunesmithDiacritic,
     replaceEtchedRunesmithDiacritic,
 } from "./runesmith/etched-runes.mjs";
+import { startRunesmithDiacriticCooldown } from "./runesmith/diacritic-cooldowns.mjs";
 import { getEtchTargetProfile } from "./runesmith/etch-target-profiles.mjs";
 import {
     applyRunesmithPreparedResistanceAdjustments,
@@ -106,6 +109,7 @@ const ICHELSU_CONTENT_ID = "runesmith.rune.ichelsu";
 const ULGATUS_CONTENT_ID = "runesmith.rune.ulgatus";
 const YUDICI_CONTENT_ID = "runesmith.rune.yudici";
 const KOJASTRI_CONTENT_ID = "runesmith.rune.kojastri";
+const SUN_DIACRITIC_CONTENT_ID = "runesmith.diacritic.sun";
 const RUNE_SPECIFIC_ACTIONS_CONTENT_IDS = new Set([
     ATRYL_CONTENT_ID,
     FEIKRIS_CONTENT_ID,
@@ -140,6 +144,46 @@ function getInvocationPresentationRecord(record, application) {
 function requiresInvocationDiacriticModifier(application) {
     return ["runesmith.diacritic.ur", "runesmith.diacritic.kit", "runesmith.diacritic.ti"]
         .includes(application?.diacritic?.contentId);
+}
+
+function getSunInvocationSnapshot(sourceActor, { contentId, applicationId, placement }) {
+    if (!sourceActor?.uuid || !["etched", "traced"].includes(placement) ||
+        typeof contentId !== "string" || typeof applicationId !== "string") return null;
+    const application = sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.[placement]
+        ?.find((entry) => entry?.applicationId === applicationId && entry?.contentId === contentId);
+    return application?.diacritic?.contentId === SUN_DIACRITIC_CONTENT_ID
+        ? foundry.utils.deepClone(application)
+        : null;
+}
+
+function withSunDiacriticPostInvoke(handler) {
+    return async (payload) => {
+        const sourceActor = typeof payload?.sourceActorUuid === "string"
+            ? await fromUuid(payload.sourceActorUuid)
+            : null;
+        const snapshot = sourceActor?.documentName === "Actor"
+            ? getSunInvocationSnapshot(sourceActor, payload)
+            : null;
+        const result = await handler(payload);
+        if (!result?.ok || !snapshot || !sourceActor?.uuid) return result;
+
+        const current = sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.[payload.placement] ?? [];
+        if (current.some((application) => application?.applicationId === snapshot.applicationId)) return result;
+        try {
+            if (!await startRunesmithDiacriticCooldown(sourceActor, SUN_DIACRITIC_CONTENT_ID)) {
+                console.error("Oleg's QoL | Failed to create Sun diacritic cooldown Effect.", { sourceActorUuid: sourceActor.uuid, applicationId: snapshot.applicationId });
+            }
+        } catch (error) {
+            console.error("Oleg's QoL | Failed to create Sun diacritic cooldown Effect.", { sourceActorUuid: sourceActor.uuid, applicationId: snapshot.applicationId, error });
+        }
+        try {
+            const retraced = await retraceRunesmithApplicationAuthority({ sourceActor, application: snapshot });
+            if (!retraced?.ok) console.error("Oleg's QoL | Failed to retrace a Sun diacritic invocation.", { sourceActorUuid: sourceActor.uuid, applicationId: snapshot.applicationId, code: retraced?.code ?? "traceFailed" });
+        } catch (error) {
+            console.error("Oleg's QoL | Failed to retrace a Sun diacritic invocation.", { sourceActorUuid: sourceActor.uuid, applicationId: snapshot.applicationId, error });
+        }
+        return result;
+    };
 }
 
 function localizeInvocationDamageType(damageType) {
@@ -895,7 +939,9 @@ initializeSocketLibAuthority({
         ["prepareRehgogDamageReservation", prepareRehgogDamageReservationAuthority],
         ["finalizeRehgogDamageReservation", finalizeRehgogDamageReservationAuthority],
         ["resolveMarssylInvocationSave", resolveMarssylInvocationSaveAuthority],
-    ],
+    ].map(([operation, handler]) => operation.startsWith("invoke")
+        ? [operation, withSunDiacriticPostInvoke(handler)]
+        : [operation, handler]),
     getLocale: getModuleLanguage,
     localize: localizeModule,
 });
@@ -4620,6 +4666,7 @@ function getKnownRunicEntryGroups(actor, viewModel) {
             const actions = new Map(
                 viewRecord.actions.map((action) => [action.type, action])
             );
+            const cooldown = viewRecord.status.reason === "diacritic-cooldown";
             return {
                 ...record,
                 viewModel: viewRecord,
@@ -4636,12 +4683,12 @@ function getKnownRunicEntryGroups(actor, viewModel) {
                 sendCardAria: localizeModule("Runesmith.sendRuneToChatName", {
                     name: record.name,
                 }),
-                unavailableTitle: localizeModule(
-                    "Runesmith.runeUnavailableCurrentLevel"
-                ),
-                unavailableAria: localizeModule("Runesmith.lockedRuneAria", {
-                    level: record.level,
-                }),
+                unavailableTitle: cooldown
+                    ? localizeModule("Runesmith.sunCooldownUnavailable")
+                    : localizeModule("Runesmith.runeUnavailableCurrentLevel"),
+                unavailableAria: cooldown
+                    ? localizeModule("Runesmith.sunCooldownUnavailable")
+                    : localizeModule("Runesmith.lockedRuneAria", { level: record.level }),
                 canEtch: actions.get(RUNIC_ENTRY_ACTIONS.ETCH)?.enabled ?? false,
                 canTrace: actions.get(RUNIC_ENTRY_ACTIONS.TRACE)?.enabled ?? false,
                 isRuneSpecificControlsPilot: RUNE_SPECIFIC_ACTIONS_CONTENT_IDS.has(
@@ -7112,15 +7159,20 @@ function getRunicEntryActionRegistry() {
     }));
     registry.register({
         type: RUNIC_ENTRY_ACTIONS.ATTACH_DIACRITIC,
-        placements: "traced",
+        placements: ["etched", "traced"],
         visible: ({ record, hasDiacritic }) => Boolean(record && !hasDiacritic),
         exclusive: true,
         disableWhileRunning: true,
-    }, ({ intent, context }) => attachTracedRunesmithDiacritic({
-        actor: context.actor,
-        baseApplicationId: intent.applicationId,
-        onChanged: refreshRunicEntryForActor,
-    }));
+    }, ({ intent, context }) => {
+        const options = {
+            actor: context.actor,
+            baseApplicationId: intent.applicationId,
+            onChanged: refreshRunicEntryForActor,
+        };
+        return intent.placement === "traced"
+            ? attachTracedRunesmithDiacritic(options)
+            : attachEtchedRunesmithDiacritic(options);
+    });
     registry.register({
         type: RUNIC_ENTRY_ACTIONS.REPLACE_DIACRITIC,
         placements: ["etched", "traced"],
@@ -7531,6 +7583,7 @@ async function injectRunicEntry(sheet, html, hookName = "unknown") {
         );
         const attachApplicationView = (entry) => {
             const application = applicationViews.get(entry.applicationId) ?? null;
+            const actions = new Map((application?.actions ?? []).map((action) => [action.type, action]));
             return {
                 ...entry,
                 viewModel: application,
@@ -7540,6 +7593,7 @@ async function injectRunicEntry(sheet, html, hookName = "unknown") {
                 status: application?.status ?? null,
                 warnings: application?.warnings ?? [],
                 actions: application?.actions ?? [],
+                canAttachDiacritic: actions.get(RUNIC_ENTRY_ACTIONS.ATTACH_DIACRITIC)?.enabled ?? false,
                 lifecycleLabel: application?.placement === "traced"
                     ? application.lifecycle?.mode === "combat"
                         ? localizeModule("Runesmith.tracedLifecycleCombat")

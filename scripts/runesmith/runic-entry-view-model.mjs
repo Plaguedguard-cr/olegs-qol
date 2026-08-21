@@ -11,6 +11,7 @@ import {
     getEtchedRunesUsedSlots,
     getRunicApplicationConfigurationState,
 } from "./etched-runes.mjs";
+import { isRunesmithDiacriticOnCooldown } from "./diacritic-cooldowns.mjs";
 
 const MODULE_ID = "olegs-qol";
 const RUNESMITH_LEVELS = Object.freeze([1, 5, 9, 13, 17]);
@@ -134,7 +135,9 @@ export async function buildRunicEntryViewModel(actor, { actionRegistry = null } 
 
     for (const record of records) {
         if (!knownContentIds.has(record.contentId)) continue;
-        const unavailable = record.level > actorLevel;
+        const cooldown = record.contentId === "runesmith.diacritic.sun" &&
+            isRunesmithDiacriticOnCooldown(actor, record.contentId);
+        const unavailable = record.level > actorLevel || cooldown;
         const canEtch = canEtchRunesmithRune(actor, record);
         const canTrace = record.kind === "rune" && !unavailable &&
             Boolean(game.user?.isGM || actor?.isOwner);
@@ -160,8 +163,8 @@ export async function buildRunicEntryViewModel(actor, { actionRegistry = null } 
             traits: Object.freeze([...record.traits]),
             placement: "repertoire",
             applicationId: null,
-            status: Object.freeze({ available: !unavailable, reason: unavailable ? "level-unavailable" : null }),
-            warnings: Object.freeze(unavailable ? [warning("level-unavailable", { level: record.level })] : []),
+            status: Object.freeze({ available: !unavailable, reason: cooldown ? "diacritic-cooldown" : unavailable ? "level-unavailable" : null }),
+            warnings: Object.freeze(unavailable ? [warning(cooldown ? "diacritic-cooldown" : "level-unavailable", { level: record.level })] : []),
             actions: actionRegistry?.getActions(actionContext) ?? Object.freeze([]),
         }));
     }

@@ -1000,6 +1000,7 @@
 }
 
 .olegs-qol-etch__choice.is-disabled { opacity: 0.58; }
+.olegs-qol-etch__choice--unavailable { cursor: not-allowed; filter: grayscale(1); }
 .olegs-qol-etch__choice img { width: 2rem; height: 2rem; object-fit: cover; border: 0; }
 .olegs-qol-etch__choice span, .olegs-qol-etch__choice small { min-width: 0; display: block; overflow-wrap: anywhere; }
 
@@ -1845,6 +1846,8 @@
 
 .olegs-qol-runic-entry__rune-row--unavailable {
     background: var(--bg);
+    filter: grayscale(1);
+    opacity: 0.62;
 }
 
 .olegs-qol-runic-entry__empty-state {
