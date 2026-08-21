@@ -56,9 +56,18 @@ import {
     initializeSocketLibAuthority,
 } from "./authority/socketlib-authority.mjs";
 import {
+    normalizeRunicEntryActionIntent,
     RUNIC_ENTRY_ACTIONS,
     RunicEntryActionRegistry,
 } from "./runesmith/runic-entry-action-registry.mjs";
+import {
+    getInvocationDamagePresentation,
+    getInvocationDiacriticModifier,
+    isInvocationDiacriticModifier,
+    isTiDamageType,
+    TI_DAMAGE_TYPES,
+} from "./runesmith/diacritic-invocation-modifiers.mjs";
+import { getCompositeRuneName, validAttachedDiacritic } from "./runesmith/diacritic-compatibility.mjs";
 import { mountRunicEntryController } from "./runesmith/runic-entry-controller.mjs";
 import { buildRunicEntryViewModel } from "./runesmith/runic-entry-view-model.mjs";
 import { openQuickDamage } from "./quick-damage/quick-damage-app.mjs";
@@ -109,6 +118,109 @@ const RUNE_SPECIFIC_ACTIONS_CONTENT_IDS = new Set([
     LYSKEL_CONTENT_ID,
     ZOHK_CONTENT_ID,
 ]);
+
+function getAuthorityInvocationDiacriticModifier({ application, baseRune, applications, sourceActor, tiDamageType = null }) {
+    return getInvocationDiacriticModifier({
+        application,
+        baseRune,
+        applications,
+        sourceActorUuid: sourceActor?.uuid,
+        runesmithLevel: getRunesmithCharacterLevel(sourceActor),
+        tiDamageType,
+    });
+}
+
+function getInvocationPresentationRecord(record, application) {
+    if (!record || !validAttachedDiacritic(application?.diacritic)) return record;
+    const diacritic = runeRegistry.get(application.diacritic.contentId);
+    const name = diacritic?.kind === "diacritic" ? getCompositeRuneName(record, diacritic) : null;
+    return typeof name === "string" && name ? { ...record, name } : record;
+}
+
+function requiresInvocationDiacriticModifier(application) {
+    return ["runesmith.diacritic.ur", "runesmith.diacritic.kit", "runesmith.diacritic.ti"]
+        .includes(application?.diacritic?.contentId);
+}
+
+function localizeInvocationDamageType(damageType) {
+    const suffix = typeof damageType === "string" ? `${damageType[0]?.toUpperCase() ?? ""}${damageType.slice(1)}` : "";
+    return localizeModule(`Runesmith.invocationDamageType${suffix}`);
+}
+
+function getInvocationDamageButtonLabel({ data, baseDamageType, fallbackLabel, modifier = null }) {
+    const presentation = getInvocationDamagePresentation({
+        formula: data.formula,
+        displayFormula: data.displayFormula,
+        damageType: baseDamageType,
+        modifier,
+    });
+    if (presentation.displayFormula === data.displayFormula && presentation.damageType === baseDamageType) return fallbackLabel;
+    return localizeModule("Runesmith.diacriticInvokeDamage", {
+        formula: presentation.displayFormula,
+        damageType: localizeInvocationDamageType(presentation.damageType),
+    });
+}
+
+function getChatMessageInvocationDiacriticModifier(element) {
+    const messageId = element?.closest?.("li.chat-message")?.dataset?.messageId;
+    const modifier = game.messages?.get(messageId ?? "")?.flags?.[MODULE_ID]?.runesmithInvoke?.diacriticModifier;
+    return isInvocationDiacriticModifier(modifier) ? modifier : null;
+}
+
+function getChatMessageInvocationRuneName(element, fallback = "") {
+    const messageId = element?.closest?.("li.chat-message")?.dataset?.messageId;
+    const name = game.messages?.get(messageId ?? "")?.flags?.[MODULE_ID]?.runesmithInvoke?.runeName;
+    return typeof name === "string" && name ? name : fallback;
+}
+
+function getInvocationSaveModifiers({ targetActor, modifier }) {
+    if (!isInvocationDiacriticModifier(modifier) || modifier.bearerSaveStatusPenalty !== -1 ||
+        targetActor?.uuid !== modifier.bearerActorUuid || typeof game.pf2e?.Modifier !== "function") return [];
+    return [new game.pf2e.Modifier({
+        label: localizeModule("Runesmith.diacriticKitSavePenalty"),
+        slug: "kit-diacritic-invocation-save",
+        modifier: modifier.bearerSaveStatusPenalty,
+        type: "status",
+    })];
+}
+
+async function addInvocationDamageStatusBonus({ existingWindows, modifier }) {
+    if (!isInvocationDiacriticModifier(modifier) || modifier.damageStatusBonus <= 0 || typeof game.pf2e?.Modifier !== "function") return;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve));
+        const dialog = Object.values(ui.windows ?? {}).find((application) =>
+            !existingWindows.has(application) && application?.formulaData?.base && application?.context?.type === "damage-roll");
+        if (!dialog) continue;
+        dialog.formulaData.modifiers.push(new game.pf2e.Modifier({
+            label: localizeModule("Runesmith.diacriticUrDamageBonus", { value: modifier.damageStatusBonus }),
+            slug: "ur-diacritic-invocation-damage",
+            modifier: modifier.damageStatusBonus,
+            type: "status",
+        }));
+        dialog.render(false);
+        return;
+    }
+}
+
+async function openInvocationDamageRoll({ sourceActor, root, formula, modifier = null }) {
+    if (!(root instanceof HTMLElement) || typeof formula !== "string") throw new Error("Runesmith invocation damage roll is unavailable.");
+    const adjustedFormula = getInvocationDamagePresentation({ formula, displayFormula: formula, damageType: null, modifier }).formula;
+    const traits = isInvocationDiacriticModifier(modifier) && modifier.nonlethal ? "|traits:nonlethal" : "";
+    const enriched = await TextEditor.enrichHTML(`@Damage[${adjustedFormula}|baseFormula:${adjustedFormula}|immutable:true${traits}]`, {
+        relativeTo: sourceActor,
+        rollData: sourceActor.getRollData?.() ?? {},
+    });
+    const container = document.createElement("div"); container.innerHTML = enriched;
+    const link = container.querySelector("a[data-damage-roll]");
+    if (!(link instanceof HTMLElement)) throw new Error("PF2e damage link is unavailable.");
+    link.classList.add("olegs-qol-esvadir-hidden-roll"); root.append(link);
+    try {
+        const existingWindows = new Set(Object.values(ui.windows ?? {}));
+        const roll = TextEditor._onClickInlineRoll({ target: link, ctrlKey: false, metaKey: false, shiftKey: modifier?.damageStatusBonus > 0 ? false : !game.user?.settings?.showDamageDialogs });
+        await addInvocationDamageStatusBonus({ existingWindows, modifier });
+        await roll;
+    } finally { link.remove(); }
+}
 const JURROZ_OFF_GUARD_EFFECT_ID = "JurzOffGuard0001";
 const JURROZ_OFF_GUARD_EFFECT_UUID = `Compendium.${MODULE_ID}.effects.Item.${JURROZ_OFF_GUARD_EFFECT_ID}`;
 const JURROZ_INVOCATION_EFFECT_TEMPLATE_ID = "JurrozInvOffG001";
@@ -168,7 +280,6 @@ const pendingJurrozInvocations = new Set();
 const pendingJurrozAttackMessages = new Set();
 const pendingEsvadirDamage = new Set();
 const pendingEsvadirSaveResolutionRequests = new Set();
-const pendingEsvadirDamageDialogClaims = new Set();
 const pendingRanshuInvocations = new Set();
 const pendingSertumInvocations = new Set();
 const pendingTilusInvocations = new Set();
@@ -180,11 +291,9 @@ const pendingUlgatusInvocations = new Set();
 const pendingUlgatusConditionChanges = new Set();
 const pendingKojastriInvocations = new Set();
 const pendingRanshuSaveResolutionRequests = new Set();
-const pendingRanshuDamageDialogClaims = new Set();
 const pendingRanshuTurnReminders = new Set();
 const pendingCamonicaInvocations = new Set();
 const pendingCamonicaSaveResolutionRequests = new Set();
-const pendingCamonicaDamageDialogClaims = new Set();
 const pendingCamonicaTurnReminders = new Set();
 const pendingHoltrikInvocations = new Set();
 const pendingOljinexInvocations = new Set();
@@ -193,14 +302,11 @@ const pendingAtrylInvocations = new Set();
 const pendingOraloqInvocations = new Set();
 const pendingBaruielInvocations = new Set();
 const pendingAtrylSaveResolutionRequests = new Set();
-const pendingAtrylDamageDialogClaims = new Set();
 const pendingThullaxInvocations = new Set();
 const pendingThullaxSaveResolutionRequests = new Set();
 const pendingThullaxSaveResolutions = new Set();
-const pendingThullaxDamageDialogClaims = new Set();
 const pendingLyskelInvocations = new Set();
 const pendingLyskelSaveResolutionRequests = new Set();
-const pendingLyskelDamageDialogClaims = new Set();
 const pendingLyskelTurnReminders = new Set();
 const pendingZohkInvocations = new Set();
 const pendingZohkTurnReminders = new Set();
@@ -772,12 +878,6 @@ initializeSocketLibAuthority({
         ["resolveThullaxInvocationSave", resolveThullaxInvocationSaveAuthority],
         ["resolveLyskelInvocationSave", resolveLyskelInvocationSaveAuthority],
         ["resolveCamonicaInvocationSave", resolveCamonicaInvocationSaveAuthority],
-        ["claimEsvadirDamageDialog", claimEsvadirDamageDialogAuthority],
-        ["claimRanshuDamageDialog", claimRanshuDamageDialogAuthority],
-        ["claimAtrylDamageDialog", claimAtrylDamageDialogAuthority],
-        ["claimThullaxDamageDialog", claimThullaxDamageDialogAuthority],
-        ["claimLyskelDamageDialog", claimLyskelDamageDialogAuthority],
-        ["claimCamonicaDamageDialog", claimCamonicaDamageDialogAuthority],
         ["postRanshuTurnReminder", postRanshuTurnReminderAuthority],
         ["postCamonicaTurnReminder", postCamonicaTurnReminderAuthority],
         ["postLyskelTurnReminder", postLyskelTurnReminderAuthority],
@@ -882,7 +982,7 @@ async function invokeAstilluAuthority({ sourceActorUuid, runeUuid, contentId, ap
         }
         if (!removed) return { ok: false, code: "astillu-effect-removal-failed" };
 
-        await createAstilluInvocationMessage({ sourceActor, record, placement, applicationId });
+        await createAstilluInvocationMessage({ sourceActor, record: getInvocationPresentationRecord(record, application), placement, applicationId });
         return { ok: true };
     } catch (error) {
         console.error("Oleg's QoL | Astillu invocation authority failed.", { sourceActorUuid, applicationId, placement, error });
@@ -955,7 +1055,7 @@ async function invokeFeikrisAuthority({ sourceActorUuid, runeUuid, contentId, ap
         }
         if (!removed) return { ok: false, code: "feikris-effect-removal-failed" };
 
-        await createFeikrisInvocationMessage({ sourceActor, bearerActor, record, placement, applicationId });
+        await createFeikrisInvocationMessage({ sourceActor, bearerActor, record: getInvocationPresentationRecord(record, application), placement, applicationId });
         return { ok: true };
     } catch (error) {
         console.error("Oleg's QoL | Feikris invocation authority failed.", { sourceActorUuid, applicationId, placement, error });
@@ -1080,7 +1180,7 @@ async function invokeJurrozAuthority({ sourceActorUuid, runeUuid, contentId, app
         [templateEffect] = await bearerActor.createEmbeddedDocuments("Item", [jurrozInvocationEffectSource({ sourceActor, bearerActor, record, invocationId })]);
         if (!templateEffect) throw new Error("Jurroz invocation Effect template creation failed.");
         await templateEffect.update({ [`flags.${MODULE_ID}.${JURROZ_INVOCATION_EFFECT_FLAG}.sourceItemId`]: templateEffect.id });
-        invocationMessage = await createJurrozInvocationMessage({ sourceActor, bearerActor, record, placement, applicationId, templateEffect });
+        invocationMessage = await createJurrozInvocationMessage({ sourceActor, bearerActor, record: getInvocationPresentationRecord(record, application), placement, applicationId, templateEffect });
         if (!await consumeJurrozApplication({ sourceActor, bearerActor, applicationId, placement, applications })) {
             throw new Error("Jurroz application removal failed.");
         }
@@ -1143,7 +1243,7 @@ async function configureJurrozInvocationEffectAuthority({ requestingUserId, effe
     return { ok: true };
 }
 
-async function invokeEsvadirAuthority({ sourceActorUuid, runeUuid, contentId, applicationId, placement, targetTokenUuid, requestingUserId }) {
+async function invokeEsvadirAuthority({ sourceActorUuid, runeUuid, contentId, applicationId, placement, targetTokenUuid, requestingUserId, tiDamageType = null }) {
     if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     if (!game.user?.isGM || game.users?.activeGM !== game.user ||
         contentId !== ESVADIR_CONTENT_ID || !["etched", "traced"].includes(placement) ||
@@ -1169,6 +1269,8 @@ async function invokeEsvadirAuthority({ sourceActorUuid, runeUuid, contentId, ap
         const applications = sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.[placement];
         const application = Array.isArray(applications) ? applications.find((entry) => entry?.applicationId === applicationId && entry?.contentId === ESVADIR_CONTENT_ID) : null;
         if (!application) return { ok: false, code: "esvadir-application-unavailable" };
+        const diacriticModifier = getAuthorityInvocationDiacriticModifier({ application, baseRune: record, applications, sourceActor, tiDamageType });
+        if (requiresInvocationDiacriticModifier(application) && !diacriticModifier) return { ok: false, code: "esvadir-application-unavailable" };
 
         let effectRemoved = false;
         if (placement === "etched") {
@@ -1199,7 +1301,7 @@ async function invokeEsvadirAuthority({ sourceActorUuid, runeUuid, contentId, ap
         const invocationId = foundry.utils.randomID();
         await createEsvadirInvocationMessage({
             sourceActor,
-            record,
+            record: getInvocationPresentationRecord(record, application),
             invocation: {
                 invocationId,
                 sourceActorUuid: sourceActor.uuid,
@@ -1209,6 +1311,7 @@ async function invokeEsvadirAuthority({ sourceActorUuid, runeUuid, contentId, ap
                 placement,
                 applicationId,
                 controllerUserId: requestingUserId,
+                diacriticModifier,
             },
             placement,
         });
@@ -1253,20 +1356,11 @@ async function resolveEsvadirInvocationSaveAuthority({ invocationId, saveMessage
         if (saveActor?.uuid !== invocation.targetActorUuid || !getRunesmithPrimaryClass(sourceActor) || !getEsvadirInvocationData(sourceActor)) {
             return { ok: false, code: "invalid-esvadir-save-result" };
         }
-        if (outcome === "criticalSuccess") {
-            await invocationMessage.update({
-                [`flags.${MODULE_ID}.${ESVADIR_INVOCATION_FLAG}.processed`]: true,
-                [`flags.${MODULE_ID}.${ESVADIR_INVOCATION_FLAG}.outcome`]: outcome,
-            });
-            return { ok: true, outcome, damagePosted: false };
-        }
         await invocationMessage.update({
             [`flags.${MODULE_ID}.${ESVADIR_INVOCATION_FLAG}.processed`]: true,
-            [`flags.${MODULE_ID}.${ESVADIR_INVOCATION_FLAG}.damageDialogState`]: "requested",
-            [`flags.${MODULE_ID}.${ESVADIR_INVOCATION_FLAG}.damageDialogUserId`]: invocation.controllerUserId ?? saveMessage.user?.id ?? null,
             [`flags.${MODULE_ID}.${ESVADIR_INVOCATION_FLAG}.outcome`]: outcome,
         });
-        return { ok: true, outcome, damageDialogRequested: true };
+        return { ok: true, outcome };
     } catch (error) {
         console.error("Oleg's QoL | Failed to resolve Esvadir invocation save.", { invocationId, saveMessageId, error });
         return { ok: false, code: "esvadir-save-resolution-failed" };
@@ -1275,28 +1369,7 @@ async function resolveEsvadirInvocationSaveAuthority({ invocationId, saveMessage
     }
 }
 
-async function claimEsvadirDamageDialogAuthority({ sourceActorUuid, invocationId, requestingUserId }) {
-    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
-    if (!game.user?.isGM || game.users?.activeGM !== game.user ||
-        ![sourceActorUuid, invocationId, requestingUserId].every((value) => typeof value === "string" && value)) {
-        return { ok: false, code: "invalid-esvadir-damage-dialog" };
-    }
-    const invocationMessage = game.messages?.contents?.find((message) =>
-        message?.flags?.[MODULE_ID]?.[ESVADIR_INVOCATION_FLAG]?.invocationId === invocationId
-    ) ?? null;
-    const invocation = invocationMessage?.flags?.[MODULE_ID]?.[ESVADIR_INVOCATION_FLAG];
-    if (!invocation || invocation.sourceActorUuid !== sourceActorUuid ||
-        invocation.damageDialogState !== "requested" || invocation.damageDialogUserId !== requestingUserId ||
-        !invocation.processed || !["etched", "traced"].includes(invocation.placement)) {
-        return { ok: false, code: "esvadir-damage-dialog-unavailable" };
-    }
-    await invocationMessage.update({
-        [`flags.${MODULE_ID}.${ESVADIR_INVOCATION_FLAG}.damageDialogState`]: "opened",
-    });
-    return { ok: true };
-}
-
-async function invokeRanshuAuthority({ sourceActorUuid, runeUuid, contentId, applicationId, placement, requestingUserId }) {
+async function invokeRanshuAuthority({ sourceActorUuid, runeUuid, contentId, applicationId, placement, requestingUserId, tiDamageType = null }) {
     if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     if (!game.user?.isGM || game.users?.activeGM !== game.user || contentId !== RANSHU_CONTENT_ID ||
         !["etched", "traced"].includes(placement) || ![sourceActorUuid, runeUuid, applicationId].every((value) => typeof value === "string" && value)) {
@@ -1316,6 +1389,8 @@ async function invokeRanshuAuthority({ sourceActorUuid, runeUuid, contentId, app
             entry.applicationId === applicationId && entry.placement === placement && entry.rune?.uuid === record?.uuid
         );
         if (!record || !application || !normalized) return { ok: false, code: "ranshu-application-unavailable" };
+        const diacriticModifier = getAuthorityInvocationDiacriticModifier({ application, baseRune: record, applications, sourceActor, tiDamageType });
+        if (requiresInvocationDiacriticModifier(application) && !diacriticModifier) return { ok: false, code: "ranshu-application-unavailable" };
 
         const targetActor = typeof application.bearerActorUuid === "string" ? await fromUuid(application.bearerActorUuid) : null;
         const targetCanSave = Boolean(targetActor?.documentName === "Actor" && targetActor.getStatistic?.("fortitude")?.roll);
@@ -1340,7 +1415,7 @@ async function invokeRanshuAuthority({ sourceActorUuid, runeUuid, contentId, app
         const invocationId = foundry.utils.randomID();
         await createRanshuInvocationMessage({
             sourceActor,
-            record,
+            record: getInvocationPresentationRecord(record, application),
             invocation: {
                 invocationId,
                 sourceActorUuid: sourceActor.uuid,
@@ -1350,6 +1425,7 @@ async function invokeRanshuAuthority({ sourceActorUuid, runeUuid, contentId, app
                 placement,
                 applicationId,
                 controllerUserId: requestingUserId,
+                diacriticModifier,
             },
             placement,
         });
@@ -1423,7 +1499,7 @@ async function invokeZohkAuthority({ sourceActorUuid, runeUuid, contentId, appli
             removed = Boolean((await removeTracedRunePlaceholderAuthority({ sourceActorUuid: sourceActor.uuid, targetActorUuid: bearerActor.uuid, applicationId }))?.ok);
         }
         if (!removed) return { ok: false, code: "zohk-effect-removal-failed" };
-        await createZohkInvocationMessage({ sourceActor, record, placement, applicationId });
+        await createZohkInvocationMessage({ sourceActor, record: getInvocationPresentationRecord(record, application), placement, applicationId });
         return { ok: true };
     } catch (error) {
         console.error("Oleg's QoL | Zohk invocation authority failed.", { sourceActorUuid, applicationId, placement, error });
@@ -1471,7 +1547,7 @@ async function invokeSertumAuthority({ sourceActorUuid, runeUuid, contentId, app
         }
         if (!removed) return { ok: false, code: "sertum-effect-removal-failed" };
 
-        await createSertumInvocationMessage({ sourceActor, record, placement, applicationId });
+        await createSertumInvocationMessage({ sourceActor, record: getInvocationPresentationRecord(record, application), placement, applicationId });
         return { ok: true };
     } catch (error) {
         console.error("Oleg's QoL | Sertum invocation authority failed.", { sourceActorUuid, applicationId, placement, error });
@@ -1519,7 +1595,7 @@ async function invokeTilusAuthority({ sourceActorUuid, runeUuid, contentId, appl
         }
         if (!removed) return { ok: false, code: "tilus-effect-removal-failed" };
 
-        await createTilusInvocationMessage({ sourceActor, record, placement, applicationId });
+        await createTilusInvocationMessage({ sourceActor, record: getInvocationPresentationRecord(record, application), placement, applicationId });
         return { ok: true };
     } catch (error) {
         console.error("Oleg's QoL | Tilus invocation authority failed.", { sourceActorUuid, applicationId, placement, error });
@@ -1592,7 +1668,7 @@ async function invokePluunaAuthority({ sourceActorUuid, runeUuid, contentId, app
 
         lightEffect = await createPluunaInvocationLightEffect({ bearerActor, sourceActor, applicationId });
         if (!lightEffect) return { ok: false, code: "pluuna-light-failed" };
-        invocationMessage = await createPluunaInvocationMessage({ sourceActor, record, placement, applicationId });
+        invocationMessage = await createPluunaInvocationMessage({ sourceActor, record: getInvocationPresentationRecord(record, application), placement, applicationId });
 
         let removed = false;
         if (placement === "etched") {
@@ -1664,7 +1740,7 @@ async function invokeLedriaAuthority({ sourceActorUuid, runeUuid, contentId, app
             removed = Boolean((await removeTracedRunePlaceholderAuthority({ sourceActorUuid: sourceActor.uuid, targetActorUuid: bearerActor.uuid, applicationId }))?.ok);
         }
         if (!removed) return { ok: false, code: "ledria-effect-removal-failed" };
-        await createLedriaInvocationMessage({ sourceActor, record, placement, applicationId });
+        await createLedriaInvocationMessage({ sourceActor, record: getInvocationPresentationRecord(record, application), placement, applicationId });
         return { ok: true };
     } catch (error) {
         console.error("Oleg's QoL | Ledria invocation authority failed.", { sourceActorUuid, applicationId, placement, error });
@@ -1771,7 +1847,7 @@ async function invokeIchelsuAuthority({ sourceActorUuid, runeUuid, contentId, ap
             if (!effect) throw new Error("Ichelsu Revealing Eyes Effect creation failed.");
             createdEffects.push(effect);
         }
-        invocationMessage = await createIchelsuInvocationMessage({ sourceActor, record, placement, applicationId });
+        invocationMessage = await createIchelsuInvocationMessage({ sourceActor, record: getInvocationPresentationRecord(record, application), placement, applicationId });
         if (!await consumeIchelsuApplication({ sourceActor, bearerActor, applicationId, placement, applications })) {
             throw new Error("Ichelsu application removal failed.");
         }
@@ -1827,7 +1903,7 @@ async function getUlgatusApplicationState({ sourceActorUuid, applicationId, plac
     if (!record || !application || !normalized || bearerActor?.documentName !== "Actor" ||
         armor?.documentName !== "Item" || armor.type !== "armor" || armor.actor?.uuid !== bearerActor.uuid ||
         !getUlgatusPassiveEffect({ bearerActor, sourceActor, applicationId, placement, armor })) return null;
-    return { sourceActor, record, applications, application, bearerActor, armor };
+    return { sourceActor, record: getInvocationPresentationRecord(record, application), applications, application, bearerActor, armor };
 }
 
 async function setUlgatusCooldown({ sourceActor, applicationId, placement }) {
@@ -2051,25 +2127,11 @@ async function resolveRanshuInvocationSaveAuthority({ invocationId, saveMessageI
     await invocationMessage.update({
         [`flags.${MODULE_ID}.${RANSHU_INVOCATION_FLAG}.processed`]: true,
         [`flags.${MODULE_ID}.${RANSHU_INVOCATION_FLAG}.outcome`]: outcome,
-        ...(outcome === "criticalSuccess" ? {} : {
-            [`flags.${MODULE_ID}.${RANSHU_INVOCATION_FLAG}.damageDialogState`]: "requested",
-            [`flags.${MODULE_ID}.${RANSHU_INVOCATION_FLAG}.damageDialogUserId`]: invocation.controllerUserId ?? message.user?.id ?? null,
-        }),
     });
-    return { ok: true, outcome, damageDialogRequested: outcome !== "criticalSuccess" };
+    return { ok: true, outcome };
 }
 
-async function claimRanshuDamageDialogAuthority({ sourceActorUuid, invocationId, requestingUserId }) {
-    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
-    if (!game.user?.isGM || game.users?.activeGM !== game.user || ![sourceActorUuid, invocationId, requestingUserId].every((value) => typeof value === "string" && value)) return { ok: false, code: "invalid-ranshu-damage-dialog" };
-    const message = game.messages?.contents?.find((entry) => entry?.flags?.[MODULE_ID]?.[RANSHU_INVOCATION_FLAG]?.invocationId === invocationId) ?? null;
-    const invocation = message?.flags?.[MODULE_ID]?.[RANSHU_INVOCATION_FLAG];
-    if (!invocation || invocation.sourceActorUuid !== sourceActorUuid || invocation.damageDialogState !== "requested" || invocation.damageDialogUserId !== requestingUserId || !invocation.processed) return { ok: false, code: "ranshu-damage-dialog-unavailable" };
-    await message.update({ [`flags.${MODULE_ID}.${RANSHU_INVOCATION_FLAG}.damageDialogState`]: "opened" });
-    return { ok: true };
-}
-
-async function invokeCamonicaAuthority({ sourceActorUuid, runeUuid, contentId, applicationId, placement, requestingUserId }) {
+async function invokeCamonicaAuthority({ sourceActorUuid, runeUuid, contentId, applicationId, placement, requestingUserId, tiDamageType = null }) {
     if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     if (!game.user?.isGM || game.users?.activeGM !== game.user || contentId !== CAMONICA_CONTENT_ID ||
         !["etched", "traced"].includes(placement) || ![sourceActorUuid, runeUuid, applicationId].every((value) => typeof value === "string" && value)) {
@@ -2102,6 +2164,8 @@ async function invokeCamonicaAuthority({ sourceActorUuid, runeUuid, contentId, a
                 item.flags[MODULE_ID].tracedRunePlaceholder.sourceActorUuid === sourceActor.uuid
         );
         if (!linkedEffect) return { ok: false, code: "camonica-application-unavailable" };
+        const diacriticModifier = getAuthorityInvocationDiacriticModifier({ application, baseRune: record, applications, sourceActor, tiDamageType });
+        if (requiresInvocationDiacriticModifier(application) && !diacriticModifier) return { ok: false, code: "camonica-application-unavailable" };
         let effectRemoved = false;
         if (placement === "etched") {
             const removal = await removeEtchedRunesmithApplicationAndEffect({ actor: sourceActor, applicationId, force: true });
@@ -2117,8 +2181,8 @@ async function invokeCamonicaAuthority({ sourceActorUuid, runeUuid, contentId, a
         if (!effectRemoved) return { ok: false, code: "camonica-effect-removal-failed" };
         const invocationId = foundry.utils.randomID();
         await createCamonicaInvocationMessage({
-            sourceActor, record,
-            invocation: { invocationId, sourceActorUuid: sourceActor.uuid, targetActorUuid: targetCanSave ? targetActor.uuid : null, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId, controllerUserId: requestingUserId },
+            sourceActor, record: getInvocationPresentationRecord(record, application),
+            invocation: { invocationId, sourceActorUuid: sourceActor.uuid, targetActorUuid: targetCanSave ? targetActor.uuid : null, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId, controllerUserId: requestingUserId, diacriticModifier },
             placement,
         });
         return { ok: true, invocationId };
@@ -2164,19 +2228,8 @@ async function resolveCamonicaInvocationSaveAuthority({ invocationId, saveMessag
     await invocationMessage.update({
         [`flags.${MODULE_ID}.${CAMONICA_INVOCATION_FLAG}.processed`]: true,
         [`flags.${MODULE_ID}.${CAMONICA_INVOCATION_FLAG}.outcome`]: outcome,
-        ...(outcome === "criticalSuccess" ? {} : { [`flags.${MODULE_ID}.${CAMONICA_INVOCATION_FLAG}.damageDialogState`]: "requested", [`flags.${MODULE_ID}.${CAMONICA_INVOCATION_FLAG}.damageDialogUserId`]: invocation.controllerUserId ?? message.user?.id ?? null }),
     });
-    return { ok: true, outcome, damageDialogRequested: outcome !== "criticalSuccess" };
-}
-
-async function claimCamonicaDamageDialogAuthority({ sourceActorUuid, invocationId, requestingUserId }) {
-    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
-    if (!game.user?.isGM || game.users?.activeGM !== game.user || ![sourceActorUuid, invocationId, requestingUserId].every((value) => typeof value === "string" && value)) return { ok: false, code: "invalid-camonica-damage-dialog" };
-    const message = game.messages?.contents?.find((entry) => entry?.flags?.[MODULE_ID]?.[CAMONICA_INVOCATION_FLAG]?.invocationId === invocationId) ?? null;
-    const invocation = message?.flags?.[MODULE_ID]?.[CAMONICA_INVOCATION_FLAG];
-    if (!invocation || invocation.sourceActorUuid !== sourceActorUuid || invocation.damageDialogState !== "requested" || invocation.damageDialogUserId !== requestingUserId || !invocation.processed) return { ok: false, code: "camonica-damage-dialog-unavailable" };
-    await message.update({ [`flags.${MODULE_ID}.${CAMONICA_INVOCATION_FLAG}.damageDialogState`]: "opened" });
-    return { ok: true };
+    return { ok: true, outcome };
 }
 
 function getHoltrikRaiseAction(bearerActor, shield) {
@@ -2761,7 +2814,7 @@ async function invokeYudiciAuthority({ sourceActorUuid, runeUuid, contentId, app
             if (!effect) throw new Error("Unable to create Yudici invocation Effect.");
             created.push({ actor: recipient.actor, effectId: effect.id });
         }
-        invocationMessage = await createYudiciInvocationMessage({ sourceActor, record, placement, applicationId, shield, repair });
+        invocationMessage = await createYudiciInvocationMessage({ sourceActor, record: getInvocationPresentationRecord(record, application), placement, applicationId, shield, repair });
         if (!await consumeYudiciApplication({ sourceActor, bearerActor, applicationId, placement, applications })) {
             throw new Error("Yudici application removal failed.");
         }
@@ -2859,7 +2912,7 @@ async function invokeHoltrikAuthority({ sourceActorUuid, runeUuid, contentId, ap
     }
 }
 
-async function invokeAtrylAuthority({ sourceActorUuid, runeUuid, contentId, applicationId, placement, requestingUserId }) {
+async function invokeAtrylAuthority({ sourceActorUuid, runeUuid, contentId, applicationId, placement, requestingUserId, tiDamageType = null }) {
     if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     if (!game.user?.isGM || game.users?.activeGM !== game.user || contentId !== ATRYL_CONTENT_ID ||
         !["etched", "traced"].includes(placement) || ![sourceActorUuid, runeUuid, applicationId].every((value) => typeof value === "string" && value)) {
@@ -2890,6 +2943,8 @@ async function invokeAtrylAuthority({ sourceActorUuid, runeUuid, contentId, appl
                 item.flags[MODULE_ID].tracedRunePlaceholder.sourceActorUuid === sourceActor.uuid
         );
         if (!linkedEffect) return { ok: false, code: "atryl-application-unavailable" };
+        const diacriticModifier = getAuthorityInvocationDiacriticModifier({ application, baseRune: record, applications, sourceActor, tiDamageType });
+        if (requiresInvocationDiacriticModifier(application) && !diacriticModifier) return { ok: false, code: "atryl-application-unavailable" };
         let effectRemoved = false;
         if (placement === "etched") {
             const removal = await removeEtchedRunesmithApplicationAndEffect({ actor: sourceActor, applicationId, force: true });
@@ -2906,8 +2961,8 @@ async function invokeAtrylAuthority({ sourceActorUuid, runeUuid, contentId, appl
 
         const invocationId = foundry.utils.randomID();
         await createAtrylInvocationMessage({
-            sourceActor, record,
-            invocation: { invocationId, sourceActorUuid: sourceActor.uuid, targetActorUuid: targetCanSave ? targetActor.uuid : null, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId, controllerUserId: requestingUserId },
+            sourceActor, record: getInvocationPresentationRecord(record, application),
+            invocation: { invocationId, sourceActorUuid: sourceActor.uuid, targetActorUuid: targetCanSave ? targetActor.uuid : null, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId, controllerUserId: requestingUserId, diacriticModifier },
             placement,
         });
         return { ok: true, invocationId };
@@ -2963,6 +3018,8 @@ async function invokeOraloqAuthority({ sourceActorUuid, runeUuid, contentId, app
             application.targetUuid !== bearerActor?.uuid || bearerActor?.documentName !== "Actor" || !linkedEffect) {
             return { ok: false, code: "oraloq-application-unavailable" };
         }
+        const diacriticModifier = getAuthorityInvocationDiacriticModifier({ application, baseRune: record, applications, sourceActor });
+        if (requiresInvocationDiacriticModifier(application) && !diacriticModifier) return { ok: false, code: "oraloq-application-unavailable" };
 
         let removed = false;
         if (placement === "etched") {
@@ -2984,7 +3041,7 @@ async function invokeOraloqAuthority({ sourceActorUuid, runeUuid, contentId, app
         }
         if (!removed) return { ok: false, code: "oraloq-effect-removal-failed" };
         await createOraloqInvocationEffect({ sourceActor, bearerActor, record, placement, applicationId });
-        await createOraloqInvocationMessage({ sourceActor, bearerActor, record, placement, applicationId });
+        await createOraloqInvocationMessage({ sourceActor, bearerActor, record: getInvocationPresentationRecord(record, application), placement, applicationId, diacriticModifier });
         return { ok: true };
     } catch (error) {
         console.error("Oleg's QoL | Oraloq invocation authority failed.", { sourceActorUuid, applicationId, placement, error });
@@ -2994,7 +3051,7 @@ async function invokeOraloqAuthority({ sourceActorUuid, runeUuid, contentId, app
     }
 }
 
-async function invokeKojastriAuthority({ sourceActorUuid, runeUuid, contentId, applicationId, placement }) {
+async function invokeKojastriAuthority({ sourceActorUuid, runeUuid, contentId, applicationId, placement, tiDamageType = null }) {
     if (!isRunesmithChangesEnabled() || !game.user?.isGM || game.users?.activeGM !== game.user || contentId !== KOJASTRI_CONTENT_ID ||
         !["etched", "traced"].includes(placement) || ![sourceActorUuid, runeUuid, applicationId].every((value) => typeof value === "string" && value)) {
         return { ok: false, code: "invalid-kojastri-invocation" };
@@ -3021,6 +3078,11 @@ async function invokeKojastriAuthority({ sourceActorUuid, runeUuid, contentId, a
             !hasLinkedKojastriPassiveEffect({ bearerActor, sourceActor, applicationId, placement })) {
             return { ok: false, code: "kojastri-application-unavailable" };
         }
+        const diacriticModifier = getAuthorityInvocationDiacriticModifier({
+            application, baseRune: record, applications, sourceActor, tiDamageType,
+        });
+        if (requiresInvocationDiacriticModifier(application) && !diacriticModifier) return { ok: false, code: "kojastri-application-unavailable" };
+        const invocationEnergyType = diacriticModifier?.damageType ?? energyType;
 
         let removed = false;
         if (placement === "etched") {
@@ -3034,7 +3096,7 @@ async function invokeKojastriAuthority({ sourceActorUuid, runeUuid, contentId, a
             removed = Boolean((await removeTracedRunePlaceholderAuthority({ sourceActorUuid: sourceActor.uuid, targetActorUuid: bearerActor.uuid, applicationId }))?.ok);
         }
         if (!removed) return { ok: false, code: "kojastri-effect-removal-failed" };
-        await createKojastriInvocationMessage({ sourceActor, record, energyType, placement, applicationId });
+        await createKojastriInvocationMessage({ sourceActor, record: getInvocationPresentationRecord(record, application), energyType: invocationEnergyType, placement, applicationId, diacriticModifier });
         return { ok: true };
     } catch (error) {
         console.error("Oleg's QoL | Kojastri invocation authority failed.", { sourceActorUuid, applicationId, placement, error });
@@ -3106,19 +3168,8 @@ async function resolveAtrylInvocationSaveAuthority({ invocationId, saveMessageId
     await invocationMessage.update({
         [`flags.${MODULE_ID}.${ATRYL_INVOCATION_FLAG}.processed`]: true,
         [`flags.${MODULE_ID}.${ATRYL_INVOCATION_FLAG}.outcome`]: outcome,
-        ...(outcome === "criticalSuccess" ? {} : { [`flags.${MODULE_ID}.${ATRYL_INVOCATION_FLAG}.damageDialogState`]: "requested", [`flags.${MODULE_ID}.${ATRYL_INVOCATION_FLAG}.damageDialogUserId`]: invocation.controllerUserId ?? message.user?.id ?? null }),
     });
-    return { ok: true, outcome, damageDialogRequested: outcome !== "criticalSuccess" };
-}
-
-async function claimAtrylDamageDialogAuthority({ sourceActorUuid, invocationId, requestingUserId }) {
-    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
-    if (!game.user?.isGM || game.users?.activeGM !== game.user || ![sourceActorUuid, invocationId, requestingUserId].every((value) => typeof value === "string" && value)) return { ok: false, code: "invalid-atryl-damage-dialog" };
-    const message = game.messages?.contents?.find((entry) => entry?.flags?.[MODULE_ID]?.[ATRYL_INVOCATION_FLAG]?.invocationId === invocationId) ?? null;
-    const invocation = message?.flags?.[MODULE_ID]?.[ATRYL_INVOCATION_FLAG];
-    if (!invocation || invocation.sourceActorUuid !== sourceActorUuid || invocation.damageDialogState !== "requested" || invocation.damageDialogUserId !== requestingUserId || !invocation.processed) return { ok: false, code: "atryl-damage-dialog-unavailable" };
-    await message.update({ [`flags.${MODULE_ID}.${ATRYL_INVOCATION_FLAG}.damageDialogState`]: "opened" });
-    return { ok: true };
+    return { ok: true, outcome };
 }
 
 function isLyskelRegionExpired(region, combat = null) {
@@ -3182,7 +3233,7 @@ async function createLyskelSnowRegion({ bearerToken, sourceActor, invocationId }
     return region ?? null;
 }
 
-async function invokeLyskelAuthority({ sourceActorUuid, runeUuid, contentId, applicationId, placement, bearerTokenUuid, requestingUserId }) {
+async function invokeLyskelAuthority({ sourceActorUuid, runeUuid, contentId, applicationId, placement, bearerTokenUuid, requestingUserId, tiDamageType = null }) {
     if (!isRunesmithChangesEnabled() || !game.user?.isGM || game.users?.activeGM !== game.user || contentId !== LYSKEL_CONTENT_ID ||
         !["etched", "traced"].includes(placement) || ![sourceActorUuid, runeUuid, applicationId, bearerTokenUuid].every((value) => typeof value === "string" && value)) {
         return { ok: false, code: "invalid-lyskel-invocation" };
@@ -3200,6 +3251,8 @@ async function invokeLyskelAuthority({ sourceActorUuid, runeUuid, contentId, app
         const normalized = (await getAvailableRunicApplications(sourceActor)).find((entry) => entry.applicationId === applicationId && entry.placement === placement && entry.rune?.uuid === record?.uuid);
         const targetActor = typeof application?.bearerActorUuid === "string" ? await fromUuid(application.bearerActorUuid) : null;
         if (!record || !application || !normalized || targetActor?.documentName !== "Actor" || bearerToken.actor?.uuid !== targetActor.uuid) return { ok: false, code: "lyskel-application-unavailable" };
+        const diacriticModifier = getAuthorityInvocationDiacriticModifier({ application, baseRune: record, applications, sourceActor, tiDamageType });
+        if (requiresInvocationDiacriticModifier(application) && !diacriticModifier) return { ok: false, code: "lyskel-application-unavailable" };
         const linkedEffect = [...(targetActor.items ?? [])].some((item) => placement === "etched"
             ? item?.flags?.[MODULE_ID]?.passiveRuneEffect?.applicationId === applicationId && item.flags[MODULE_ID].passiveRuneEffect.contentId === LYSKEL_CONTENT_ID && item.flags[MODULE_ID].passiveRuneEffect.sourceActorUuid === sourceActor.uuid
             : item?.flags?.[MODULE_ID]?.tracedRunePlaceholder?.applicationId === applicationId && item.flags[MODULE_ID].tracedRunePlaceholder.contentId === LYSKEL_CONTENT_ID && item.flags[MODULE_ID].tracedRunePlaceholder.sourceActorUuid === sourceActor.uuid
@@ -3222,7 +3275,7 @@ async function invokeLyskelAuthority({ sourceActorUuid, runeUuid, contentId, app
             await region.parent.deleteEmbeddedDocuments("Region", [region.id]);
             return { ok: false, code: "lyskel-effect-removal-failed" };
         }
-        await createLyskelInvocationMessage({ sourceActor, record, invocation: { invocationId, sourceActorUuid: sourceActor.uuid, targetActorUuid: targetActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId, controllerUserId: requestingUserId, regionUuid: region.uuid }, placement });
+        await createLyskelInvocationMessage({ sourceActor, record: getInvocationPresentationRecord(record, application), invocation: { invocationId, sourceActorUuid: sourceActor.uuid, targetActorUuid: targetActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId, controllerUserId: requestingUserId, regionUuid: region.uuid, diacriticModifier }, placement });
         return { ok: true, invocationId, regionUuid: region.uuid };
     } catch (error) {
         console.error("Oleg's QoL | Lyskel invocation authority failed.", { sourceActorUuid, applicationId, placement, error });
@@ -3241,17 +3294,8 @@ async function resolveLyskelInvocationSaveAuthority({ invocationId, saveMessageI
     const targetActor = await fromUuid(invocation?.targetActorUuid ?? "");
     const outcome = degreeOfSuccessStringFromRoll(message?.rolls?.[0]);
     if (!invocation || invocation.processed || invocation.contentId !== LYSKEL_CONTENT_ID || !["etched", "traced"].includes(invocation.placement) || !getRunesmithPrimaryClass(sourceActor) || !getLyskelInvocationData(sourceActor) || !targetActor?.getStatistic?.("fortitude")?.roll || getLyskelInvocationIdFromSave(message) !== invocationId || context?.type !== "saving-throw" || !isFortitude || getMessageSpeakerActor(message)?.uuid !== targetActor.uuid || !outcome) return { ok: false, code: "invalid-lyskel-save-result" };
-    await invocationMessage.update({ [`flags.${MODULE_ID}.${LYSKEL_INVOCATION_FLAG}.processed`]: true, [`flags.${MODULE_ID}.${LYSKEL_INVOCATION_FLAG}.outcome`]: outcome, ...(outcome === "criticalSuccess" ? {} : { [`flags.${MODULE_ID}.${LYSKEL_INVOCATION_FLAG}.damageDialogState`]: "requested", [`flags.${MODULE_ID}.${LYSKEL_INVOCATION_FLAG}.damageDialogUserId`]: invocation.controllerUserId ?? message.user?.id ?? null }) });
-    return { ok: true, outcome, damageDialogRequested: outcome !== "criticalSuccess" };
-}
-
-async function claimLyskelDamageDialogAuthority({ sourceActorUuid, invocationId, requestingUserId }) {
-    if (!isRunesmithChangesEnabled() || !game.user?.isGM || game.users?.activeGM !== game.user || ![sourceActorUuid, invocationId, requestingUserId].every((value) => typeof value === "string" && value)) return { ok: false, code: "invalid-lyskel-damage-dialog" };
-    const message = game.messages?.contents?.find((entry) => entry?.flags?.[MODULE_ID]?.[LYSKEL_INVOCATION_FLAG]?.invocationId === invocationId) ?? null;
-    const invocation = message?.flags?.[MODULE_ID]?.[LYSKEL_INVOCATION_FLAG];
-    if (!invocation || invocation.sourceActorUuid !== sourceActorUuid || invocation.damageDialogState !== "requested" || invocation.damageDialogUserId !== requestingUserId || !invocation.processed) return { ok: false, code: "lyskel-damage-dialog-unavailable" };
-    await message.update({ [`flags.${MODULE_ID}.${LYSKEL_INVOCATION_FLAG}.damageDialogState`]: "opened" });
-    return { ok: true };
+    await invocationMessage.update({ [`flags.${MODULE_ID}.${LYSKEL_INVOCATION_FLAG}.processed`]: true, [`flags.${MODULE_ID}.${LYSKEL_INVOCATION_FLAG}.outcome`]: outcome });
+    return { ok: true, outcome };
 }
 
 function rehgogDebug(event, details = {}) {
@@ -3385,7 +3429,7 @@ async function invokeMarssylAuthority({ sourceActorUuid, runeUuid, contentId, ap
         })]);
         if (!effect) return { ok: false, code: "marssyl-effect-create-failed" };
         await effect.update({ [`flags.${MODULE_ID}.${NEXT_STRIKE_EFFECT_FLAG}.effectId`]: effect.id });
-        await createMarssylInvocationMessage({ sourceActor, record, invocation: { invocationId, sourceActorUuid: sourceActor.uuid, bearerActorUuid: bearerActor.uuid, strikeItemId: strikeItem.id, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId, controllerUserId: requestingUserId }, placement });
+        await createMarssylInvocationMessage({ sourceActor, record: getInvocationPresentationRecord(record, application), invocation: { invocationId, sourceActorUuid: sourceActor.uuid, bearerActorUuid: bearerActor.uuid, strikeItemId: strikeItem.id, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId, controllerUserId: requestingUserId }, placement });
         return { ok: true, invocationId };
     } catch (error) {
         console.error("Oleg's QoL | Marssyl invocation authority failed.", { sourceActorUuid, applicationId, placement, error });
@@ -3461,7 +3505,7 @@ async function invokeRehgogAuthority({ sourceActorUuid, runeUuid, contentId, app
         if (!effect) return { ok: false, code: "rehgog-effect-create-failed" };
         await effect.update({ [`flags.${MODULE_ID}.${NEXT_STRIKE_EFFECT_FLAG}.effectId`]: effect.id });
         rehgogDebug("invocation-effect-created", { authority: "active-gm-direct", invocationId, bearerActorUuid: bearerActor.uuid, effectId: effect.id });
-        await createRehgogInvocationMessage({ sourceActor, record, invocation: {
+        await createRehgogInvocationMessage({ sourceActor, record: getInvocationPresentationRecord(record, application), invocation: {
             invocationId, sourceActorUuid: sourceActor.uuid, bearerActorUuid: bearerActor.uuid,
             runeUuid: record.uuid, contentId: record.contentId, placement, applicationId, controllerUserId: requestingUserId,
         }, placement });
@@ -3876,7 +3920,7 @@ async function reconcileNextStrikeEffects(combat = game.combat) {
     }
 }
 
-async function invokeThullaxAuthority({ sourceActorUuid, runeUuid, contentId, applicationId, placement, requestingUserId }) {
+async function invokeThullaxAuthority({ sourceActorUuid, runeUuid, contentId, applicationId, placement, requestingUserId, tiDamageType = null }) {
     if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     if (!game.user?.isGM || game.users?.activeGM !== game.user || contentId !== THULLAX_CONTENT_ID || !["etched", "traced"].includes(placement) || ![sourceActorUuid, runeUuid, applicationId].every((value) => typeof value === "string" && value)) return { ok: false, code: "invalid-thullax-invocation" };
     const lockKey = `${sourceActorUuid}:${placement}:${applicationId}`;
@@ -3891,6 +3935,8 @@ async function invokeThullaxAuthority({ sourceActorUuid, runeUuid, contentId, ap
         const application = Array.isArray(applications) ? applications.find((entry) => entry?.applicationId === applicationId && entry?.contentId === THULLAX_CONTENT_ID) : null;
         const normalized = (await getAvailableRunicApplications(sourceActor)).find((entry) => entry.applicationId === applicationId && entry.placement === placement && entry.rune?.uuid === record?.uuid);
         if (!record || !application || !normalized) return { ok: false, code: "thullax-application-unavailable" };
+        const diacriticModifier = getAuthorityInvocationDiacriticModifier({ application, baseRune: record, applications, sourceActor, tiDamageType });
+        if (requiresInvocationDiacriticModifier(application) && !diacriticModifier) return { ok: false, code: "thullax-application-unavailable" };
         const bearer = typeof application.bearerActorUuid === "string" ? await fromUuid(application.bearerActorUuid) : null;
         const targetActor = bearer?.documentName === "Actor" ? bearer : null;
         const targetCanSave = Boolean(targetActor?.getStatistic?.("fortitude")?.roll);
@@ -3912,7 +3958,7 @@ async function invokeThullaxAuthority({ sourceActorUuid, runeUuid, contentId, ap
         }
         if (!effectRemoved) return { ok: false, code: "thullax-effect-removal-failed" };
         const invocationId = foundry.utils.randomID();
-        await createThullaxInvocationMessage({ sourceActor, record, invocation: { invocationId, sourceActorUuid: sourceActor.uuid, targetActorUuid: targetCanSave ? targetActor.uuid : null, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId, controllerUserId: requestingUserId }, placement });
+        await createThullaxInvocationMessage({ sourceActor, record: getInvocationPresentationRecord(record, application), invocation: { invocationId, sourceActorUuid: sourceActor.uuid, targetActorUuid: targetCanSave ? targetActor.uuid : null, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId, controllerUserId: requestingUserId, diacriticModifier }, placement });
         return { ok: true, invocationId };
     } catch (error) {
         console.error("Oleg's QoL | Thullax invocation authority failed.", { sourceActorUuid, applicationId, placement, error });
@@ -3920,19 +3966,19 @@ async function invokeThullaxAuthority({ sourceActorUuid, runeUuid, contentId, ap
     } finally { pendingThullaxInvocations.delete(lockKey); }
 }
 
-async function applyThullaxPersistentAcid({ sourceActor, targetActor, invocationId, value }) {
+async function applyThullaxPersistentAcid({ sourceActor, targetActor, invocationId, value, damageType = "acid", runeName = "Thullax" }) {
     if (targetActor?.documentName !== "Actor" || typeof invocationId !== "string" || !Number.isInteger(value) || value < 1) return false;
     if ([...(targetActor.items ?? [])].some((item) => item?.flags?.[MODULE_ID]?.thullaxPersistentAcid?.invocationId === invocationId)) return true;
     const DamageRollClass = game.pf2e?.DamageRoll ?? CONFIG.Dice?.rolls?.find?.((RollClass) => RollClass.name === "DamageRoll") ?? null;
     if (typeof DamageRollClass !== "function") return false;
-    const roll = await new DamageRollClass(`${value}[persistent,acid]`).evaluate();
-    await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), flavor: localizeModule("Runesmith.thullaxPersistentDamage", { value }), flags: { pf2e: { suppressDamageButtons: true }, [MODULE_ID]: { thullaxPersistentAcid: { invocationId, sourceActorUuid: sourceActor.uuid, targetActorUuid: targetActor.uuid, value } } } });
+    const roll = await new DamageRollClass(`${value}[persistent,${damageType}]`).evaluate();
+    await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), flavor: localizeModule("Runesmith.thullaxPersistentDamage", { name: runeName, value }), flags: { pf2e: { suppressDamageButtons: true }, [MODULE_ID]: { thullaxPersistentAcid: { invocationId, sourceActorUuid: sourceActor.uuid, targetActorUuid: targetActor.uuid, value, damageType } } } });
     const existingIds = new Set([...(targetActor.items ?? [])].map((item) => item.id));
     const damageData = { damage: roll, token: null, item: null, rollOptions: new Set(["item:type:spell", "item:slug:thullax", "item:magical", "origin:action:slug:thullax"]), skipIWR: false, shieldBlockRequest: false, breakdown: ["Thullax persistent acid"], notes: [], outcome: null, final: false };
     if (typeof originalApplyDamage === "function") await originalApplyDamage.call(targetActor, damageData);
     else if (typeof targetActor.applyDamage === "function") await targetActor.applyDamage(damageData);
     else return false;
-    const created = [...(targetActor.items ?? [])].filter((item) => !existingIds.has(item.id) && item?.type === "condition" && item?.system?.persistent?.damageType === "acid");
+    const created = [...(targetActor.items ?? [])].filter((item) => !existingIds.has(item.id) && item?.type === "condition" && item?.system?.persistent?.damageType === damageType);
     if (created.length) await targetActor.updateEmbeddedDocuments("Item", created.map((item) => ({ _id: item.id, [`flags.${MODULE_ID}.thullaxPersistentAcid`]: { invocationId, sourceActorUuid: sourceActor.uuid, value } })));
     return true;
 }
@@ -3955,23 +4001,15 @@ async function resolveThullaxInvocationSaveAuthority({ invocationId, saveMessage
     const outcome = degreeOfSuccessStringFromRoll(message?.rolls?.[0]);
     if (!outcome) return { ok: false, code: "invalid-thullax-save-result" };
     const data = getThullaxInvocationData(sourceActor);
-    if (outcome === "criticalFailure" && !await applyThullaxPersistentAcid({ sourceActor, targetActor, invocationId, value: data.scaling })) return { ok: false, code: "thullax-persistent-acid-failed" };
-    await invocationMessage.update({ [`flags.${MODULE_ID}.${THULLAX_INVOCATION_FLAG}.processed`]: true, [`flags.${MODULE_ID}.${THULLAX_INVOCATION_FLAG}.outcome`]: outcome, ...(outcome === "criticalFailure" ? { [`flags.${MODULE_ID}.${THULLAX_INVOCATION_FLAG}.persistentDamageState`]: "applied" } : {}), ...(outcome === "criticalSuccess" ? {} : { [`flags.${MODULE_ID}.${THULLAX_INVOCATION_FLAG}.damageDialogState`]: "requested", [`flags.${MODULE_ID}.${THULLAX_INVOCATION_FLAG}.damageDialogUserId`]: invocation.controllerUserId ?? message.user?.id ?? null }) });
-    return { ok: true, outcome, damageDialogRequested: outcome !== "criticalSuccess" };
+    const damageType = isInvocationDiacriticModifier(invocation.diacriticModifier) && invocation.diacriticModifier.damageType
+        ? invocation.diacriticModifier.damageType : "acid";
+    if (outcome === "criticalFailure" && !await applyThullaxPersistentAcid({ sourceActor, targetActor, invocationId, value: data.scaling, damageType, runeName: invocation.runeName ?? "Thullax" })) return { ok: false, code: "thullax-persistent-acid-failed" };
+    await invocationMessage.update({ [`flags.${MODULE_ID}.${THULLAX_INVOCATION_FLAG}.processed`]: true, [`flags.${MODULE_ID}.${THULLAX_INVOCATION_FLAG}.outcome`]: outcome, ...(outcome === "criticalFailure" ? { [`flags.${MODULE_ID}.${THULLAX_INVOCATION_FLAG}.persistentDamageState`]: "applied" } : {}) });
+    return { ok: true, outcome };
     } catch (error) {
         console.error("Oleg's QoL | Failed to resolve Thullax invocation save.", { invocationId, saveMessageId, error });
         return { ok: false, code: "thullax-save-resolution-failed" };
     } finally { pendingThullaxSaveResolutions.delete(invocationId); }
-}
-
-async function claimThullaxDamageDialogAuthority({ sourceActorUuid, invocationId, requestingUserId }) {
-    if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
-    if (!game.user?.isGM || game.users?.activeGM !== game.user || ![sourceActorUuid, invocationId, requestingUserId].every((value) => typeof value === "string" && value)) return { ok: false, code: "invalid-thullax-damage-dialog" };
-    const message = game.messages?.contents?.find((entry) => entry?.flags?.[MODULE_ID]?.[THULLAX_INVOCATION_FLAG]?.invocationId === invocationId) ?? null;
-    const invocation = message?.flags?.[MODULE_ID]?.[THULLAX_INVOCATION_FLAG];
-    if (!invocation || invocation.sourceActorUuid !== sourceActorUuid || invocation.damageDialogState !== "requested" || invocation.damageDialogUserId !== requestingUserId || !invocation.processed) return { ok: false, code: "thullax-damage-dialog-unavailable" };
-    await message.update({ [`flags.${MODULE_ID}.${THULLAX_INVOCATION_FLAG}.damageDialogState`]: "opened" });
-    return { ok: true };
 }
 
 async function postRanshuTurnReminderAuthority({ sourceActorUuid, applicationId, combatId, round, turn, combatantId, reminderKey, requestingUserId }) {
@@ -5016,16 +5054,24 @@ function getRunicSpecificActionAttributes(record, action) {
     return `data-olegs-qol-action="${type}" data-olegs-qol-content-id="${escapeHtml(record.contentId)}" data-olegs-qol-placement="repertoire"`;
 }
 
-function getRunicActionDescriptorPresentation({ layout, data, saveActionLabel, damageActionLabel, damageType, fallbackSaveLabel, fallbackDamageLabel }) {
+function getRunicActionDescriptorPresentation({ layout, data, saveActionLabel, damageActionLabel, damageType, fallbackSaveLabel, fallbackDamageLabel, baseDamageType = null, modifier = null }) {
+    const damagePresentation = typeof baseDamageType === "string"
+        ? getInvocationDamagePresentation({ formula: data.formula, displayFormula: data.displayFormula, damageType: baseDamageType, modifier })
+        : null;
+    const resolvedData = damagePresentation ? { ...data, displayFormula: damagePresentation.displayFormula } : data;
+    const resolvedDamageType = damagePresentation ? localizeInvocationDamageType(damagePresentation.damageType) : damageType;
+    const resolvedFallbackDamageLabel = damagePresentation
+        ? getInvocationDamageButtonLabel({ data, baseDamageType, fallbackLabel: fallbackDamageLabel, modifier })
+        : fallbackDamageLabel;
     if (!(["repertoire", "rune-card"].includes(layout))) {
-        return { saveLabel: fallbackSaveLabel, damageLabel: fallbackDamageLabel };
+        return { saveLabel: fallbackSaveLabel, damageLabel: resolvedFallbackDamageLabel };
     }
     const format = (label, value) => localizeModule("Runesmith.runicActionWithValue", { label, value });
     return {
         saveLabel: format(saveActionLabel, localizeModule("Runesmith.runicActionSaveDC", { dc: data.dc })),
         damageLabel: format(damageActionLabel, localizeModule("Runesmith.runicActionDamageFormula", {
-            formula: data.displayFormula,
-            damageType,
+            formula: resolvedData.displayFormula,
+            damageType: resolvedDamageType,
         })),
     };
 }
@@ -5343,12 +5389,12 @@ async function getRuneInvocationExcerpt(record, sourceActor) {
     });
 }
 
-function getRanshuActionButtons({ sourceActor, record, invocationId = null, saveMode, targetCanSave = true, layout = "chat" }) {
+function getRanshuActionButtons({ sourceActor, record, invocationId = null, saveMode, targetCanSave = true, layout = "chat", modifier = null }) {
     const data = getRanshuInvocationData(sourceActor);
     if (!data) throw new Error("Ranshu invocation data is unavailable.");
     const invocationAttribute = typeof invocationId === "string" && invocationId ? ` data-olegs-qol-ranshu-invocation-id="${escapeHtml(invocationId)}"` : "";
     const saveLabel = localizeModule("Runesmith.ranshuFortitudeSaveButton", { dc: data.dc });
-    const damageLabel = localizeModule("Runesmith.ranshuInvokeDamage", { formula: data.displayFormula });
+    const damageLabel = getInvocationDamageButtonLabel({ data, baseDamageType: "electricity", fallbackLabel: localizeModule("Runesmith.ranshuInvokeDamage", { formula: data.displayFormula }), modifier });
     const disabled = targetCanSave ? "" : " disabled";
     const dataAttributes = `data-olegs-qol-source-actor-uuid="${escapeHtml(sourceActor.uuid)}" data-olegs-qol-rune-uuid="${escapeHtml(record.uuid)}"${invocationAttribute}`;
     return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)} olegs-qol-ranshu-actions"><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "save")} data-olegs-qol-ranshu-save-mode="${escapeHtml(saveMode)}" ${dataAttributes}${disabled}>${escapeHtml(saveLabel)}</button><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "damage")} ${dataAttributes}>${escapeHtml(damageLabel)}</button></div>`;
@@ -5361,12 +5407,12 @@ async function createRanshuInvocationMessage({ sourceActor, record, invocation =
     const unavailable = invocation && !targetCanSave ? `<p class="hint">${escapeHtml(localizeModule("Runesmith.ranshuSaveUnavailable"))}</p>` : "";
     const invocationExcerpt = await getRuneInvocationExcerpt(record, sourceActor);
     const fallback = `<p><strong>${escapeHtml(localizeModule("Runesmith.invocation"))}</strong></p><p>${escapeHtml(localizeModule("Runesmith.ranshuInvocationLevel"))}</p>`;
-    const content = `<article class="olegs-qol-esvadir-invocation"><h2>${escapeHtml(record.name)}</h2>${invocationExcerpt || fallback}${unavailable}${getRanshuActionButtons({ sourceActor, record, invocationId: invocation?.invocationId ?? null, saveMode: "dialog", targetCanSave })}</article>`;
+    const content = `<article class="olegs-qol-esvadir-invocation"><h2>${escapeHtml(record.name)}</h2>${invocationExcerpt || fallback}${unavailable}${getRanshuActionButtons({ sourceActor, record, invocationId: invocation?.invocationId ?? null, saveMode: "dialog", targetCanSave, modifier: invocation?.diacriticModifier ?? null })}</article>`;
     return ChatMessage.create({
         speaker: ChatMessage.getSpeaker({ actor: sourceActor }), content,
         flags: { [MODULE_ID]: {
             [RANSHU_INVOCATION_FLAG]: invocation ? { ...invocation, runeUuid: record.uuid, contentId: record.contentId, processed: false } : undefined,
-            runesmithInvoke: { sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId: invocation?.applicationId ?? null },
+            runesmithInvoke: { sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId: invocation?.applicationId ?? null, diacriticModifier: invocation?.diacriticModifier ?? null },
         } },
     });
 }
@@ -5387,7 +5433,7 @@ function getRanshuManualSaveActors() {
     return [...actors.values()];
 }
 
-async function openRanshuSaveDialog({ sourceActor, targetActor = null, invocationId = null }) {
+async function openRanshuSaveDialog({ sourceActor, targetActor = null, invocationId = null, modifier = null }) {
     const data = getRanshuInvocationData(sourceActor);
     const actors = targetActor ? [targetActor] : getRanshuManualSaveActors();
     if (!data || !actors.length) {
@@ -5404,23 +5450,17 @@ async function openRanshuSaveDialog({ sourceActor, targetActor = null, invocatio
         await statistic.roll({
             dc: { value: data.dc, label: localizeModule("Runesmith.ranshuFortitudeSaveButton", { dc: data.dc }) },
             origin: sourceActor,
-            extraRollOptions: options,
+            modifiers: getInvocationSaveModifiers({ targetActor: actor, modifier }), extraRollOptions: options,
             skipDialog: false,
         });
     }
 }
 
-async function openRanshuDamageDialog({ sourceActor, root, formula = null }) {
+async function openRanshuDamageDialog({ sourceActor, root, formula = null, modifier = null }) {
     const data = getRanshuInvocationData(sourceActor);
     if (!data || !(root instanceof HTMLElement)) throw new Error("Ranshu damage dialog is unavailable.");
     const damageFormula = typeof formula === "string" && /^\d+\[electricity\]$/.test(formula) ? formula : data.formula;
-    const enriched = await TextEditor.enrichHTML(`@Damage[${damageFormula}|baseFormula:${damageFormula}|immutable:true]`, { relativeTo: sourceActor, rollData: sourceActor.getRollData?.() ?? {} });
-    const container = document.createElement("div"); container.innerHTML = enriched;
-    const link = container.querySelector("a[data-damage-roll]");
-    if (!(link instanceof HTMLElement)) throw new Error("PF2e damage link is unavailable.");
-    link.classList.add("olegs-qol-esvadir-hidden-roll"); root.append(link);
-    try { await TextEditor._onClickInlineRoll({ target: link, ctrlKey: false, metaKey: false, shiftKey: !game.user?.settings?.showDamageDialogs }); }
-    finally { link.remove(); }
+    return openInvocationDamageRoll({ sourceActor, root, formula: damageFormula, modifier });
 }
 
 async function runRanshuManualAction({ sourceActorUuid, runeUuid, action, saveMode = null, invocationId = null, damageFormula = null, root = null }) {
@@ -5431,12 +5471,13 @@ async function runRanshuManualAction({ sourceActorUuid, runeUuid, action, saveMo
     const record = getRanshuRecord(runeUuid);
     if (!getRunesmithPrimaryClass(sourceActor) || !record || !getRanshuInvocationData(sourceActor)) { ui.notifications.error(localizeModule("Runesmith.error.invokeUnavailable")); return; }
     try {
+        const modifier = getChatMessageInvocationDiacriticModifier(root);
         const message = invocationId ? game.messages?.contents?.find((entry) => entry?.flags?.[MODULE_ID]?.[RANSHU_INVOCATION_FLAG]?.invocationId === invocationId) : null;
         const invocation = message?.flags?.[MODULE_ID]?.[RANSHU_INVOCATION_FLAG] ?? null;
-        if (invocation && (invocation.sourceActorUuid !== sourceActor.uuid || invocation.runeUuid !== record.uuid || invocation.processed)) throw new Error("Ranshu invocation is unavailable.");
-        if (action === "damage") await openRanshuDamageDialog({ sourceActor, root, formula: damageFormula });
+        if (invocation && (invocation.sourceActorUuid !== sourceActor.uuid || invocation.runeUuid !== record.uuid)) throw new Error("Ranshu invocation is unavailable.");
+        if (action === "damage") await openRanshuDamageDialog({ sourceActor, root, formula: damageFormula, modifier });
         else if (saveMode === "inline") await postRanshuManualSaveLink({ sourceActor });
-        else await openRanshuSaveDialog({ sourceActor, targetActor: invocation?.targetActorUuid ? await fromUuid(invocation.targetActorUuid) : null, invocationId });
+        else await openRanshuSaveDialog({ sourceActor, targetActor: invocation?.targetActorUuid ? await fromUuid(invocation.targetActorUuid) : null, invocationId, modifier });
     } catch (error) {
         console.error("Oleg's QoL | Failed to run Ranshu invocation action.", error);
         ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
@@ -5470,13 +5511,14 @@ function getCamonicaRecord(runeUuid = null) {
 
 function camonicaInvocationMarker(invocationId) { return `${CAMONICA_INVOCATION_OPTION_PREFIX}${invocationId}`; }
 
-function getCamonicaActionButtons({ sourceActor, record, invocationId = null, saveMode, targetCanSave = true, layout = "chat" }) {
+function getCamonicaActionButtons({ sourceActor, record, invocationId = null, saveMode, targetCanSave = true, layout = "chat", modifier = null }) {
     const data = getCamonicaInvocationData(sourceActor);
     if (!data) throw new Error("Camonica invocation data is unavailable.");
     const invocationAttribute = typeof invocationId === "string" && invocationId ? ` data-olegs-qol-camonica-invocation-id="${escapeHtml(invocationId)}"` : "";
     const disabled = targetCanSave ? "" : " disabled";
     const attributes = `data-olegs-qol-source-actor-uuid="${escapeHtml(sourceActor.uuid)}" data-olegs-qol-rune-uuid="${escapeHtml(record.uuid)}"${invocationAttribute}`;
-    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)}"><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "save")} data-olegs-qol-camonica-save-mode="${escapeHtml(saveMode)}" ${attributes}${disabled}>${escapeHtml(localizeModule("Runesmith.camonicaWillSaveButton", { dc: data.dc }))}</button><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "damage")} ${attributes}>${escapeHtml(localizeModule("Runesmith.camonicaInvokeDamage", { formula: data.displayFormula }))}</button></div>`;
+    const damageLabel = getInvocationDamageButtonLabel({ data, baseDamageType: "mental", fallbackLabel: localizeModule("Runesmith.camonicaInvokeDamage", { formula: data.displayFormula }), modifier });
+    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)}"><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "save")} data-olegs-qol-camonica-save-mode="${escapeHtml(saveMode)}" ${attributes}${disabled}>${escapeHtml(localizeModule("Runesmith.camonicaWillSaveButton", { dc: data.dc }))}</button><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "damage")} ${attributes}>${escapeHtml(damageLabel)}</button></div>`;
 }
 
 async function createCamonicaInvocationMessage({ sourceActor, record, invocation = null, placement = "repertoire" }) {
@@ -5484,12 +5526,12 @@ async function createCamonicaInvocationMessage({ sourceActor, record, invocation
     if (!data) throw new Error("Camonica invocation data is unavailable.");
     const targetCanSave = !invocation || Boolean(invocation.targetActorUuid);
     const unavailable = invocation && !targetCanSave ? `<p class="hint">${escapeHtml(localizeModule("Runesmith.camonicaSaveUnavailable"))}</p>` : "";
-    const content = `<article class="olegs-qol-esvadir-invocation"><h2>${escapeHtml(record.name)}</h2>${localizeModule("Runesmith.camonicaInvocationDescription")}${unavailable}${getCamonicaActionButtons({ sourceActor, record, invocationId: invocation?.invocationId ?? null, saveMode: "dialog", targetCanSave })}</article>`;
+    const content = `<article class="olegs-qol-esvadir-invocation"><h2>${escapeHtml(record.name)}</h2>${localizeModule("Runesmith.camonicaInvocationDescription")}${unavailable}${getCamonicaActionButtons({ sourceActor, record, invocationId: invocation?.invocationId ?? null, saveMode: "dialog", targetCanSave, modifier: invocation?.diacriticModifier ?? null })}</article>`;
     return ChatMessage.create({
         speaker: ChatMessage.getSpeaker({ actor: sourceActor }), content,
         flags: { [MODULE_ID]: {
             [CAMONICA_INVOCATION_FLAG]: invocation ? { ...invocation, runeUuid: record.uuid, contentId: record.contentId, processed: false } : undefined,
-            runesmithInvoke: { sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId: invocation?.applicationId ?? null },
+            runesmithInvoke: { sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId: invocation?.applicationId ?? null, diacriticModifier: invocation?.diacriticModifier ?? null },
         } },
     });
 }
@@ -5501,7 +5543,7 @@ async function postCamonicaManualSaveLink({ sourceActor }) {
     return ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), content });
 }
 
-async function openCamonicaSaveDialog({ sourceActor, targetActor = null, invocationId = null }) {
+async function openCamonicaSaveDialog({ sourceActor, targetActor = null, invocationId = null, modifier = null }) {
     const data = getCamonicaInvocationData(sourceActor);
     const actors = targetActor ? [targetActor] : getRanshuManualSaveActors();
     if (!data || !actors.length) { ui.notifications.info(targetActor ? localizeModule("Runesmith.camonicaSaveUnavailable") : game.i18n.localize("PF2E.ErrorMessage.NoTokenSelected")); return; }
@@ -5509,21 +5551,15 @@ async function openCamonicaSaveDialog({ sourceActor, targetActor = null, invocat
     for (const actor of actors) {
         const statistic = actor?.getStatistic?.("will") ?? null;
         if (!statistic?.roll || (!game.user?.isGM && !actor.isOwner)) { ui.notifications.info(localizeModule("Runesmith.camonicaSaveUnavailable")); continue; }
-        await statistic.roll({ dc: { value: data.dc, label: localizeModule("Runesmith.camonicaWillSaveButton", { dc: data.dc }) }, origin: sourceActor, extraRollOptions: options, skipDialog: false });
+        await statistic.roll({ dc: { value: data.dc, label: localizeModule("Runesmith.camonicaWillSaveButton", { dc: data.dc }) }, origin: sourceActor, modifiers: getInvocationSaveModifiers({ targetActor: actor, modifier }), extraRollOptions: options, skipDialog: false });
     }
 }
 
-async function openCamonicaDamageDialog({ sourceActor, root, formula = null }) {
+async function openCamonicaDamageDialog({ sourceActor, root, formula = null, modifier = null }) {
     const data = getCamonicaInvocationData(sourceActor);
     if (!data || !(root instanceof HTMLElement)) throw new Error("Camonica damage dialog is unavailable.");
     const damageFormula = typeof formula === "string" && /^\d+\[mental\]$/.test(formula) ? formula : data.formula;
-    const enriched = await TextEditor.enrichHTML(`@Damage[${damageFormula}|baseFormula:${damageFormula}|immutable:true]`, { relativeTo: sourceActor, rollData: sourceActor.getRollData?.() ?? {} });
-    const container = document.createElement("div"); container.innerHTML = enriched;
-    const link = container.querySelector("a[data-damage-roll]");
-    if (!(link instanceof HTMLElement)) throw new Error("PF2e damage link is unavailable.");
-    link.classList.add("olegs-qol-esvadir-hidden-roll"); root.append(link);
-    try { await TextEditor._onClickInlineRoll({ target: link, ctrlKey: false, metaKey: false, shiftKey: !game.user?.settings?.showDamageDialogs }); }
-    finally { link.remove(); }
+    return openInvocationDamageRoll({ sourceActor, root, formula: damageFormula, modifier });
 }
 
 async function runCamonicaManualAction({ sourceActorUuid, runeUuid, action, saveMode = null, invocationId = null, damageFormula = null, root = null }) {
@@ -5534,12 +5570,13 @@ async function runCamonicaManualAction({ sourceActorUuid, runeUuid, action, save
     const record = getCamonicaRecord(runeUuid);
     if (!getRunesmithPrimaryClass(sourceActor) || !record || !getCamonicaInvocationData(sourceActor)) { ui.notifications.error(localizeModule("Runesmith.error.invokeUnavailable")); return; }
     try {
+        const modifier = getChatMessageInvocationDiacriticModifier(root);
         const message = invocationId ? game.messages?.contents?.find((entry) => entry?.flags?.[MODULE_ID]?.[CAMONICA_INVOCATION_FLAG]?.invocationId === invocationId) : null;
         const invocation = message?.flags?.[MODULE_ID]?.[CAMONICA_INVOCATION_FLAG] ?? null;
-        if (invocation && (invocation.sourceActorUuid !== sourceActor.uuid || invocation.runeUuid !== record.uuid || invocation.processed)) throw new Error("Camonica invocation is unavailable.");
-        if (action === "damage") await openCamonicaDamageDialog({ sourceActor, root, formula: damageFormula });
+        if (invocation && (invocation.sourceActorUuid !== sourceActor.uuid || invocation.runeUuid !== record.uuid)) throw new Error("Camonica invocation is unavailable.");
+        if (action === "damage") await openCamonicaDamageDialog({ sourceActor, root, formula: damageFormula, modifier });
         else if (saveMode === "inline") await postCamonicaManualSaveLink({ sourceActor });
-        else await openCamonicaSaveDialog({ sourceActor, targetActor: invocation?.targetActorUuid ? await fromUuid(invocation.targetActorUuid) : null, invocationId });
+        else await openCamonicaSaveDialog({ sourceActor, targetActor: invocation?.targetActorUuid ? await fromUuid(invocation.targetActorUuid) : null, invocationId, modifier });
     } catch (error) { console.error("Oleg's QoL | Failed to run Camonica invocation action.", error); ui.notifications.error(localizeModule("Runesmith.error.invokeFailed")); }
 }
 
@@ -5587,12 +5624,13 @@ async function getOraloqInvocationDescription(sourceActor) {
     });
 }
 
-function getOraloqActionButtons({ sourceActor, record, bearerActor = null, saveMode = "dialog", layout = "chat" }) {
+function getOraloqActionButtons({ sourceActor, record, bearerActor = null, saveMode = "dialog", layout = "chat", modifier = null }) {
     const data = getOraloqInvocationData(sourceActor);
     if (!data) throw new Error("Oraloq invocation data is unavailable.");
     const bearerAttribute = bearerActor?.uuid ? ` data-olegs-qol-oraloq-bearer-actor-uuid="${escapeHtml(bearerActor.uuid)}"` : "";
     const attributes = `data-olegs-qol-source-actor-uuid="${escapeHtml(sourceActor.uuid)}" data-olegs-qol-rune-uuid="${escapeHtml(record.uuid)}"${bearerAttribute}`;
-    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)} olegs-qol-oraloq-actions"><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "save")} data-olegs-qol-oraloq-save-mode="${escapeHtml(saveMode)}" ${attributes}>${escapeHtml(localizeModule("Runesmith.oraloqWillSaveButton", { dc: data.dc }))}</button><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "damage")} ${attributes}>${escapeHtml(localizeModule("Runesmith.oraloqInvokeDamage", { formula: data.displayFormula }))}</button></div>`;
+    const damageLabel = getInvocationDamageButtonLabel({ data, baseDamageType: "mental", fallbackLabel: localizeModule("Runesmith.oraloqInvokeDamage", { formula: data.displayFormula }), modifier });
+    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)} olegs-qol-oraloq-actions"><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "save")} data-olegs-qol-oraloq-save-mode="${escapeHtml(saveMode)}" ${attributes}>${escapeHtml(localizeModule("Runesmith.oraloqWillSaveButton", { dc: data.dc }))}</button><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "damage")} ${attributes}>${escapeHtml(damageLabel)}</button></div>`;
 }
 
 async function createOraloqInvocationEffect({ sourceActor, bearerActor, record, placement, applicationId }) {
@@ -5614,18 +5652,18 @@ async function createOraloqInvocationEffect({ sourceActor, bearerActor, record, 
     return effect;
 }
 
-async function createOraloqInvocationMessage({ sourceActor, bearerActor = null, record, placement = "repertoire", applicationId = null }) {
+async function createOraloqInvocationMessage({ sourceActor, bearerActor = null, record, placement = "repertoire", applicationId = null, diacriticModifier = null }) {
     const description = await getOraloqInvocationDescription(sourceActor);
     return ChatMessage.create({
         speaker: ChatMessage.getSpeaker({ actor: sourceActor }),
-        content: `<article class="olegs-qol-esvadir-invocation"><h2>${escapeHtml(record.name)}</h2>${description}${getOraloqActionButtons({ sourceActor, bearerActor, record, saveMode: placement === "repertoire" ? "inline" : "dialog", layout: placement === "repertoire" ? "repertoire" : "chat" })}</article>`,
+        content: `<article class="olegs-qol-esvadir-invocation"><h2>${escapeHtml(record.name)}</h2>${description}${getOraloqActionButtons({ sourceActor, bearerActor, record, saveMode: placement === "repertoire" ? "inline" : "dialog", layout: placement === "repertoire" ? "repertoire" : "chat", modifier: diacriticModifier })}</article>`,
         flags: { [MODULE_ID]: {
-            runesmithInvoke: { sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId },
+            runesmithInvoke: { sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId, diacriticModifier },
         } },
     });
 }
 
-async function openOraloqSaveDialog({ sourceActor, bearerActor = null }) {
+async function openOraloqSaveDialog({ sourceActor, bearerActor = null, modifier = null }) {
     const data = getOraloqInvocationData(sourceActor);
     const actors = bearerActor ? [bearerActor] : getRanshuManualSaveActors();
     if (!data || !actors.length) { ui.notifications.info(game.i18n.localize("PF2E.ErrorMessage.NoTokenSelected")); return; }
@@ -5635,6 +5673,7 @@ async function openOraloqSaveDialog({ sourceActor, bearerActor = null }) {
         await statistic.roll({
             dc: { value: data.dc, label: localizeModule("Runesmith.oraloqWillSaveButton", { dc: data.dc }) },
             origin: sourceActor,
+            modifiers: getInvocationSaveModifiers({ targetActor: actor, modifier }),
             skipDialog: false,
         });
     }
@@ -5646,10 +5685,10 @@ async function postOraloqManualSaveLink({ sourceActor }) {
     return postManualSavingThrowLink({ sourceActor, data, type: "will", basic: false });
 }
 
-async function openOraloqDamageDialog({ sourceActor, root }) {
+async function openOraloqDamageDialog({ sourceActor, root, modifier = null }) {
     const data = getOraloqInvocationData(sourceActor);
     if (!data || !(root instanceof HTMLElement)) throw new Error("Oraloq damage dialog is unavailable.");
-    return openManualDamageRoll({ sourceActor, root, formula: data.formula });
+    return openManualDamageRoll({ sourceActor, root, formula: data.formula, modifier });
 }
 
 async function runOraloqManualAction({ sourceActorUuid, bearerActorUuid = null, runeUuid, action, saveMode = null, root = null }) {
@@ -5661,9 +5700,10 @@ async function runOraloqManualAction({ sourceActorUuid, bearerActorUuid = null, 
         ui.notifications.error(localizeModule("Runesmith.error.invokeUnavailable")); return;
     }
     try {
-        if (action === "damage") await openOraloqDamageDialog({ sourceActor, root });
+        const modifier = getChatMessageInvocationDiacriticModifier(root);
+        if (action === "damage") await openOraloqDamageDialog({ sourceActor, root, modifier });
         else if (saveMode === "inline") await postOraloqManualSaveLink({ sourceActor });
-        else await openOraloqSaveDialog({ sourceActor, bearerActor: typeof bearerActorUuid === "string" ? await fromUuid(bearerActorUuid) : null });
+        else await openOraloqSaveDialog({ sourceActor, bearerActor: typeof bearerActorUuid === "string" ? await fromUuid(bearerActorUuid) : null, modifier });
     } catch (error) {
         console.error("Oleg's QoL | Failed to run Oraloq invocation action.", error);
         ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
@@ -5677,14 +5717,15 @@ function getAtrylRecord(runeUuid = null) {
 
 function atrylInvocationMarker(invocationId) { return `${ATRYL_INVOCATION_OPTION_PREFIX}${invocationId}`; }
 
-function getAtrylActionButtons({ sourceActor, record, invocationId = null, saveMode, targetCanSave = true, layout = "chat", includeDamage = true, saveLabelKey = "Runesmith.atrylFortitudeSaveButton", saveLabelMultiline = false }) {
+function getAtrylActionButtons({ sourceActor, record, invocationId = null, saveMode, targetCanSave = true, layout = "chat", includeDamage = true, saveLabelKey = "Runesmith.atrylFortitudeSaveButton", saveLabelMultiline = false, modifier = null }) {
     const data = record?.contentId === PLUUNA_CONTENT_ID ? getPluunaInvocationData(sourceActor) : getAtrylInvocationData(sourceActor);
     if (!data) throw new Error("Atryl invocation data is unavailable.");
     const invocationAttribute = typeof invocationId === "string" && invocationId ? ` data-olegs-qol-atryl-invocation-id="${escapeHtml(invocationId)}"` : "";
     const disabled = targetCanSave ? "" : " disabled";
     const attributes = `data-olegs-qol-source-actor-uuid="${escapeHtml(sourceActor.uuid)}" data-olegs-qol-rune-uuid="${escapeHtml(record.uuid)}"${invocationAttribute}`;
     const saveLabel = escapeHtml(localizeModule(saveLabelKey, { dc: data.dc })).replaceAll("\n", "<br>");
-    const damage = includeDamage ? `<button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "damage")} ${attributes}>${escapeHtml(localizeModule("Runesmith.atrylInvokeDamage", { formula: data.displayFormula }))}</button>` : "";
+    const damageLabel = getInvocationDamageButtonLabel({ data, baseDamageType: "fire", fallbackLabel: localizeModule("Runesmith.atrylInvokeDamage", { formula: data.displayFormula }), modifier });
+    const damage = includeDamage ? `<button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "damage")} ${attributes}>${escapeHtml(damageLabel)}</button>` : "";
     return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)}"><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "save")} data-olegs-qol-atryl-save-mode="${escapeHtml(saveMode)}" ${attributes}${disabled}>${saveLabelMultiline ? saveLabel : escapeHtml(localizeModule(saveLabelKey, { dc: data.dc }))}</button>${damage}</div>`;
 }
 
@@ -5697,10 +5738,10 @@ async function createAtrylInvocationMessage({ sourceActor, record, invocation = 
     const fallback = `<p><strong>${escapeHtml(localizeModule("Runesmith.invocation"))}</strong></p><p>${escapeHtml(localizeModule("Runesmith.atrylInvocationLevel", { value: data.reduction }))}</p>`;
     return ChatMessage.create({
         speaker: ChatMessage.getSpeaker({ actor: sourceActor }),
-        content: `<article class="olegs-qol-esvadir-invocation"><h2>${escapeHtml(record.name)}</h2>${excerpt || fallback}${unavailable}${getAtrylActionButtons({ sourceActor, record, invocationId: invocation?.invocationId ?? null, saveMode: "dialog", targetCanSave })}</article>`,
+        content: `<article class="olegs-qol-esvadir-invocation"><h2>${escapeHtml(record.name)}</h2>${excerpt || fallback}${unavailable}${getAtrylActionButtons({ sourceActor, record, invocationId: invocation?.invocationId ?? null, saveMode: "dialog", targetCanSave, modifier: invocation?.diacriticModifier ?? null })}</article>`,
         flags: { [MODULE_ID]: {
             [ATRYL_INVOCATION_FLAG]: invocation ? { ...invocation, runeUuid: record.uuid, contentId: record.contentId, processed: false } : undefined,
-            runesmithInvoke: { sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId: invocation?.applicationId ?? null },
+            runesmithInvoke: { sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId: invocation?.applicationId ?? null, diacriticModifier: invocation?.diacriticModifier ?? null },
         } },
     });
 }
@@ -5718,34 +5759,25 @@ async function postManualSavingThrowLink({ sourceActor, data, type, basic }) {
     return ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), content });
 }
 
-async function openManualDamageRoll({ sourceActor, root, formula }) {
-    if (!(root instanceof HTMLElement) || typeof formula !== "string") throw new Error("Manual damage roll is unavailable.");
-    const enriched = await TextEditor.enrichHTML(`@Damage[${formula}|baseFormula:${formula}|immutable:true]`, {
-        relativeTo: sourceActor, rollData: sourceActor.getRollData?.() ?? {},
-    });
-    const container = document.createElement("div"); container.innerHTML = enriched;
-    const link = container.querySelector("a[data-damage-roll]");
-    if (!(link instanceof HTMLElement)) throw new Error("PF2e damage link is unavailable.");
-    link.classList.add("olegs-qol-esvadir-hidden-roll"); root.append(link);
-    try { await TextEditor._onClickInlineRoll({ target: link, ctrlKey: false, metaKey: false, shiftKey: !game.user?.settings?.showDamageDialogs }); }
-    finally { link.remove(); }
+async function openManualDamageRoll({ sourceActor, root, formula, modifier = null }) {
+    return openInvocationDamageRoll({ sourceActor, root, formula, modifier });
 }
 
-async function openAtrylSaveDialog({ sourceActor, targetActor = null, invocationId = null, data = getAtrylInvocationData(sourceActor), saveLabelKey = "Runesmith.atrylFortitudeSaveButton" }) {
+async function openAtrylSaveDialog({ sourceActor, targetActor = null, invocationId = null, data = getAtrylInvocationData(sourceActor), saveLabelKey = "Runesmith.atrylFortitudeSaveButton", modifier = null }) {
     const actors = targetActor ? [targetActor] : getRanshuManualSaveActors();
     if (!data || !actors.length) { ui.notifications.info(targetActor ? localizeModule("Runesmith.ranshuSaveUnavailable") : game.i18n.localize("PF2E.ErrorMessage.NoTokenSelected")); return; }
     const options = ["basic", invocationId ? atrylInvocationMarker(invocationId) : null].filter(Boolean);
     for (const actor of actors) {
         const statistic = actor?.getStatistic?.("fortitude") ?? null;
         if (!statistic?.roll || (!game.user?.isGM && !actor.isOwner)) { ui.notifications.info(localizeModule("Runesmith.ranshuSaveUnavailable")); continue; }
-        await statistic.roll({ dc: { value: data.dc, label: localizeModule(saveLabelKey, { dc: data.dc }) }, origin: sourceActor, extraRollOptions: options, skipDialog: false });
+        await statistic.roll({ dc: { value: data.dc, label: localizeModule(saveLabelKey, { dc: data.dc }) }, origin: sourceActor, modifiers: getInvocationSaveModifiers({ targetActor: actor, modifier }), extraRollOptions: options, skipDialog: false });
     }
 }
 
-async function openAtrylDamageDialog({ sourceActor, root }) {
+async function openAtrylDamageDialog({ sourceActor, root, modifier = null }) {
     const data = getAtrylInvocationData(sourceActor);
     if (!data || !(root instanceof HTMLElement)) throw new Error("Atryl damage dialog is unavailable.");
-    return openManualDamageRoll({ sourceActor, root, formula: data.formula });
+    return openManualDamageRoll({ sourceActor, root, formula: data.formula, modifier });
 }
 
 async function runAtrylManualAction({ sourceActorUuid, runeUuid, action, saveMode = null, invocationId = null, root = null }) {
@@ -5759,17 +5791,22 @@ async function runAtrylManualAction({ sourceActorUuid, runeUuid, action, saveMod
     const data = isPluuna ? getPluunaInvocationData(sourceActor) : getAtrylInvocationData(sourceActor);
     if (!getRunesmithPrimaryClass(sourceActor) || (!isAtryl && !isPluuna) || !data) { ui.notifications.error(localizeModule("Runesmith.error.invokeUnavailable")); return; }
     try {
+        const modifier = getChatMessageInvocationDiacriticModifier(root);
         if (isPluuna) {
             if (action !== "save") throw new Error("Pluuna invocation action is unavailable.");
-            await openAtrylSaveDialog({ sourceActor, data, saveLabelKey: "Runesmith.pluunaFortitudeSaveButton" });
+            if (saveMode === "inline") {
+                await postManualSavingThrowLink({ sourceActor, data, type: "fortitude", basic: false });
+            } else {
+                await openAtrylSaveDialog({ sourceActor, data, saveLabelKey: "Runesmith.pluunaFortitudeSaveButton" });
+            }
             return;
         }
         const message = invocationId ? game.messages?.contents?.find((entry) => entry?.flags?.[MODULE_ID]?.[ATRYL_INVOCATION_FLAG]?.invocationId === invocationId) : null;
         const invocation = message?.flags?.[MODULE_ID]?.[ATRYL_INVOCATION_FLAG] ?? null;
-        if (invocation && (invocation.sourceActorUuid !== sourceActor.uuid || invocation.runeUuid !== record.uuid || invocation.processed)) throw new Error("Atryl invocation is unavailable.");
-        if (action === "damage") await openAtrylDamageDialog({ sourceActor, root });
+        if (invocation && (invocation.sourceActorUuid !== sourceActor.uuid || invocation.runeUuid !== record.uuid)) throw new Error("Atryl invocation is unavailable.");
+        if (action === "damage") await openAtrylDamageDialog({ sourceActor, root, modifier });
         else if (saveMode === "inline") await postAtrylManualSaveLink({ sourceActor });
-        else await openAtrylSaveDialog({ sourceActor, targetActor: invocation?.targetActorUuid ? await fromUuid(invocation.targetActorUuid) : null, invocationId });
+        else await openAtrylSaveDialog({ sourceActor, targetActor: invocation?.targetActorUuid ? await fromUuid(invocation.targetActorUuid) : null, invocationId, modifier });
     } catch (error) { console.error("Oleg's QoL | Failed to run Atryl invocation action.", error); ui.notifications.error(localizeModule("Runesmith.error.invokeFailed")); }
 }
 
@@ -5795,22 +5832,25 @@ function getKojastriBaseInvocationData(sourceActor) {
 
 function getKojastriInvocationData(sourceActor, energyType) {
     const base = getKojastriBaseInvocationData(sourceActor);
-    if (!base || !isKojastriEnergyType(energyType)) return null;
+    if (!base || !isTiDamageType(energyType)) return null;
     return { ...base, energyType, formula: `${base.displayFormula}[${energyType}]` };
 }
 
-function getKojastriActionButtons({ sourceActor, record, energyType = null, saveMode = "dialog", layout = "chat" }) {
-    const data = getKojastriBaseInvocationData(sourceActor);
+function getKojastriActionButtons({ sourceActor, record, energyType = null, saveMode = "dialog", layout = "chat", modifier = null }) {
+    const data = getKojastriInvocationData(sourceActor, energyType) ?? getKojastriBaseInvocationData(sourceActor);
     if (!data) throw new Error("Kojastri invocation data is unavailable.");
-    const energyAttribute = isKojastriEnergyType(energyType) ? ` data-olegs-qol-kojastri-energy="${escapeHtml(energyType)}"` : "";
+    const energyAttribute = isTiDamageType(energyType) ? ` data-olegs-qol-kojastri-energy="${escapeHtml(energyType)}"` : "";
     const attributes = `data-olegs-qol-source-actor-uuid="${escapeHtml(sourceActor.uuid)}" data-olegs-qol-rune-uuid="${escapeHtml(record.uuid)}"${energyAttribute}`;
-    const damageLabel = isKojastriEnergyType(energyType)
+    const damageLabel = isTiDamageType(energyType)
         ? localizeModule("Runesmith.kojastriInvokeDamage", { formula: data.displayFormula, energy: localizeKojastriEnergy(energyType) })
         : localizeModule("Runesmith.kojastriRepertoireDamage", { formula: data.displayFormula });
-    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)}"><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "save")} data-olegs-qol-kojastri-save-mode="${escapeHtml(saveMode)}" ${attributes}>${escapeHtml(localizeModule("Runesmith.kojastriReflexSaveButton", { dc: data.dc }))}</button><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "damage")} ${attributes}>${escapeHtml(damageLabel)}</button></div>`;
+    const resolvedDamageLabel = isTiDamageType(energyType)
+        ? getInvocationDamageButtonLabel({ data, baseDamageType: energyType, fallbackLabel: damageLabel, modifier })
+        : damageLabel;
+    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)}"><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "save")} data-olegs-qol-kojastri-save-mode="${escapeHtml(saveMode)}" ${attributes}>${escapeHtml(localizeModule("Runesmith.kojastriReflexSaveButton", { dc: data.dc }))}</button><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "damage")} ${attributes}>${escapeHtml(resolvedDamageLabel)}</button></div>`;
 }
 
-async function createKojastriInvocationMessage({ sourceActor, record, energyType, placement = "repertoire", applicationId = null }) {
+async function createKojastriInvocationMessage({ sourceActor, record, energyType, placement = "repertoire", applicationId = null, diacriticModifier = null }) {
     const data = getKojastriInvocationData(sourceActor, energyType);
     if (!data) throw new Error("Kojastri invocation data is unavailable.");
     const description = await TextEditor.enrichHTML(localizeModule("Runesmith.kojastriInvocationDescription", {
@@ -5819,19 +5859,19 @@ async function createKojastriInvocationMessage({ sourceActor, record, energyType
     }), { relativeTo: sourceActor, rollData: sourceActor.getRollData?.() ?? {} });
     return ChatMessage.create({
         speaker: ChatMessage.getSpeaker({ actor: sourceActor }),
-        content: `<article class="olegs-qol-esvadir-invocation"><h2>${escapeHtml(record.name)}</h2>${description}${getKojastriActionButtons({ sourceActor, record, energyType, layout: "repertoire" })}</article>`,
-        flags: { [MODULE_ID]: { runesmithInvoke: { sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId } } },
+        content: `<article class="olegs-qol-esvadir-invocation"><h2>${escapeHtml(record.name)}</h2>${description}${getKojastriActionButtons({ sourceActor, record, energyType, layout: "repertoire", modifier: diacriticModifier })}</article>`,
+        flags: { [MODULE_ID]: { runesmithInvoke: { sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId, diacriticModifier } } },
     });
 }
 
-async function openKojastriSaveDialog({ sourceActor }) {
+async function openKojastriSaveDialog({ sourceActor, modifier = null }) {
     const data = getKojastriBaseInvocationData(sourceActor);
     const actors = getRanshuManualSaveActors();
     if (!data || !actors.length) { ui.notifications.info(game.i18n.localize("PF2E.ErrorMessage.NoTokenSelected")); return; }
     for (const actor of actors) {
         const statistic = actor?.getStatistic?.("reflex") ?? null;
         if (!statistic?.roll || (!game.user?.isGM && !actor.isOwner)) continue;
-        await statistic.roll({ dc: { value: data.dc, label: localizeModule("Runesmith.kojastriReflexSaveButton", { dc: data.dc }) }, origin: sourceActor, extraRollOptions: ["basic"], skipDialog: false });
+        await statistic.roll({ dc: { value: data.dc, label: localizeModule("Runesmith.kojastriReflexSaveButton", { dc: data.dc }) }, origin: sourceActor, modifiers: getInvocationSaveModifiers({ targetActor: actor, modifier }), extraRollOptions: ["basic"], skipDialog: false });
     }
 }
 
@@ -5842,16 +5882,10 @@ async function postKojastriManualSaveLink({ sourceActor }) {
     return ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), content });
 }
 
-async function openKojastriDamageDialog({ sourceActor, energyType, root }) {
+async function openKojastriDamageDialog({ sourceActor, energyType, root, modifier = null }) {
     const data = getKojastriInvocationData(sourceActor, energyType);
     if (!data || !(root instanceof HTMLElement)) throw new Error("Kojastri damage dialog is unavailable.");
-    const enriched = await TextEditor.enrichHTML(`@Damage[${data.formula}|baseFormula:${data.formula}|immutable:true]`, { relativeTo: sourceActor, rollData: sourceActor.getRollData?.() ?? {} });
-    const container = document.createElement("div"); container.innerHTML = enriched;
-    const link = container.querySelector("a[data-damage-roll]");
-    if (!(link instanceof HTMLElement)) throw new Error("PF2e damage link is unavailable.");
-    link.classList.add("olegs-qol-esvadir-hidden-roll"); root.append(link);
-    try { await TextEditor._onClickInlineRoll({ target: link, ctrlKey: false, metaKey: false, shiftKey: !game.user?.settings?.showDamageDialogs }); }
-    finally { link.remove(); }
+    return openInvocationDamageRoll({ sourceActor, root, formula: data.formula, modifier });
 }
 
 async function runKojastriManualAction({ sourceActorUuid, runeUuid, energyType = null, action, saveMode = null, root = null }) {
@@ -5861,13 +5895,14 @@ async function runKojastriManualAction({ sourceActorUuid, runeUuid, energyType =
     const record = getKojastriRecord(runeUuid);
     if (!record || !getRunesmithPrimaryClass(sourceActor) || !getKojastriBaseInvocationData(sourceActor)) { ui.notifications.error(localizeModule("Runesmith.error.invokeUnavailable")); return; }
     try {
+        const modifier = getChatMessageInvocationDiacriticModifier(root);
         if (action === "save") {
             if (saveMode === "inline") await postKojastriManualSaveLink({ sourceActor });
-            else await openKojastriSaveDialog({ sourceActor });
+            else await openKojastriSaveDialog({ sourceActor, modifier });
         }
         else {
-            const selectedEnergy = isKojastriEnergyType(energyType) ? energyType : await chooseKojastriEnergyType();
-            if (selectedEnergy) await openKojastriDamageDialog({ sourceActor, energyType: selectedEnergy, root });
+            const selectedEnergy = isTiDamageType(energyType) ? energyType : await chooseKojastriEnergyType();
+            if (selectedEnergy) await openKojastriDamageDialog({ sourceActor, energyType: selectedEnergy, root, modifier });
         }
     } catch (error) { console.error("Oleg's QoL | Failed to run Kojastri invocation action.", error); ui.notifications.error(localizeModule("Runesmith.error.invokeFailed")); }
 }
@@ -5882,6 +5917,30 @@ function chooseKojastriEnergyType() {
             title: localizeModule("Runesmith.kojastriChooseEnergy"),
             content: `<p>${escapeHtml(localizeModule("Runesmith.kojastriEnergyType"))}</p>`,
             buttons: Object.fromEntries(["cold", "electricity", "fire"].map((energyType) => [energyType, { label: localizeKojastriEnergy(energyType), callback: () => finish(energyType) }])),
+            close: () => finish(null),
+        }).render(true);
+    });
+}
+
+async function chooseTiDamageTypeForApplication({ sourceActor, applicationId, placement }) {
+    if (!sourceActor || !["etched", "traced"].includes(placement) || typeof applicationId !== "string") return null;
+    const application = (sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.[placement] ?? [])
+        .find((entry) => entry?.applicationId === applicationId) ?? null;
+    return application?.diacritic?.contentId === "runesmith.diacritic.ti" ? chooseTiDamageType() : null;
+}
+
+function chooseTiDamageType() {
+    const DialogClass = foundry.appv1?.api?.Dialog ?? globalThis.Dialog;
+    if (!DialogClass) return Promise.resolve(null);
+    return new Promise((resolve) => {
+        let settled = false;
+        const finish = (value) => { if (!settled) { settled = true; resolve(value); } };
+        new DialogClass({
+            title: localizeModule("Runesmith.diacriticTiChooseDamageType"),
+            content: `<p>${escapeHtml(localizeModule("Runesmith.diacriticTiDamageType"))}</p>`,
+            buttons: Object.fromEntries(TI_DAMAGE_TYPES.map((damageType) => [damageType, {
+                label: localizeKojastriEnergy(damageType), callback: () => finish(damageType),
+            }])),
             close: () => finish(null),
         }).render(true);
     });
@@ -5914,7 +5973,7 @@ function getLyskelRecord(runeUuid = null) {
 
 function lyskelInvocationMarker(invocationId) { return `${LYSKEL_INVOCATION_OPTION_PREFIX}${invocationId}`; }
 
-function getLyskelActionButtons({ sourceActor, record, invocationId = null, saveMode, targetCanSave = true, layout = "chat" }) {
+function getLyskelActionButtons({ sourceActor, record, invocationId = null, saveMode, targetCanSave = true, layout = "chat", modifier = null }) {
     const data = getLyskelInvocationData(sourceActor);
     if (!data) throw new Error("Lyskel invocation data is unavailable.");
     const invocationAttribute = typeof invocationId === "string" && invocationId ? ` data-olegs-qol-lyskel-invocation-id="${escapeHtml(invocationId)}"` : "";
@@ -5928,6 +5987,8 @@ function getLyskelActionButtons({ sourceActor, record, invocationId = null, save
         damageType: localizeModule("Runesmith.runicDamageTypeCold"),
         fallbackSaveLabel: localizeModule("Runesmith.lyskelFortitudeSaveButton", { dc: data.dc }),
         fallbackDamageLabel: localizeModule("Runesmith.lyskelInvokeDamage", { formula: data.displayFormula }),
+        baseDamageType: "cold",
+        modifier,
     });
     return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)}"><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "save")} data-olegs-qol-lyskel-save-mode="${escapeHtml(saveMode)}" ${attributes}${disabled}>${escapeHtml(saveLabel)}</button><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "damage")} ${attributes}>${escapeHtml(damageLabel)}</button></div>`;
 }
@@ -5941,10 +6002,10 @@ async function createLyskelInvocationMessage({ sourceActor, record, invocation =
     const fallback = `<p><strong>${escapeHtml(localizeModule("Runesmith.invocation"))}</strong></p><p>${escapeHtml(localizeModule("Runesmith.lyskelInvocationLevel"))}</p>`;
     return ChatMessage.create({
         speaker: ChatMessage.getSpeaker({ actor: sourceActor }),
-        content: `<article class="olegs-qol-esvadir-invocation"><h2>${escapeHtml(record.name)}</h2>${excerpt || fallback}${unavailable}${getLyskelActionButtons({ sourceActor, record, invocationId: invocation?.invocationId ?? null, saveMode: "dialog", targetCanSave })}</article>`,
+        content: `<article class="olegs-qol-esvadir-invocation"><h2>${escapeHtml(record.name)}</h2>${excerpt || fallback}${unavailable}${getLyskelActionButtons({ sourceActor, record, invocationId: invocation?.invocationId ?? null, saveMode: "dialog", targetCanSave, modifier: invocation?.diacriticModifier ?? null })}</article>`,
         flags: { [MODULE_ID]: {
             [LYSKEL_INVOCATION_FLAG]: invocation ? { ...invocation, runeUuid: record.uuid, contentId: record.contentId, processed: false } : undefined,
-            runesmithInvoke: { sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId: invocation?.applicationId ?? null },
+            runesmithInvoke: { sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId: invocation?.applicationId ?? null, diacriticModifier: invocation?.diacriticModifier ?? null },
         } },
     });
 }
@@ -5956,7 +6017,7 @@ async function postLyskelManualSaveLink({ sourceActor }) {
     return ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), content });
 }
 
-async function openLyskelSaveDialog({ sourceActor, targetActor = null, invocationId = null }) {
+async function openLyskelSaveDialog({ sourceActor, targetActor = null, invocationId = null, modifier = null }) {
     const data = getLyskelInvocationData(sourceActor);
     const actors = targetActor ? [targetActor] : getRanshuManualSaveActors();
     if (!data || !actors.length) { ui.notifications.info(targetActor ? localizeModule("Runesmith.ranshuSaveUnavailable") : game.i18n.localize("PF2E.ErrorMessage.NoTokenSelected")); return; }
@@ -5964,14 +6025,14 @@ async function openLyskelSaveDialog({ sourceActor, targetActor = null, invocatio
     for (const actor of actors) {
         const statistic = actor?.getStatistic?.("fortitude") ?? null;
         if (!statistic?.roll || (!game.user?.isGM && !actor.isOwner)) { ui.notifications.info(localizeModule("Runesmith.ranshuSaveUnavailable")); continue; }
-        await statistic.roll({ dc: { value: data.dc, label: localizeModule("Runesmith.lyskelFortitudeSaveButton", { dc: data.dc }) }, origin: sourceActor, extraRollOptions: options, skipDialog: false });
+        await statistic.roll({ dc: { value: data.dc, label: localizeModule("Runesmith.lyskelFortitudeSaveButton", { dc: data.dc }) }, origin: sourceActor, modifiers: getInvocationSaveModifiers({ targetActor: actor, modifier }), extraRollOptions: options, skipDialog: false });
     }
 }
 
-async function openLyskelDamageDialog({ sourceActor, root }) {
+async function openLyskelDamageDialog({ sourceActor, root, modifier = null }) {
     const data = getLyskelInvocationData(sourceActor);
     if (!data || !(root instanceof HTMLElement)) throw new Error("Lyskel damage dialog is unavailable.");
-    return openManualDamageRoll({ sourceActor, root, formula: data.formula });
+    return openManualDamageRoll({ sourceActor, root, formula: data.formula, modifier });
 }
 
 async function runLyskelManualAction({ sourceActorUuid, runeUuid, action, saveMode = null, invocationId = null, root = null }) {
@@ -5981,12 +6042,13 @@ async function runLyskelManualAction({ sourceActorUuid, runeUuid, action, saveMo
     const record = runeRegistry.getAll().find((candidate) => candidate.uuid === runeUuid && candidate.kind === "rune") ?? null;
     if (record?.contentId !== LYSKEL_CONTENT_ID || !getRunesmithPrimaryClass(sourceActor) || !getLyskelInvocationData(sourceActor)) { ui.notifications.error(localizeModule("Runesmith.error.invokeUnavailable")); return; }
     try {
+        const modifier = getChatMessageInvocationDiacriticModifier(root);
         const message = invocationId ? game.messages?.contents?.find((entry) => entry?.flags?.[MODULE_ID]?.[LYSKEL_INVOCATION_FLAG]?.invocationId === invocationId) : null;
         const invocation = message?.flags?.[MODULE_ID]?.[LYSKEL_INVOCATION_FLAG] ?? null;
-        if (invocation && (invocation.sourceActorUuid !== sourceActor.uuid || invocation.runeUuid !== record.uuid || invocation.processed)) throw new Error("Lyskel invocation is unavailable.");
-        if (action === "damage") await openLyskelDamageDialog({ sourceActor, root });
+        if (invocation && (invocation.sourceActorUuid !== sourceActor.uuid || invocation.runeUuid !== record.uuid)) throw new Error("Lyskel invocation is unavailable.");
+        if (action === "damage") await openLyskelDamageDialog({ sourceActor, root, modifier });
         else if (saveMode === "inline") await postLyskelManualSaveLink({ sourceActor });
-        else await openLyskelSaveDialog({ sourceActor, targetActor: invocation?.targetActorUuid ? await fromUuid(invocation.targetActorUuid) : null, invocationId });
+        else await openLyskelSaveDialog({ sourceActor, targetActor: invocation?.targetActorUuid ? await fromUuid(invocation.targetActorUuid) : null, invocationId, modifier });
     } catch (error) { console.error("Oleg's QoL | Failed to run Lyskel invocation action.", error); ui.notifications.error(localizeModule("Runesmith.error.invokeFailed")); }
 }
 
@@ -6068,13 +6130,14 @@ function getThullaxRecord(runeUuid = null) {
 
 function thullaxInvocationMarker(invocationId) { return `${THULLAX_INVOCATION_OPTION_PREFIX}${invocationId}`; }
 
-function getThullaxActionButtons({ sourceActor, record, invocationId = null, saveMode, targetCanSave = true, layout = "chat" }) {
+function getThullaxActionButtons({ sourceActor, record, invocationId = null, saveMode, targetCanSave = true, layout = "chat", modifier = null }) {
     const data = getThullaxInvocationData(sourceActor);
     if (!data) throw new Error("Thullax invocation data is unavailable.");
     const invocationAttribute = typeof invocationId === "string" && invocationId ? ` data-olegs-qol-thullax-invocation-id="${escapeHtml(invocationId)}"` : "";
     const disabled = targetCanSave ? "" : " disabled";
     const attributes = `data-olegs-qol-source-actor-uuid="${escapeHtml(sourceActor.uuid)}" data-olegs-qol-rune-uuid="${escapeHtml(record.uuid)}"${invocationAttribute}`;
-    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)}"><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "save")} data-olegs-qol-thullax-save-mode="${escapeHtml(saveMode)}" ${attributes}${disabled}>${escapeHtml(localizeModule("Runesmith.thullaxFortitudeSaveButton", { dc: data.dc }))}</button><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "damage")} ${attributes}>${escapeHtml(localizeModule("Runesmith.thullaxInvokeDamage", { formula: data.displayFormula }))}</button></div>`;
+    const damageLabel = getInvocationDamageButtonLabel({ data, baseDamageType: "acid", fallbackLabel: localizeModule("Runesmith.thullaxInvokeDamage", { formula: data.displayFormula }), modifier });
+    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)}"><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "save")} data-olegs-qol-thullax-save-mode="${escapeHtml(saveMode)}" ${attributes}${disabled}>${escapeHtml(localizeModule("Runesmith.thullaxFortitudeSaveButton", { dc: data.dc }))}</button><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "damage")} ${attributes}>${escapeHtml(damageLabel)}</button></div>`;
 }
 
 async function createThullaxInvocationMessage({ sourceActor, record, invocation = null, placement = "repertoire" }) {
@@ -6086,10 +6149,10 @@ async function createThullaxInvocationMessage({ sourceActor, record, invocation 
     const fallback = `<p><strong>${escapeHtml(localizeModule("Runesmith.invocation"))}</strong></p><p>${escapeHtml(localizeModule("Runesmith.thullaxInvocationLevel", { value: data.reduction }))}</p>`;
     return ChatMessage.create({
         speaker: ChatMessage.getSpeaker({ actor: sourceActor }),
-        content: `<article class="olegs-qol-esvadir-invocation"><h2>${escapeHtml(record.name)}</h2>${excerpt || fallback}${unavailable}${getThullaxActionButtons({ sourceActor, record, invocationId: invocation?.invocationId ?? null, saveMode: "dialog", targetCanSave })}</article>`,
+        content: `<article class="olegs-qol-esvadir-invocation"><h2>${escapeHtml(record.name)}</h2>${excerpt || fallback}${unavailable}${getThullaxActionButtons({ sourceActor, record, invocationId: invocation?.invocationId ?? null, saveMode: "dialog", targetCanSave, modifier: invocation?.diacriticModifier ?? null })}</article>`,
         flags: { [MODULE_ID]: {
-            [THULLAX_INVOCATION_FLAG]: invocation ? { ...invocation, runeUuid: record.uuid, contentId: record.contentId, processed: false } : undefined,
-            runesmithInvoke: { sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId: invocation?.applicationId ?? null },
+            [THULLAX_INVOCATION_FLAG]: invocation ? { ...invocation, runeName: record.name, runeUuid: record.uuid, contentId: record.contentId, processed: false } : undefined,
+            runesmithInvoke: { sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId: invocation?.applicationId ?? null, diacriticModifier: invocation?.diacriticModifier ?? null, runeName: record.name },
         } },
     });
 }
@@ -6101,7 +6164,7 @@ async function postThullaxManualSaveLink({ sourceActor }) {
     return ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: sourceActor }), content });
 }
 
-async function openThullaxSaveDialog({ sourceActor, targetActor = null, invocationId = null }) {
+async function openThullaxSaveDialog({ sourceActor, targetActor = null, invocationId = null, modifier = null }) {
     const data = getThullaxInvocationData(sourceActor);
     const actors = targetActor ? [targetActor] : getRanshuManualSaveActors();
     if (!data || !actors.length) { ui.notifications.info(targetActor ? localizeModule("Runesmith.ranshuSaveUnavailable") : game.i18n.localize("PF2E.ErrorMessage.NoTokenSelected")); return; }
@@ -6109,17 +6172,17 @@ async function openThullaxSaveDialog({ sourceActor, targetActor = null, invocati
     for (const actor of actors) {
         const statistic = actor?.getStatistic?.("fortitude") ?? null;
         if (!statistic?.roll || (!game.user?.isGM && !actor.isOwner)) { ui.notifications.info(localizeModule("Runesmith.ranshuSaveUnavailable")); continue; }
-        await statistic.roll({ dc: { value: data.dc, label: localizeModule("Runesmith.thullaxFortitudeSaveButton", { dc: data.dc }) }, origin: sourceActor, extraRollOptions: options, skipDialog: false });
+        await statistic.roll({ dc: { value: data.dc, label: localizeModule("Runesmith.thullaxFortitudeSaveButton", { dc: data.dc }) }, origin: sourceActor, modifiers: getInvocationSaveModifiers({ targetActor: actor, modifier }), extraRollOptions: options, skipDialog: false });
     }
 }
 
-async function addThullaxPersistentAcidToDamageDialog({ existingWindows, data }) {
+async function addThullaxPersistentAcidToDamageDialog({ existingWindows, data, runeName = "Thullax" }) {
     for (let attempt = 0; attempt < 3; attempt += 1) {
         await new Promise((resolve) => setTimeout(resolve));
         const dialog = Object.values(ui.windows ?? {}).find((application) => !existingWindows.has(application) && application?.formulaData?.base && application?.context?.type === "damage-roll");
         if (!dialog) continue;
         dialog.formulaData.modifiers.push(new game.pf2e.Modifier({
-            label: localizeModule("Runesmith.thullaxPersistentDamage", { value: data.scaling }),
+            label: localizeModule("Runesmith.thullaxPersistentDamage", { name: runeName, value: data.scaling }),
             slug: "thullax-persistent-acid",
             modifier: data.scaling,
             type: "untyped",
@@ -6133,18 +6196,21 @@ async function addThullaxPersistentAcidToDamageDialog({ existingWindows, data })
     }
 }
 
-async function openThullaxDamageDialog({ sourceActor, root, includePersistent = false }) {
+async function openThullaxDamageDialog({ sourceActor, root, includePersistent = false, modifier = null }) {
     const data = getThullaxInvocationData(sourceActor);
     if (!data || !(root instanceof HTMLElement)) throw new Error("Thullax damage dialog is unavailable.");
-    const enriched = await TextEditor.enrichHTML(`@Damage[${data.formula}|baseFormula:${data.formula}|immutable:true]`, { relativeTo: sourceActor, rollData: sourceActor.getRollData?.() ?? {} });
+    const formula = getInvocationDamagePresentation({ formula: data.formula, displayFormula: data.displayFormula, damageType: "acid", modifier }).formula;
+    const traits = isInvocationDiacriticModifier(modifier) && modifier.nonlethal ? "|traits:nonlethal" : "";
+    const enriched = await TextEditor.enrichHTML(`@Damage[${formula}|baseFormula:${formula}|immutable:true${traits}]`, { relativeTo: sourceActor, rollData: sourceActor.getRollData?.() ?? {} });
     const container = document.createElement("div"); container.innerHTML = enriched;
     const link = container.querySelector("a[data-damage-roll]");
     if (!(link instanceof HTMLElement)) throw new Error("PF2e damage link is unavailable.");
     link.classList.add("olegs-qol-esvadir-hidden-roll"); root.append(link);
     try {
         const existingWindows = new Set(Object.values(ui.windows ?? {}));
-        const roll = TextEditor._onClickInlineRoll({ target: link, ctrlKey: false, metaKey: false, shiftKey: !game.user?.settings?.showDamageDialogs });
-        if (includePersistent) await addThullaxPersistentAcidToDamageDialog({ existingWindows, data });
+        const roll = TextEditor._onClickInlineRoll({ target: link, ctrlKey: false, metaKey: false, shiftKey: modifier?.damageStatusBonus > 0 ? false : !game.user?.settings?.showDamageDialogs });
+        await addInvocationDamageStatusBonus({ existingWindows, modifier });
+        if (includePersistent) await addThullaxPersistentAcidToDamageDialog({ existingWindows, data, runeName: getChatMessageInvocationRuneName(root, "Thullax") });
         await roll;
     }
     finally { link.remove(); }
@@ -6157,12 +6223,13 @@ async function runThullaxManualAction({ sourceActorUuid, runeUuid, action, saveM
     const record = getThullaxRecord(runeUuid);
     if (!getRunesmithPrimaryClass(sourceActor) || !record || !getThullaxInvocationData(sourceActor)) { ui.notifications.error(localizeModule("Runesmith.error.invokeUnavailable")); return; }
     try {
+        const modifier = getChatMessageInvocationDiacriticModifier(root);
         const message = invocationId ? game.messages?.contents?.find((entry) => entry?.flags?.[MODULE_ID]?.[THULLAX_INVOCATION_FLAG]?.invocationId === invocationId) : null;
         const invocation = message?.flags?.[MODULE_ID]?.[THULLAX_INVOCATION_FLAG] ?? null;
-        if (invocation && (invocation.sourceActorUuid !== sourceActor.uuid || invocation.runeUuid !== record.uuid || invocation.processed)) throw new Error("Thullax invocation is unavailable.");
-        if (action === "damage") await openThullaxDamageDialog({ sourceActor, root, includePersistent: !invocationId });
+        if (invocation && (invocation.sourceActorUuid !== sourceActor.uuid || invocation.runeUuid !== record.uuid)) throw new Error("Thullax invocation is unavailable.");
+        if (action === "damage") await openThullaxDamageDialog({ sourceActor, root, includePersistent: !invocationId, modifier });
         else if (saveMode === "inline") await postThullaxManualSaveLink({ sourceActor });
-        else await openThullaxSaveDialog({ sourceActor, targetActor: invocation?.targetActorUuid ? await fromUuid(invocation.targetActorUuid) : null, invocationId });
+        else await openThullaxSaveDialog({ sourceActor, targetActor: invocation?.targetActorUuid ? await fromUuid(invocation.targetActorUuid) : null, invocationId, modifier });
     } catch (error) { console.error("Oleg's QoL | Failed to run Thullax invocation action.", error); ui.notifications.error(localizeModule("Runesmith.error.invokeFailed")); }
 }
 
@@ -6174,7 +6241,7 @@ function getEsvadirInvocationDescription() {
     return localizeModule("Runesmith.esvadirInvocationDescription");
 }
 
-function getEsvadirActionButtons({ sourceActor, record, invocationId = null, saveMode, layout = "chat" }) {
+function getEsvadirActionButtons({ sourceActor, record, invocationId = null, saveMode, layout = "chat", modifier = null }) {
     const data = getEsvadirInvocationData(sourceActor);
     if (!data) throw new Error("Esvadir invocation data is unavailable.");
     const invocationAttribute = typeof invocationId === "string" && invocationId
@@ -6188,6 +6255,8 @@ function getEsvadirActionButtons({ sourceActor, record, invocationId = null, sav
         damageType: localizeModule("Runesmith.runicDamageTypeSlashing"),
         fallbackSaveLabel: localizeModule("Runesmith.esvadirReflexSaveButton", { dc: data.dc }),
         fallbackDamageLabel: localizeModule("Runesmith.esvadirInvokeDamage", { formula: data.displayFormula }),
+        baseDamageType: "slashing",
+        modifier,
     });
     const dataAttributes = `data-olegs-qol-source-actor-uuid="${escapeHtml(sourceActor.uuid)}" data-olegs-qol-rune-uuid="${escapeHtml(record.uuid)}"${invocationAttribute}`;
     return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)}"><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "save")} data-olegs-qol-esvadir-save-mode="${escapeHtml(saveMode)}" ${dataAttributes}>${escapeHtml(saveLabel)}</button><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "damage")} ${dataAttributes}>${escapeHtml(damageLabel)}</button></div>`;
@@ -6195,14 +6264,14 @@ function getEsvadirActionButtons({ sourceActor, record, invocationId = null, sav
 
 async function createEsvadirInvocationMessage({ sourceActor, record, invocation = null, placement = "repertoire" }) {
     if (!getEsvadirInvocationData(sourceActor)) throw new Error("Esvadir invocation data is unavailable.");
-    const content = `<article class="olegs-qol-esvadir-invocation"><h2>${escapeHtml(record.name)}</h2>${getEsvadirInvocationDescription()}${getEsvadirActionButtons({ sourceActor, record, invocationId: invocation?.invocationId ?? null, saveMode: "dialog" })}</article>`;
+    const content = `<article class="olegs-qol-esvadir-invocation"><h2>${escapeHtml(record.name)}</h2>${getEsvadirInvocationDescription()}${getEsvadirActionButtons({ sourceActor, record, invocationId: invocation?.invocationId ?? null, saveMode: "dialog", modifier: invocation?.diacriticModifier ?? null })}</article>`;
     return ChatMessage.create({
         speaker: ChatMessage.getSpeaker({ actor: sourceActor }),
         content,
         flags: {
             [MODULE_ID]: {
                 [ESVADIR_INVOCATION_FLAG]: invocation ? { ...invocation, runeUuid: record.uuid, contentId: record.contentId, processed: false } : undefined,
-                runesmithInvoke: { sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId: invocation?.applicationId ?? null },
+            runesmithInvoke: { sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId: invocation?.applicationId ?? null, diacriticModifier: invocation?.diacriticModifier ?? null },
             },
         },
     });
@@ -6226,7 +6295,7 @@ function getEsvadirManualSaveActors() {
     return [...actors.values()];
 }
 
-async function openEsvadirSaveDialog({ sourceActor, targetActor = null, invocationId = null }) {
+async function openEsvadirSaveDialog({ sourceActor, targetActor = null, invocationId = null, modifier = null }) {
     const data = getEsvadirInvocationData(sourceActor);
     if (!data) throw new Error("Esvadir invocation data is unavailable.");
     const actors = targetActor ? [targetActor] : getEsvadirManualSaveActors();
@@ -6243,14 +6312,14 @@ async function openEsvadirSaveDialog({ sourceActor, targetActor = null, invocati
         }
         const statistic = actor.getStatistic?.("reflex") ?? null;
         if (!statistic?.roll) throw new Error("PF2e Reflex save statistic is unavailable.");
-        await statistic.roll({ dc, origin: sourceActor, extraRollOptions: options, skipDialog: false });
+        await statistic.roll({ dc, origin: sourceActor, modifiers: getInvocationSaveModifiers({ targetActor: actor, modifier }), extraRollOptions: options, skipDialog: false });
     }
 }
 
-async function openEsvadirDamageDialog({ sourceActor, root }) {
+async function openEsvadirDamageDialog({ sourceActor, root, modifier = null }) {
     const data = getEsvadirInvocationData(sourceActor);
     if (!data || !(root instanceof HTMLElement)) throw new Error("Esvadir damage dialog is unavailable.");
-    return openManualDamageRoll({ sourceActor, root, formula: data.formula });
+    return openManualDamageRoll({ sourceActor, root, formula: data.formula, modifier });
 }
 
 async function runEsvadirManualAction({ sourceActorUuid, runeUuid, action, saveMode = null, invocationId = null, root = null }) {
@@ -6262,20 +6331,21 @@ async function runEsvadirManualAction({ sourceActorUuid, runeUuid, action, saveM
     const record = getEsvadirRecord(runeUuid);
     if (!record || !getEsvadirInvocationData(sourceActor)) { ui.notifications.error(localizeModule("Runesmith.error.invokeUnavailable")); return; }
     try {
+        const modifier = getChatMessageInvocationDiacriticModifier(root);
         const invocationMessage = typeof invocationId === "string" && invocationId
             ? game.messages?.contents?.find((message) => message?.flags?.[MODULE_ID]?.[ESVADIR_INVOCATION_FLAG]?.invocationId === invocationId) ?? null
             : null;
         const invocation = invocationMessage?.flags?.[MODULE_ID]?.[ESVADIR_INVOCATION_FLAG] ?? null;
-        if (invocation && (invocation.sourceActorUuid !== sourceActor.uuid || invocation.runeUuid !== record.uuid || invocation.processed)) {
+        if (invocation && (invocation.sourceActorUuid !== sourceActor.uuid || invocation.runeUuid !== record.uuid)) {
             throw new Error("Esvadir invocation is unavailable.");
         }
         if (action === "save") {
             if (saveMode === "inline") await postEsvadirManualSaveLink({ sourceActor });
             else {
                 const targetActor = invocation?.targetActorUuid ? await fromUuid(invocation.targetActorUuid) : null;
-                await openEsvadirSaveDialog({ sourceActor, targetActor, invocationId });
+                await openEsvadirSaveDialog({ sourceActor, targetActor, invocationId, modifier });
             }
-        } else await openEsvadirDamageDialog({ sourceActor, root });
+        } else await openEsvadirDamageDialog({ sourceActor, root, modifier });
     } catch (error) {
         console.error("Oleg's QoL | Failed to post Esvadir manual invocation action.", error);
         ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
@@ -6284,24 +6354,24 @@ async function runEsvadirManualAction({ sourceActorUuid, runeUuid, action, saveM
 
 function bindRunicEntryChatActions(root) {
     const registry = getRunicEntryActionRegistry();
-    root.querySelectorAll("[data-olegs-qol-action]").forEach((button) => {
-        if (button.dataset.olegsQolRunicActionBound === "true") return;
+    const actionElements = [
+        ...(root.matches?.("[data-olegs-qol-action]") ? [root] : []),
+        ...root.querySelectorAll("[data-olegs-qol-action]"),
+    ];
+    for (const button of actionElements) {
         const intent = normalizeRunicEntryActionIntent({ dataset: button.dataset });
-        if (!intent || !getRunicSpecificActionName(intent.type)) return;
-        button.dataset.olegsQolRunicActionBound = "true";
-        button.addEventListener("click", (event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            const actionRoot = button.closest("li.chat-message, .sheet") ?? button.parentElement;
-            void registry.dispatch(intent, {
-                element: button,
-                root: actionRoot,
-                event,
-            }).catch((error) => {
-                console.error("Oleg's QoL | Failed to run Runesmith chat action.", { intent, error });
-                ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
-            });
-        });
+        if (intent && getRunicSpecificActionName(intent.type) && registry.resolve(intent)) {
+            button.dataset.olegsQolRunicActionBound = "true";
+        }
+    }
+    mountRunicEntryController({
+        root,
+        registry,
+        acceptAction: (intent) => Boolean(getRunicSpecificActionName(intent.type)),
+        onActionError: (error, { intent }) => {
+            console.error("Oleg's QoL | Failed to run Runesmith chat action.", { intent, error });
+            ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+        },
     });
 }
 
@@ -6314,12 +6384,6 @@ function bindEsvadirChatActions(message, html) {
         bindCamonicaTurnReminderActions(root);
         bindNextStrikeEffectDamageActions(message, root);
     }
-    void handleEsvadirDamageDialogRequest(message);
-    void handleRanshuDamageDialogRequest(message);
-    void handleAtrylDamageDialogRequest(message);
-    void handleThullaxDamageDialogRequest(message);
-    void handleLyskelDamageDialogRequest(message);
-    void handleCamonicaDamageDialogRequest(message);
 }
 
 function getSingleEsvadirTarget() {
@@ -6461,8 +6525,10 @@ async function invokeRunesmithRune({ sourceActor, runeUuid, applicationId = null
             catch (error) { console.error("Oleg's QoL | Failed to post Ranshu repertoire invocation.", error); ui.notifications.error(localizeModule("Runesmith.error.invokeFailed")); }
             return;
         }
+        const tiDamageType = await chooseTiDamageTypeForApplication({ sourceActor, applicationId, placement });
+        if ((sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.[placement] ?? []).some((entry) => entry?.applicationId === applicationId && entry?.diacritic?.contentId === "runesmith.diacritic.ti") && !tiDamageType) return;
         const result = await executeAuthorityAsGM("invokeRanshu", {
-            sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, applicationId, placement,
+            sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, applicationId, placement, tiDamageType,
         }, { notify: false });
         if (!result?.ok) ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
         return;
@@ -6626,8 +6692,10 @@ async function invokeRunesmithRune({ sourceActor, runeUuid, applicationId = null
             catch (error) { console.error("Oleg's QoL | Failed to post Atryl repertoire invocation.", error); ui.notifications.error(localizeModule("Runesmith.error.invokeFailed")); }
             return;
         }
+        const tiDamageType = await chooseTiDamageTypeForApplication({ sourceActor, applicationId, placement });
+        if ((sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.[placement] ?? []).some((entry) => entry?.applicationId === applicationId && entry?.diacritic?.contentId === "runesmith.diacritic.ti") && !tiDamageType) return;
         const result = await executeAuthorityAsGM("invokeAtryl", {
-            sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, applicationId, placement,
+            sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, applicationId, placement, tiDamageType,
         }, { notify: false });
         if (!result?.ok) ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
         return;
@@ -6641,8 +6709,11 @@ async function invokeRunesmithRune({ sourceActor, runeUuid, applicationId = null
             catch (error) { console.error("Oleg's QoL | Failed to post Kojastri repertoire invocation.", error); ui.notifications.error(localizeModule("Runesmith.error.invokeFailed")); }
             return;
         }
+        const tiDamageType = await chooseTiDamageTypeForApplication({ sourceActor, applicationId, placement });
+        if ((sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.[placement] ?? [])
+            .some((entry) => entry?.applicationId === applicationId && entry?.diacritic?.contentId === "runesmith.diacritic.ti") && !tiDamageType) return;
         const result = await executeAuthorityAsGM("invokeKojastri", {
-            sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, applicationId, placement,
+            sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, applicationId, placement, tiDamageType,
         }, { notify: false });
         if (!result?.ok) ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
         return;
@@ -6667,8 +6738,10 @@ async function invokeRunesmithRune({ sourceActor, runeUuid, applicationId = null
             catch (error) { console.error("Oleg's QoL | Failed to post Thullax repertoire invocation.", error); ui.notifications.error(localizeModule("Runesmith.error.invokeFailed")); }
             return;
         }
+        const tiDamageType = await chooseTiDamageTypeForApplication({ sourceActor, applicationId, placement });
+        if ((sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.[placement] ?? []).some((entry) => entry?.applicationId === applicationId && entry?.diacritic?.contentId === "runesmith.diacritic.ti") && !tiDamageType) return;
         const result = await executeAuthorityAsGM("invokeThullax", {
-            sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, applicationId, placement,
+            sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, applicationId, placement, tiDamageType,
         }, { notify: false });
         if (!result?.ok) ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
         return;
@@ -6683,8 +6756,10 @@ async function invokeRunesmithRune({ sourceActor, runeUuid, applicationId = null
         const application = (sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.[placement] ?? []).find((entry) => entry?.applicationId === applicationId);
         const bearerToken = canvas.tokens?.placeables?.find((token) => token.actor?.uuid === application?.bearerActorUuid) ?? null;
         if (!bearerToken) { ui.notifications.error(localizeModule("Runesmith.lyskelBearerTokenRequired")); return; }
+        const tiDamageType = await chooseTiDamageTypeForApplication({ sourceActor, applicationId, placement });
+        if (application?.diacritic?.contentId === "runesmith.diacritic.ti" && !tiDamageType) return;
         const result = await executeAuthorityAsGM("invokeLyskel", {
-            sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, applicationId, placement, bearerTokenUuid: bearerToken.document.uuid,
+            sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, applicationId, placement, bearerTokenUuid: bearerToken.document.uuid, tiDamageType,
         }, { notify: false });
         if (!result?.ok) ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
         return;
@@ -7149,19 +7224,27 @@ function getRunicEntryActionRegistry() {
         saveMode: getRunicSpecificSaveMode(intent, context, "olegsQolOraloqSaveMode"),
         root: getRunicSpecificActionRoot(context.element),
     }));
-    for (const contentId of [ATRYL_CONTENT_ID, PLUUNA_CONTENT_ID]) {
-        registerRunicSpecificActions(registry, contentId, [
-            RUNIC_ENTRY_ACTIONS.RUNE_SAVE,
-            RUNIC_ENTRY_ACTIONS.RUNE_DAMAGE,
-        ], ({ intent, context }) => runAtrylManualAction({
-            sourceActorUuid: getRunicSpecificSourceActorUuid(context),
-            runeUuid: getRunicSpecificRuneUuid(intent, context),
-            action: getRunicSpecificActionName(intent.type),
-            saveMode: getRunicSpecificSaveMode(intent, context, "olegsQolAtrylSaveMode"),
-            invocationId: getRunicSpecificDataset(context, "olegsQolAtrylInvocationId"),
-            root: getRunicSpecificActionRoot(context.element),
-        }));
-    }
+    registerRunicSpecificActions(registry, ATRYL_CONTENT_ID, [
+        RUNIC_ENTRY_ACTIONS.RUNE_SAVE,
+        RUNIC_ENTRY_ACTIONS.RUNE_DAMAGE,
+    ], ({ intent, context }) => runAtrylManualAction({
+        sourceActorUuid: getRunicSpecificSourceActorUuid(context),
+        runeUuid: getRunicSpecificRuneUuid(intent, context),
+        action: getRunicSpecificActionName(intent.type),
+        saveMode: getRunicSpecificSaveMode(intent, context, "olegsQolAtrylSaveMode"),
+        invocationId: getRunicSpecificDataset(context, "olegsQolAtrylInvocationId"),
+        root: getRunicSpecificActionRoot(context.element),
+    }));
+    registerRunicSpecificActions(registry, PLUUNA_CONTENT_ID, [
+        RUNIC_ENTRY_ACTIONS.RUNE_SAVE,
+    ], ({ intent, context }) => runAtrylManualAction({
+        sourceActorUuid: getRunicSpecificSourceActorUuid(context),
+        runeUuid: getRunicSpecificRuneUuid(intent, context),
+        action: getRunicSpecificActionName(intent.type),
+        saveMode: getRunicSpecificSaveMode(intent, context, "olegsQolAtrylSaveMode"),
+        invocationId: getRunicSpecificDataset(context, "olegsQolAtrylInvocationId"),
+        root: getRunicSpecificActionRoot(context.element),
+    }));
     registerRunicSpecificActions(registry, KOJASTRI_CONTENT_ID, [
         RUNIC_ENTRY_ACTIONS.RUNE_SAVE,
         RUNIC_ENTRY_ACTIONS.RUNE_DAMAGE,
@@ -7223,6 +7306,17 @@ function getRunicActionButtons({ sourceActor, record, presentation }) {
     const saveMode = presentation === "repertoire" ? "inline" : "dialog";
     if (record?.contentId === ATRYL_CONTENT_ID && getAtrylInvocationData(sourceActor)) {
         return getAtrylActionButtons({ sourceActor, record, saveMode, layout });
+    }
+    if (record?.contentId === PLUUNA_CONTENT_ID && getPluunaInvocationData(sourceActor)) {
+        return getAtrylActionButtons({
+            sourceActor,
+            record,
+            saveMode,
+            layout,
+            includeDamage: false,
+            saveLabelKey: "Runesmith.pluunaFortitudeSaveButton",
+            saveLabelMultiline: true,
+        });
     }
     if (record?.contentId === FEIKRIS_CONTENT_ID && getFeikrisInvocationData(sourceActor)) {
         return getFeikrisActionButtons({ sourceActor, record, saveMode, layout });
@@ -10462,7 +10556,7 @@ Hooks.once("init", () => {
     Hooks.on("deleteActor", closeRunesmithRepertoireForActor);
     Hooks.on("shutdown", closeAllRunesmithRepertoireApplications);
     Hooks.on("preCreateChatMessage", stampOlegsQolChatLanguage);
-    Hooks.on("renderChatMessage", bindEsvadirChatActions);
+    Hooks.on("renderChatMessageHTML", bindEsvadirChatActions);
     Hooks.on("preUpdateActor", captureAppliedDamage);
     Hooks.on("preUpdateItem", replaceBaruielFrightenedReduction);
     Hooks.on("preCreateItem", interceptUlgatusConditionCreate);
@@ -10493,11 +10587,6 @@ Hooks.once("init", () => {
     Hooks.on("updateChatMessage", handleThullaxInvocationSaveMessage);
     Hooks.on("updateChatMessage", handleLyskelInvocationSaveMessage);
     Hooks.on("updateChatMessage", handleCamonicaInvocationSaveMessage);
-    Hooks.on("updateChatMessage", handleEsvadirDamageDialogRequest);
-    Hooks.on("updateChatMessage", handleAtrylDamageDialogRequest);
-    Hooks.on("updateChatMessage", handleThullaxDamageDialogRequest);
-    Hooks.on("updateChatMessage", handleLyskelDamageDialogRequest);
-    Hooks.on("updateChatMessage", handleCamonicaDamageDialogRequest);
     Hooks.on("createItem", handleGuidingShotItemCreated);
     Hooks.on("createItem", handleSharedStratagemItemCreated);
     Hooks.on("createItem", handleJurrozInvocationEffectCreated);
@@ -19556,38 +19645,6 @@ async function handleEsvadirInvocationSaveMessage(message) {
     }
 }
 
-function getEsvadirInvocationChatRoot(messageId) {
-    return [...document.querySelectorAll("li.chat-message")].find((element) => element.dataset.messageId === messageId) ?? null;
-}
-
-async function handleEsvadirDamageDialogRequest(message) {
-    if (!isRunesmithChangesEnabled()) return;
-    const invocation = message?.flags?.[MODULE_ID]?.[ESVADIR_INVOCATION_FLAG] ?? null;
-    const invocationId = invocation?.invocationId ?? null;
-    if (!invocationId || invocation.damageDialogState !== "requested" ||
-        invocation.damageDialogUserId !== game.user?.id || pendingEsvadirDamageDialogClaims.has(invocationId)) {
-        return;
-    }
-    const root = getEsvadirInvocationChatRoot(message.id);
-    if (!root) return;
-    pendingEsvadirDamageDialogClaims.add(invocationId);
-    try {
-        const claimed = await executeAuthorityAsGM("claimEsvadirDamageDialog", {
-            sourceActorUuid: invocation.sourceActorUuid,
-            invocationId,
-        }, { notify: false });
-        if (!claimed?.ok) return;
-        const sourceActor = await fromUuid(invocation.sourceActorUuid);
-        if (!getRunesmithPrimaryClass(sourceActor)) throw new Error("Esvadir invocation source is unavailable.");
-        await openEsvadirDamageDialog({ sourceActor, root });
-    } catch (error) {
-        console.error("Oleg's QoL | Failed to open Esvadir invocation damage dialog.", { invocationId, error });
-        ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
-    } finally {
-        pendingEsvadirDamageDialogClaims.delete(invocationId);
-    }
-}
-
 function findRanshuInvocationMarker(value, seen = new Set()) {
     if (typeof value === "string") return value.startsWith(RANSHU_INVOCATION_OPTION_PREFIX) ? value : null;
     if (!value || typeof value !== "object" || seen.has(value)) return null;
@@ -19613,26 +19670,6 @@ async function handleRanshuInvocationSaveMessage(message) {
     try { await executeAuthorityAsGM("resolveRanshuInvocationSave", { invocationId, saveMessageId: message.id }, { notify: false }); }
     catch (error) { console.error("Oleg's QoL | Failed to request Ranshu invocation save resolution.", { invocationId, error }); }
     finally { pendingRanshuSaveResolutionRequests.delete(invocationId); }
-}
-
-async function handleRanshuDamageDialogRequest(message) {
-    if (!isRunesmithChangesEnabled()) return;
-    const invocation = message?.flags?.[MODULE_ID]?.[RANSHU_INVOCATION_FLAG] ?? null;
-    const invocationId = invocation?.invocationId ?? null;
-    if (!invocationId || invocation.damageDialogState !== "requested" || invocation.damageDialogUserId !== game.user?.id || pendingRanshuDamageDialogClaims.has(invocationId)) return;
-    const root = getEsvadirInvocationChatRoot(message.id);
-    if (!root) return;
-    pendingRanshuDamageDialogClaims.add(invocationId);
-    try {
-        const claimed = await executeAuthorityAsGM("claimRanshuDamageDialog", { sourceActorUuid: invocation.sourceActorUuid, invocationId }, { notify: false });
-        if (!claimed?.ok) return;
-        const sourceActor = await fromUuid(invocation.sourceActorUuid);
-        if (!getRunesmithPrimaryClass(sourceActor)) throw new Error("Ranshu invocation source is unavailable.");
-        await openRanshuDamageDialog({ sourceActor, root });
-    } catch (error) {
-        console.error("Oleg's QoL | Failed to open Ranshu invocation damage dialog.", { invocationId, error });
-        ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
-    } finally { pendingRanshuDamageDialogClaims.delete(invocationId); }
 }
 
 function findAtrylInvocationMarker(value, seen = new Set()) {
@@ -19662,26 +19699,6 @@ async function handleAtrylInvocationSaveMessage(message) {
     finally { pendingAtrylSaveResolutionRequests.delete(invocationId); }
 }
 
-async function handleAtrylDamageDialogRequest(message) {
-    if (!isRunesmithChangesEnabled()) return;
-    const invocation = message?.flags?.[MODULE_ID]?.[ATRYL_INVOCATION_FLAG] ?? null;
-    const invocationId = invocation?.invocationId ?? null;
-    if (!invocationId || invocation.damageDialogState !== "requested" || invocation.damageDialogUserId !== game.user?.id || pendingAtrylDamageDialogClaims.has(invocationId)) return;
-    const root = getEsvadirInvocationChatRoot(message.id);
-    if (!root) return;
-    pendingAtrylDamageDialogClaims.add(invocationId);
-    try {
-        const claimed = await executeAuthorityAsGM("claimAtrylDamageDialog", { sourceActorUuid: invocation.sourceActorUuid, invocationId }, { notify: false });
-        if (!claimed?.ok) return;
-        const sourceActor = await fromUuid(invocation.sourceActorUuid);
-        if (!getRunesmithPrimaryClass(sourceActor)) throw new Error("Atryl invocation source is unavailable.");
-        await openAtrylDamageDialog({ sourceActor, root });
-    } catch (error) {
-        console.error("Oleg's QoL | Failed to open Atryl invocation damage dialog.", { invocationId, error });
-        ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
-    } finally { pendingAtrylDamageDialogClaims.delete(invocationId); }
-}
-
 function findLyskelInvocationMarker(value, seen = new Set()) {
     if (typeof value === "string") return value.startsWith(LYSKEL_INVOCATION_OPTION_PREFIX) ? value : null;
     if (!value || typeof value !== "object" || seen.has(value)) return null;
@@ -19706,26 +19723,6 @@ async function handleLyskelInvocationSaveMessage(message) {
     try { await executeAuthorityAsGM("resolveLyskelInvocationSave", { invocationId, saveMessageId: message.id }, { notify: false }); }
     catch (error) { console.error("Oleg's QoL | Failed to request Lyskel invocation save resolution.", { invocationId, error }); }
     finally { pendingLyskelSaveResolutionRequests.delete(invocationId); }
-}
-
-async function handleLyskelDamageDialogRequest(message) {
-    if (!isRunesmithChangesEnabled()) return;
-    const invocation = message?.flags?.[MODULE_ID]?.[LYSKEL_INVOCATION_FLAG] ?? null;
-    const invocationId = invocation?.invocationId ?? null;
-    if (!invocationId || invocation.damageDialogState !== "requested" || invocation.damageDialogUserId !== game.user?.id || pendingLyskelDamageDialogClaims.has(invocationId)) return;
-    const root = getEsvadirInvocationChatRoot(message.id);
-    if (!root) return;
-    pendingLyskelDamageDialogClaims.add(invocationId);
-    try {
-        const claimed = await executeAuthorityAsGM("claimLyskelDamageDialog", { sourceActorUuid: invocation.sourceActorUuid, invocationId }, { notify: false });
-        if (!claimed?.ok) return;
-        const sourceActor = await fromUuid(invocation.sourceActorUuid);
-        if (!getRunesmithPrimaryClass(sourceActor)) throw new Error("Lyskel invocation source is unavailable.");
-        await openLyskelDamageDialog({ sourceActor, root });
-    } catch (error) {
-        console.error("Oleg's QoL | Failed to open Lyskel invocation damage dialog.", { invocationId, error });
-        ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
-    } finally { pendingLyskelDamageDialogClaims.delete(invocationId); }
 }
 
 function findThullaxInvocationMarker(value, seen = new Set()) {
@@ -19754,26 +19751,6 @@ async function handleThullaxInvocationSaveMessage(message) {
     finally { pendingThullaxSaveResolutionRequests.delete(invocationId); }
 }
 
-async function handleThullaxDamageDialogRequest(message) {
-    if (!isRunesmithChangesEnabled()) return;
-    const invocation = message?.flags?.[MODULE_ID]?.[THULLAX_INVOCATION_FLAG] ?? null;
-    const invocationId = invocation?.invocationId ?? null;
-    if (!invocationId || invocation.damageDialogState !== "requested" || invocation.damageDialogUserId !== game.user?.id || pendingThullaxDamageDialogClaims.has(invocationId)) return;
-    const root = getEsvadirInvocationChatRoot(message.id);
-    if (!root) return;
-    pendingThullaxDamageDialogClaims.add(invocationId);
-    try {
-        const claimed = await executeAuthorityAsGM("claimThullaxDamageDialog", { sourceActorUuid: invocation.sourceActorUuid, invocationId }, { notify: false });
-        if (!claimed?.ok) return;
-        const sourceActor = await fromUuid(invocation.sourceActorUuid);
-        if (!getRunesmithPrimaryClass(sourceActor)) throw new Error("Thullax invocation source is unavailable.");
-        await openThullaxDamageDialog({ sourceActor, root });
-    } catch (error) {
-        console.error("Oleg's QoL | Failed to open Thullax invocation damage dialog.", { invocationId, error });
-        ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
-    } finally { pendingThullaxDamageDialogClaims.delete(invocationId); }
-}
-
 function findCamonicaInvocationMarker(value, seen = new Set()) {
     if (typeof value === "string") return value.startsWith(CAMONICA_INVOCATION_OPTION_PREFIX) ? value : null;
     if (!value || typeof value !== "object" || seen.has(value)) return null;
@@ -19799,26 +19776,6 @@ async function handleCamonicaInvocationSaveMessage(message) {
     try { await executeAuthorityAsGM("resolveCamonicaInvocationSave", { invocationId, saveMessageId: message.id }, { notify: false }); }
     catch (error) { console.error("Oleg's QoL | Failed to request Camonica invocation save resolution.", { invocationId, error }); }
     finally { pendingCamonicaSaveResolutionRequests.delete(invocationId); }
-}
-
-async function handleCamonicaDamageDialogRequest(message) {
-    if (!isRunesmithChangesEnabled()) return;
-    const invocation = message?.flags?.[MODULE_ID]?.[CAMONICA_INVOCATION_FLAG] ?? null;
-    const invocationId = invocation?.invocationId ?? null;
-    if (!invocationId || invocation.damageDialogState !== "requested" || invocation.damageDialogUserId !== game.user?.id || pendingCamonicaDamageDialogClaims.has(invocationId)) return;
-    const root = getEsvadirInvocationChatRoot(message.id);
-    if (!root) return;
-    pendingCamonicaDamageDialogClaims.add(invocationId);
-    try {
-        const claimed = await executeAuthorityAsGM("claimCamonicaDamageDialog", { sourceActorUuid: invocation.sourceActorUuid, invocationId }, { notify: false });
-        if (!claimed?.ok) return;
-        const sourceActor = await fromUuid(invocation.sourceActorUuid);
-        if (!getRunesmithPrimaryClass(sourceActor)) throw new Error("Camonica invocation source is unavailable.");
-        await openCamonicaDamageDialog({ sourceActor, root });
-    } catch (error) {
-        console.error("Oleg's QoL | Failed to open Camonica invocation damage dialog.", { invocationId, error });
-        ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
-    } finally { pendingCamonicaDamageDialogClaims.delete(invocationId); }
 }
 
 function getBloodsprayCastRank({

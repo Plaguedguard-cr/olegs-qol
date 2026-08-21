@@ -9,12 +9,13 @@ const DAMAGE_RUNES = new Set([
     "runesmith.rune.atryl", "runesmith.rune.camonica", "runesmith.rune.esvadir",
     "runesmith.rune.lyskel", "runesmith.rune.marssyl", "runesmith.rune.pluuna",
     "runesmith.rune.ranshu", "runesmith.rune.thullax", "runesmith.rune.cruonign",
-    "runesmith.rune.feikris", "runesmith.rune.germantria", "runesmith.rune.kojastri",
+    "runesmith.rune.germantria", "runesmith.rune.kojastri",
     "runesmith.rune.oraloq", "runesmith.rune.trolistri", "runesmith.rune.ochygholl",
     "runesmith.rune.rovan",
 ]);
 const ELEMENTAL_DAMAGE_RUNES = new Set([
     "runesmith.rune.atryl", "runesmith.rune.lyskel", "runesmith.rune.ranshu", "runesmith.rune.thullax",
+    "runesmith.rune.kojastri",
 ]);
 const SINGLE_COPY_DIACRITICS = new Set([
     "runesmith.diacritic.av", "runesmith.diacritic.per", "runesmith.diacritic.sun", "runesmith.diacritic.nesh",

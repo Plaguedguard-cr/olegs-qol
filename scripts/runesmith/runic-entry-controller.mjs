@@ -23,6 +23,7 @@ export class RunicEntryController {
     #descriptionLabel;
     #onDescriptionError;
     #onActionError;
+    #acceptAction;
     #descriptionCache = new Map();
     #loadingDescriptions = new Set();
     #runningElements = new WeakSet();
@@ -36,6 +37,7 @@ export class RunicEntryController {
         descriptionLabel = null,
         onDescriptionError = null,
         onActionError = null,
+        acceptAction = null,
     }) {
         if (!(root instanceof HTMLElement)) throw new TypeError("Runic Entry controller requires an HTML root.");
         if (!registry?.dispatch || !registry?.resolve) throw new TypeError("Runic Entry controller requires an action registry.");
@@ -46,6 +48,7 @@ export class RunicEntryController {
         this.#descriptionLabel = descriptionLabel;
         this.#onDescriptionError = onDescriptionError;
         this.#onActionError = onActionError;
+        this.#acceptAction = typeof acceptAction === "function" ? acceptAction : () => true;
         this.#clickListener = (event) => { void this.#onClick(event); };
     }
 
@@ -116,7 +119,7 @@ export class RunicEntryController {
         const element = getActionElement(this.#root, event);
         if (!element || element.disabled) return;
         const intent = normalizeRunicEntryActionIntent({ dataset: element.dataset });
-        if (!intent) return;
+        if (!intent || !this.#acceptAction(intent, element)) return;
         const registration = this.#registry.resolve(intent);
         if (!registration || (registration.exclusive && this.#runningElements.has(element))) return;
 
