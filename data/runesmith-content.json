@@ -1951,7 +1951,7 @@
         },
         "category": "class",
         "description": {
-          "value": "<p><strong>Usage</strong> drawn on a rune that deals damage</p><p><strong>Traced</strong> This diacritic frames a base rune with almost invisible lines that turn the rune's effects against the bearer's soul. The damage dealt on the base rune becomes spirit damage, and each of your enemies adjacent to the rune-bearer takes 1d8 persistent spirit damage . Level (17th) The persistent spirit damage increases by 1d8.</p>"
+          "value": "<p><strong>Usage</strong> drawn on a rune that deals damage</p><p><strong>Traced</strong> This diacritic frames a base rune with almost invisible lines that turn the rune's effects against the bearer's soul. The damage dealt on the base rune becomes spirit damage, and each of your enemies adjacent to the rune-bearer takes 1d8 persistent spirit damage.</p><p>Level (17th) The persistent spirit damage increases by 1d8.</p>"
         },
         "level": {
           "value": 13

@@ -78,6 +78,7 @@
                                 <button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-action="rune.trace" data-olegs-qol-placement="repertoire" data-olegs-qol-trace-rune data-olegs-qol-content-id="{{contentId}}" {{#unless canTrace}}disabled{{/unless}}>{{../../i18n.trace}}</button>
                                 <button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-action="rune.invoke" data-olegs-qol-placement="repertoire" data-olegs-qol-content-id="{{contentId}}" data-olegs-qol-invoke-rune data-olegs-qol-invoke-placement="repertoire" data-olegs-qol-rune-uuid="{{uuid}}">{{../../i18n.invoke}}</button>
                                 {{/unless}}
+                                {{#if canClearCooldown}}<button type="button" class="blue olegs-qol-runic-entry__row-action olegs-qol-runic-entry__application-secondary-action" data-olegs-qol-action="cooldown.clear" data-olegs-qol-placement="repertoire" data-olegs-qol-content-id="{{contentId}}" data-olegs-qol-application-id="{{clearCooldownApplicationId}}" title="{{../../i18n.clearCooldown}}" aria-label="{{../../i18n.clearCooldown}}"><i class="fa-solid fa-lock-open" inert></i></button>{{/if}}
                             </div>
                             {{#if unavailable}}<span class="olegs-qol-runic-entry__rune-lock" role="img" title="{{unavailableTitle}}" aria-label="{{unavailableAria}}"><i class="fa-solid fa-lock" aria-hidden="true"></i></span>{{/if}}
                         </div>

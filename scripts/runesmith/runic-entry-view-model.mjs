@@ -11,11 +11,15 @@ import {
     getEtchedRunesUsedSlots,
     getRunicApplicationConfigurationState,
 } from "./etched-runes.mjs";
-import { isRunesmithDiacriticOnCooldown } from "./diacritic-cooldowns.mjs";
+import {
+    getRunesmithDiacriticCooldownUnavailableKey,
+    isRunesmithDiacriticOnCooldown,
+} from "./diacritic-cooldowns.mjs";
 
 const MODULE_ID = "olegs-qol";
 const RUNESMITH_LEVELS = Object.freeze([1, 5, 9, 13, 17]);
 const EXPECTED_RUNE_COUNT = 44;
+const ULGATUS_CONTENT_ID = "runesmith.rune.ulgatus";
 
 function clone(value) {
     if (value === undefined) return undefined;
@@ -26,6 +30,18 @@ function clone(value) {
 function readApplications(actor, placement) {
     const value = actor?.flags?.[MODULE_ID]?.runesmith?.applications?.[placement];
     return Array.isArray(value) ? value : [];
+}
+
+function getUlgatusCooldownApplication(actor) {
+    for (const placement of ["etched", "traced"]) {
+        const application = readApplications(actor, placement).find((entry) =>
+            entry?.contentId === ULGATUS_CONTENT_ID &&
+            entry?.options?.ulgatusState === "cooldown" &&
+            typeof entry.applicationId === "string" && entry.applicationId
+        );
+        if (application) return { applicationId: application.applicationId, placement };
+    }
+    return null;
 }
 
 function warning(code, details = {}) {
@@ -135,8 +151,13 @@ export async function buildRunicEntryViewModel(actor, { actionRegistry = null } 
 
     for (const record of records) {
         if (!knownContentIds.has(record.contentId)) continue;
-        const cooldown = record.contentId === "runesmith.diacritic.sun" &&
-            isRunesmithDiacriticOnCooldown(actor, record.contentId);
+        const cooldown = isRunesmithDiacriticOnCooldown(actor, record.contentId);
+        const cooldownUnavailableKey = cooldown
+            ? getRunesmithDiacriticCooldownUnavailableKey(record.contentId)
+            : null;
+        const ulgatusCooldown = record.contentId === ULGATUS_CONTENT_ID
+            ? getUlgatusCooldownApplication(actor)
+            : null;
         const unavailable = record.level > actorLevel || cooldown;
         const canEtch = canEtchRunesmithRune(actor, record);
         const canTrace = record.kind === "rune" && !unavailable &&
@@ -145,11 +166,14 @@ export async function buildRunicEntryViewModel(actor, { actionRegistry = null } 
             actor,
             contentId: record.contentId,
             placement: "repertoire",
-            applicationId: null,
+            applicationId: ulgatusCooldown?.applicationId ?? null,
             record,
             unavailable,
             canEtch,
             canTrace,
+            cooldown: cooldown || ulgatusCooldown
+                ? { active: true, applicationId: ulgatusCooldown?.applicationId ?? null }
+                : null,
         };
         knownRecords.push(Object.freeze({
             documentId: record.documentId,
@@ -163,8 +187,15 @@ export async function buildRunicEntryViewModel(actor, { actionRegistry = null } 
             traits: Object.freeze([...record.traits]),
             placement: "repertoire",
             applicationId: null,
-            status: Object.freeze({ available: !unavailable, reason: cooldown ? "diacritic-cooldown" : unavailable ? "level-unavailable" : null }),
-            warnings: Object.freeze(unavailable ? [warning(cooldown ? "diacritic-cooldown" : "level-unavailable", { level: record.level })] : []),
+            status: Object.freeze({
+                available: !unavailable,
+                reason: cooldown ? "diacritic-cooldown" : unavailable ? "level-unavailable" : null,
+                cooldownUnavailableKey,
+            }),
+            warnings: Object.freeze(unavailable ? [warning(cooldown ? "diacritic-cooldown" : "level-unavailable", {
+                level: record.level,
+                cooldownUnavailableKey,
+            })] : []),
             actions: actionRegistry?.getActions(actionContext) ?? Object.freeze([]),
         }));
     }

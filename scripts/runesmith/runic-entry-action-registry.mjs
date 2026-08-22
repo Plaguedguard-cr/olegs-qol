@@ -13,6 +13,7 @@ export const RUNIC_ENTRY_ACTIONS = Object.freeze({
     ETCH: "rune.etch",
     TRACE: "rune.trace",
     INVOKE: "rune.invoke",
+    CLEAR_COOLDOWN: "cooldown.clear",
     CONFIGURE: "application.configure",
     ATTACH_DIACRITIC: "diacritic.attach",
     REPLACE_DIACRITIC: "diacritic.replace",

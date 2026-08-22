@@ -13,12 +13,40 @@ const DAMAGE_RUNES = new Set([
     "runesmith.rune.oraloq", "runesmith.rune.trolistri", "runesmith.rune.ochygholl",
     "runesmith.rune.rovan",
 ]);
+// Keep Eck compatibility explicit. When a new damage-dealing rune gets a
+// completed Invocation flow, test it with Eck- and add it here only after the live test passes.
+const ECK_DAMAGE_RUNES = new Set([
+    "runesmith.rune.atryl", "runesmith.rune.camonica", "runesmith.rune.esvadir",
+    "runesmith.rune.lyskel", "runesmith.rune.ranshu", "runesmith.rune.thullax",
+    "runesmith.rune.kojastri", "runesmith.rune.oraloq",
+]);
+const ECK_PENDING_DAMAGE_RUNES = new Set([
+    "runesmith.rune.marssyl", "runesmith.rune.pluuna", "runesmith.rune.cruonign",
+    "runesmith.rune.germantria", "runesmith.rune.trolistri", "runesmith.rune.ochygholl",
+    "runesmith.rune.rovan",
+]);
+// En- deliberately has its own explicit set. It accepts every currently
+// implemented Invocation that actually deals damage, including Marssyl's
+// next-Strike damage, but excludes broad-classification false positives and
+// runes without a working damage Invocation.
+const EN_DAMAGE_RUNES = new Set([
+    "runesmith.rune.atryl", "runesmith.rune.camonica", "runesmith.rune.esvadir",
+    "runesmith.rune.lyskel", "runesmith.rune.marssyl", "runesmith.rune.ranshu",
+    "runesmith.rune.thullax", "runesmith.rune.kojastri", "runesmith.rune.oraloq",
+]);
 const ELEMENTAL_DAMAGE_RUNES = new Set([
     "runesmith.rune.atryl", "runesmith.rune.lyskel", "runesmith.rune.ranshu", "runesmith.rune.thullax",
     "runesmith.rune.kojastri",
 ]);
 const SINGLE_COPY_DIACRITICS = new Set([
     "runesmith.diacritic.av", "runesmith.diacritic.per", "runesmith.diacritic.sun", "runesmith.diacritic.nesh",
+]);
+const FOB_COMPATIBLE_BASE_RUNE_IDS = new Set([
+    "runesmith.rune.baruiel", "runesmith.rune.holtrik", "runesmith.rune.ledria",
+    "runesmith.rune.rehgog", "runesmith.rune.sertum", "runesmith.rune.tilus",
+    "runesmith.rune.astillu", "runesmith.rune.ichelsu", "runesmith.rune.jurroz",
+    "runesmith.rune.ulgatus", "runesmith.rune.yudici", "runesmith.rune.aiuen",
+    "runesmith.rune.piteregrin",
 ]);
 const ETCHED_RUNE_DIACRITIC_ICON = "modules/olegs-qol/assets/icons/runesmith-rune-diacritic.png";
 const TRACED_RUNE_ICON = "modules/olegs-qol/assets/icons/runesmith-rune-traced.png";
@@ -27,7 +55,8 @@ const TRACED_RUNE_DIACRITIC_ICON = "modules/olegs-qol/assets/icons/runesmith-run
 /** Stable content-ID compatibility data derived from the packaged Runesmith documents. */
 export const DIACRITIC_COMPATIBILITY = Object.freeze(Object.fromEntries(DIACRITIC_IDS.map((contentId) => [contentId, Object.freeze({
     contentId,
-    damageRequired: ["runesmith.diacritic.en", "runesmith.diacritic.kit", "runesmith.diacritic.ti", "runesmith.diacritic.ur", "runesmith.diacritic.eck"].includes(contentId),
+    damageRequired: ["runesmith.diacritic.kit", "runesmith.diacritic.ti", "runesmith.diacritic.ur", "runesmith.diacritic.eck"].includes(contentId),
+    enDamageRequired: contentId === "runesmith.diacritic.en",
     nonDamageRequired: contentId === "runesmith.diacritic.fob",
     elementalDamageRequired: contentId === "runesmith.diacritic.ti",
     forbiddenTraits: contentId === "runesmith.diacritic.kit" ? Object.freeze(["death", "void"]) : Object.freeze([]),
@@ -36,6 +65,25 @@ export const DIACRITIC_COMPATIBILITY = Object.freeze(Object.fromEntries(DIACRITI
 
 export function isDiacriticContentId(contentId) {
     return typeof contentId === "string" && Object.hasOwn(DIACRITIC_COMPATIBILITY, contentId);
+}
+
+/** Fob- has an intentionally closed compatibility list, independent of damage classification. */
+export function isFobCompatibleBaseRuneContentId(contentId) {
+    return typeof contentId === "string" && FOB_COMPATIBLE_BASE_RUNE_IDS.has(contentId);
+}
+
+/** En- only accepts base runes with a completed damage Invocation. */
+export function isEnCompatibleDamageRuneContentId(contentId) {
+    return typeof contentId === "string" && EN_DAMAGE_RUNES.has(contentId);
+}
+
+/** Every general damage rune must have an explicit Eck- support decision. */
+export function validateEckDamageRuneClassification() {
+    const classifications = [ECK_DAMAGE_RUNES, ECK_PENDING_DAMAGE_RUNES];
+    if (classifications.some((runes) => [...runes].some((contentId) => !DAMAGE_RUNES.has(contentId)))) return false;
+    return [...DAMAGE_RUNES].every((contentId) =>
+        ECK_DAMAGE_RUNES.has(contentId) !== ECK_PENDING_DAMAGE_RUNES.has(contentId)
+    );
 }
 
 export function validAttachedDiacritic(value) {
@@ -69,8 +117,17 @@ export function getDiacriticCompatibility(diacritic, baseRune, applications = []
     if (!isDiacriticContentId(diacritic?.contentId) || baseRune?.kind !== "rune") return { compatible: false, reason: "invalid" };
     const profile = DIACRITIC_COMPATIBILITY[diacritic.contentId];
     if (validAttachedDiacritic(baseRune?.diacritic)) return { compatible: false, reason: "alreadyAttached" };
+    if (diacritic.contentId === "runesmith.diacritic.fob" && !isFobCompatibleBaseRuneContentId(baseRune.contentId)) {
+        return { compatible: false, reason: "fobBaseRuneRequired" };
+    }
+    if (diacritic.contentId === "runesmith.diacritic.eck" && !ECK_DAMAGE_RUNES.has(baseRune.contentId)) {
+        return { compatible: false, reason: "eckBaseRuneRequired" };
+    }
+    if (profile.enDamageRequired && !isEnCompatibleDamageRuneContentId(baseRune.contentId)) {
+        return { compatible: false, reason: "enBaseRuneRequired" };
+    }
     if (profile.damageRequired && !DAMAGE_RUNES.has(baseRune.contentId)) return { compatible: false, reason: "damageRequired" };
-    if (profile.nonDamageRequired && DAMAGE_RUNES.has(baseRune.contentId)) return { compatible: false, reason: "nonDamageRequired" };
+    if (profile.nonDamageRequired && diacritic.contentId !== "runesmith.diacritic.fob" && DAMAGE_RUNES.has(baseRune.contentId)) return { compatible: false, reason: "nonDamageRequired" };
     if (profile.elementalDamageRequired && !ELEMENTAL_DAMAGE_RUNES.has(baseRune.contentId)) return { compatible: false, reason: "elementalDamageRequired" };
     const traits = new Set(baseRune.traits ?? []);
     if (profile.forbiddenTraits.some((trait) => traits.has(trait))) return { compatible: false, reason: "forbiddenTrait" };
@@ -80,5 +137,6 @@ export function getDiacriticCompatibility(diacritic, baseRune, applications = []
 
 export function validateDiacriticCompatibility(records) {
     const diacritics = records.filter((record) => record.kind === "diacritic");
-    return diacritics.length === DIACRITIC_IDS.length && diacritics.every((record) => isDiacriticContentId(record.contentId));
+    return validateEckDamageRuneClassification() && diacritics.length === DIACRITIC_IDS.length &&
+        diacritics.every((record) => isDiacriticContentId(record.contentId));
 }

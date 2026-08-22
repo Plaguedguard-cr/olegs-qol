@@ -19,7 +19,14 @@ import {
     validAttachedDiacritic,
     validateDiacriticCompatibility,
 } from "./diacritic-compatibility.mjs";
-import { isRunesmithDiacriticOnCooldown } from "./diacritic-cooldowns.mjs";
+import {
+    getRunesmithDiacriticCooldownUnavailableKey,
+    isRunesmithDiacriticOnCooldown,
+} from "./diacritic-cooldowns.mjs";
+import {
+    consumeRunesmithPerTraceOverride,
+    hasRunesmithPerTraceOverride,
+} from "./diacritic-per-trace.mjs";
 
 const MODULE_ID = "olegs-qol";
 const I18N_PREFIX = "OLEGSQOL.Runesmith";
@@ -35,6 +42,8 @@ const KOJASTRI_ENERGY_TYPES = new Set(["cold", "electricity", "fire"]);
 const PASSIVE_CONFIGURATION_IDS = new Set(["runesmith.rune.sertum", "runesmith.rune.tilus", "runesmith.rune.kojastri"]);
 const ULGATUS_ACTIVE_EFFECT_ROLE = "ulgatus-active";
 const ULGATUS_COOLDOWN_EFFECT_ROLE = "ulgatus-cooldown";
+const NESH_DIACRITIC_CONTENT_ID = "runesmith.diacritic.nesh";
+const TRACE_MAXIMUM_DISTANCE = 30;
 
 function isRunesmithChangesEnabled() {
     try {
@@ -1369,6 +1378,7 @@ export async function keepTracedRunesmithCombatAuthority({ sourceActorUuid, comb
 
 async function saveTracedRuneApplication({ sourceActor, contentId, targetActor, targetToken, candidate, onChanged, onBeforeUpdate, passiveOptions = {}, saveOptions = {} }) {
     if (!isTraceCandidate(candidate) || !targetActor?.uuid || !targetToken?.uuid) return false;
+    const consumesPerTraceOverride = hasRunesmithPerTraceOverride(sourceActor, contentId);
     const applicationId = foundry.utils.randomID();
     const targetDisplay = getTraceTargetDisplayData(targetActor, targetToken, candidate);
     const saved = await saveApplication(
@@ -1397,9 +1407,20 @@ async function saveTracedRuneApplication({ sourceActor, contentId, targetActor, 
             if (saveOptions.notify !== false) ui.notifications.error(localize(rolledBack ? "traceEffectFailed" : "traceEffectRollbackFailed"));
             return false;
         }
+        if (consumesPerTraceOverride && !await consumeRunesmithPerTraceOverride(sourceActor, contentId)) {
+            console.error("Oleg's QoL | Failed to consume Per- Trace permission after a successful Trace.", { sourceActorUuid: sourceActor.uuid, contentId, applicationId });
+        }
         await onChanged?.(sourceActor);
     }
     return saved;
+}
+
+function validateTraceRange(sourceActor, contentId, targetToken) {
+    const distance = measureTraceDistance(sourceActor, targetToken);
+    if (Number.isFinite(distance) && distance > TRACE_MAXIMUM_DISTANCE && !hasRunesmithPerTraceOverride(sourceActor, contentId)) {
+        return { ok: false, code: "traceOutOfRange" };
+    }
+    return { ok: true };
 }
 
 function notifyTraceFailure(result) {
@@ -1414,7 +1435,7 @@ function notifyTraceFailure(result) {
         oppositionTargetRequired: "oppositionTargetRequired",
         traceEffectFailed: "traceEffectFailed",
         traceEffectRollbackFailed: "traceEffectRollbackFailed",
-    }[code] ?? (["traceTargetRequired", "traceUnsupportedTarget", "noValidApplicationTargets", "traceFailed"].includes(code)
+    }[code] ?? (["traceTargetRequired", "traceOutOfRange", "traceUnsupportedTarget", "noValidApplicationTargets", "traceFailed"].includes(code)
         ? code
         : "traceFailed");
     ui.notifications.error(localize(key));
@@ -1588,6 +1609,8 @@ export async function prepareTracedRuneAuthority(payload) {
     if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     const context = await resolveTraceAuthorityContext(payload);
     if (!context) return { ok: false, code: "traceFailed" };
+    const range = validateTraceRange(context.sourceActor, context.contentId, context.targetToken);
+    if (!range.ok) return range;
     const plan = getTracePlan(context.sourceActor, context.contentId, context.targetActor, context.targetToken);
     if (!plan.ok) return { ok: false, code: plan.code };
     if (!plan.automatic || PASSIVE_CONFIGURATION_IDS.has(context.contentId)) return { ok: true, applied: false, candidates: serializeTraceCandidates(plan.automatic ? [plan.automatic] : plan.candidates) };
@@ -1603,6 +1626,8 @@ export async function applyTracedRuneAuthority({ candidate, passiveOptions = {},
     if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     const context = await resolveTraceAuthorityContext(payload);
     if (!context || !isTraceCandidate(candidate)) return { ok: false, code: "traceFailed" };
+    const range = validateTraceRange(context.sourceActor, context.contentId, context.targetToken);
+    if (!range.ok) return range;
     const plan = getTracePlan(context.sourceActor, context.contentId, context.targetActor, context.targetToken);
     if (!plan.ok) return { ok: false, code: plan.code ?? "traceFailed" };
     const candidates = plan.automatic ? [plan.automatic] : plan.candidates;
@@ -1634,10 +1659,8 @@ export async function openTraceRunesmithRune({ actor, contentId, onChanged, onBe
     }
 
     const { targetActor, targetToken } = selectedTarget;
-    const distance = measureTraceDistance(actor, targetToken);
-    if (Number.isFinite(distance) && distance > 30) {
-        ui.notifications.warn(localize("traceDistanceWarning"));
-    }
+    const range = validateTraceRange(actor, contentId, targetToken);
+    if (!range.ok) { notifyTraceFailure(range); return; }
     const operationKey = `${actor.uuid}:${contentId}:${targetToken.uuid}`;
     if (activeTraceOperations.has(operationKey)) return;
     activeTraceOperations.add(operationKey);
@@ -2034,8 +2057,17 @@ export async function getAvailableRunicApplications(sourceActor, options = {}) {
         .filter((entry) => entry.status.available);
 }
 
+function getDiacriticCompatibilityApplications(actor, { applicationState, replacingApplicationId = null } = {}) {
+    return ["etched", "traced"].flatMap((placement) => readApplications(actor, placement).map((application) =>
+        placement === applicationState && application?.applicationId === replacingApplicationId
+            ? { ...application, diacritic: null }
+            : application
+    ));
+}
+
 async function getEtchedBaseCandidates(actor, diacritic, replacingApplicationId = null, applicationState = "etched") {
     const applications = readApplications(actor, applicationState);
+    const compatibilityApplications = getDiacriticCompatibilityApplications(actor, { applicationState, replacingApplicationId });
     const candidates = [];
     for (const application of applications) {
         if (!validApplication(application)) continue;
@@ -2044,9 +2076,6 @@ async function getEtchedBaseCandidates(actor, diacritic, replacingApplicationId 
         const candidateApplication = application.applicationId === replacingApplicationId
             ? { ...application, diacritic: null }
             : application;
-        const compatibilityApplications = application.applicationId === replacingApplicationId
-            ? applications.map((entry) => entry?.applicationId === replacingApplicationId ? candidateApplication : entry)
-            : applications;
         const compatibility = getDiacriticCompatibility(diacritic, { ...baseRune, ...candidateApplication }, compatibilityApplications);
         if (!compatibility.compatible) continue;
         const bearerActor = await resolveUuid(application.bearerActorUuid);
@@ -2064,9 +2093,10 @@ async function getEtchedBaseCandidates(actor, diacritic, replacingApplicationId 
 function diacriticChoiceContent(diacritic, candidates, titleKey) {
     const kindLabel = (kind) => ({ creature: localize("body"), item: localize("item"), strike: localize("unarmedAttack") }[kind] ?? localize("target"));
     const unavailable = isRunesmithDiacriticOnCooldown(candidates[0]?.sourceActor, diacritic.contentId);
+    const unavailableMessage = localize(getRunesmithDiacriticCooldownUnavailableKey(diacritic.contentId) ?? "sunCooldownUnavailable");
     const rows = candidates.map((candidate) => `<label class="olegs-qol-etch__choice"><input type="radio" name="base-application" value="${escapeHtml(candidate.application.applicationId)}"><img src="${escapeHtml(candidate.baseRune.img)}" alt=""><span><strong>${escapeHtml(candidate.baseRune.name.split(",", 1)[0])}</strong><small>${escapeHtml(localize("bearer"))}: ${escapeHtml(candidate.bearer)} · ${escapeHtml(kindLabel(candidate.targetKind))}</small></span></label>`).join("");
     const displayedRows = unavailable
-        ? rows.replaceAll('class="olegs-qol-etch__choice"', 'class="olegs-qol-etch__choice is-disabled olegs-qol-etch__choice--unavailable"').replaceAll('<input type="radio"', '<input type="radio" disabled').replaceAll("<strong>", `<strong><i class="fa-solid fa-lock" aria-hidden="true"></i> ${escapeHtml(localize("sunCooldownUnavailable"))}: `)
+        ? rows.replaceAll('class="olegs-qol-etch__choice"', 'class="olegs-qol-etch__choice is-disabled olegs-qol-etch__choice--unavailable"').replaceAll('<input type="radio"', '<input type="radio" disabled').replaceAll("<strong>", `<strong><i class="fa-solid fa-lock" aria-hidden="true"></i> ${escapeHtml(unavailableMessage)}: `)
         : rows;
     return `<div class="olegs-qol-etch"><p><strong>${escapeHtml(diacritic.name)}</strong></p><h3>${escapeHtml(localize(titleKey))}</h3><div class="olegs-qol-etch__choices">${displayedRows}</div></div>`;
 }
@@ -2074,7 +2104,8 @@ function diacriticChoiceContent(diacritic, candidates, titleKey) {
 function diacriticSelectorChoices(actor, candidates) {
     return candidates.map((record) => {
         const unavailable = isRunesmithDiacriticOnCooldown(actor, record.contentId);
-        return `<label class="olegs-qol-etch__choice ${unavailable ? "is-disabled olegs-qol-etch__choice--unavailable" : ""}"><input type="radio" name="diacritic" value="${escapeHtml(record.contentId)}" ${unavailable ? "disabled" : ""}><img src="${escapeHtml(record.img)}" alt=""><span><strong>${unavailable ? '<i class="fa-solid fa-lock" aria-hidden="true"></i> ' : ""}${escapeHtml(record.name)}</strong>${unavailable ? `<small>${escapeHtml(localize("sunCooldownUnavailable"))}</small>` : ""}</span></label>`;
+        const unavailableMessage = localize(getRunesmithDiacriticCooldownUnavailableKey(record.contentId) ?? "sunCooldownUnavailable");
+        return `<label class="olegs-qol-etch__choice ${unavailable ? "is-disabled olegs-qol-etch__choice--unavailable" : ""}"><input type="radio" name="diacritic" value="${escapeHtml(record.contentId)}" ${unavailable ? "disabled" : ""}><img src="${escapeHtml(record.img)}" alt=""><span><strong>${unavailable ? '<i class="fa-solid fa-lock" aria-hidden="true"></i> ' : ""}${escapeHtml(record.name)}</strong>${unavailable ? `<small>${escapeHtml(unavailableMessage)}</small>` : ""}</span></label>`;
     }).join("");
 }
 
@@ -2091,7 +2122,7 @@ async function updateAttachedDiacritic({ actor, baseApplicationId, diacriticCont
             return false;
         }
         if (isRunesmithDiacriticOnCooldown(actor, diacriticContentId)) {
-            ui.notifications.warn(localize("sunCooldownUnavailable"));
+            ui.notifications.warn(localize(getRunesmithDiacriticCooldownUnavailableKey(diacriticContentId) ?? "sunCooldownUnavailable"));
             return false;
         }
         const current = readApplications(actor, applicationState);
@@ -2104,9 +2135,10 @@ async function updateAttachedDiacritic({ actor, baseApplicationId, diacriticCont
             ui.notifications.warn(localize("incompatibleDiacritic"));
             return false;
         }
-        const compatibilityApplications = replacing
-            ? current.map((entry, entryIndex) => entryIndex === index ? { ...entry, diacritic: null } : entry)
-            : current;
+        const compatibilityApplications = getDiacriticCompatibilityApplications(actor, {
+            applicationState,
+            replacingApplicationId: replacing ? baseApplicationId : null,
+        });
         const compatibility = getDiacriticCompatibility(diacritic, { ...baseRune, ...application, diacritic: null }, compatibilityApplications);
         if (!compatibility.compatible) { ui.notifications.warn(localize("incompatibleDiacritic")); return false; }
         if (applicationState === "etched" && !replacing && getEtchedRunesUsedSlots(current) >= (getEtchedRunesMaximum(actor) ?? 0)) {
@@ -2139,7 +2171,7 @@ async function updateAttachedDiacritic({ actor, baseApplicationId, diacriticCont
 
 async function openDiacriticEtch({ actor, diacritic, onChanged, onBeforeUpdate }) {
     if (isRunesmithDiacriticOnCooldown(actor, diacritic?.contentId)) {
-        ui.notifications.warn(localize("sunCooldownUnavailable"));
+        ui.notifications.warn(localize(getRunesmithDiacriticCooldownUnavailableKey(diacritic?.contentId) ?? "sunCooldownUnavailable"));
         return;
     }
     if (!validateDiacriticCompatibility(runeRegistry.getAll())) { ui.notifications.error(localize("error.createFailed")); return; }
@@ -2307,6 +2339,7 @@ export async function getEtchedRunesmithEntries(actor) {
                 ? { ...application.diacritic, contentId: typeof application.diacritic.contentId === "string" ? application.diacritic.contentId : "", record: attached ?? { name: localize("missingRuneData"), img: "" }, sendCardAria: localize("sendRuneToChatName", { name: attached?.name ?? localize("missingRuneData") }) }
                 : null,
             canReplaceDiacritic: Boolean(attached),
+            isNeshReaction: application.diacritic?.contentId === NESH_DIACRITIC_CONTENT_ID,
             img: getRunesmithApplicationIcon(record, application.diacritic),
             compositeName: attached ? getCompositeRuneName(record, attached) ?? localize("missingRuneData") : record?.name ?? localize("unknownEtchedRune"),
             name: attached ? getCompositeRuneName(record, attached) ?? localize("missingRuneData") : record?.name ?? localize("unknownEtchedRune"),
@@ -2365,6 +2398,7 @@ export async function getTracedRunesmithEntries(actor) {
             target,
             unknown: !record,
             canAttachDiacritic: Boolean(record && !validAttachedDiacritic(application.diacritic)),
+            isNeshReaction: application.diacritic?.contentId === NESH_DIACRITIC_CONTENT_ID,
             descriptionId: `olegs-qol-traced-description-${application.applicationId}`,
         });
     }

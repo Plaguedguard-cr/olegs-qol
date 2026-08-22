@@ -6,10 +6,17 @@ const INVOCATION_DIACRITIC_IDS = new Set([
     "runesmith.diacritic.ur",
     "runesmith.diacritic.kit",
     "runesmith.diacritic.ti",
+    "runesmith.diacritic.eck",
     "runesmith.diacritic.inth",
     "runesmith.diacritic.sar",
 ]);
 const SANCTIFIED_DAMAGE_TRAITS = new Set(["holy", "unholy"]);
+const FORMULA_DAMAGE_TYPES = new Set([
+    "acid", "bleed", "bludgeoning", "chaotic", "cold", "electricity",
+    "evil", "fire", "force", "good", "lawful", "mental", "negative",
+    "piercing", "poison", "positive", "slashing", "sonic", "spirit",
+    "untyped", "vitality", "void",
+]);
 
 function isPositiveInteger(value) {
     return Number.isInteger(value) && value > 0;
@@ -59,6 +66,7 @@ export function getInvocationDiacriticModifier({ application, baseRune, applicat
         bearerSaveStatusPenalty: 0,
         damageType: null,
         damageTrait: null,
+        persistentSpiritDice: 0,
     };
     if (modifier.contentId === "runesmith.diacritic.ur") {
         modifier.damageStatusBonus = 2 + Math.floor(runesmithLevel / 2);
@@ -69,6 +77,9 @@ export function getInvocationDiacriticModifier({ application, baseRune, applicat
         modifier.damageType = tiDamageType;
     } else if (modifier.contentId === "runesmith.diacritic.ti") {
         return null;
+    } else if (modifier.contentId === "runesmith.diacritic.eck") {
+        modifier.damageType = "spirit";
+        modifier.persistentSpiritDice = runesmithLevel >= 17 ? 2 : 1;
     } else if (modifier.contentId === "runesmith.diacritic.inth") {
         modifier.damageTrait = "unholy";
     } else if (modifier.contentId === "runesmith.diacritic.sar") {
@@ -88,21 +99,29 @@ export function isInvocationDiacriticModifier(value) {
         (value.bearerTokenUuid !== null && (typeof value.bearerTokenUuid !== "string" || !value.bearerTokenUuid)) ||
         !value.applicationOptions || typeof value.applicationOptions !== "object" || Array.isArray(value.applicationOptions) ||
         !Number.isInteger(value.damageStatusBonus) || !Number.isInteger(value.bearerSaveStatusPenalty) ||
-        typeof value.nonlethal !== "boolean" || (value.damageType !== null && !isTiDamageType(value.damageType)) ||
-        (value.damageTrait !== undefined && value.damageTrait !== null && !SANCTIFIED_DAMAGE_TRAITS.has(value.damageTrait))) return false;
+        typeof value.nonlethal !== "boolean" || (value.damageType !== null && !isTiDamageType(value.damageType) && value.damageType !== "spirit") ||
+        (value.damageTrait !== undefined && value.damageTrait !== null && !SANCTIFIED_DAMAGE_TRAITS.has(value.damageTrait)) ||
+        (value.persistentSpiritDice !== undefined && !Number.isInteger(value.persistentSpiritDice))) return false;
     const damageTrait = value.damageTrait ?? null;
-    return (value.contentId === "runesmith.diacritic.ur" && value.damageStatusBonus > 0 && !value.nonlethal && !value.damageType && !damageTrait) ||
-        (value.contentId === "runesmith.diacritic.kit" && value.damageStatusBonus === 0 && value.nonlethal && value.bearerSaveStatusPenalty === -1 && !value.damageType && !damageTrait) ||
-        (value.contentId === "runesmith.diacritic.ti" && value.damageStatusBonus === 0 && !value.nonlethal && value.bearerSaveStatusPenalty === 0 && isTiDamageType(value.damageType) && !damageTrait) ||
-        (value.contentId === "runesmith.diacritic.inth" && value.damageStatusBonus === 0 && !value.nonlethal && value.bearerSaveStatusPenalty === 0 && !value.damageType && damageTrait === "unholy") ||
-        (value.contentId === "runesmith.diacritic.sar" && value.damageStatusBonus === 0 && !value.nonlethal && value.bearerSaveStatusPenalty === 0 && !value.damageType && damageTrait === "holy");
+    const persistentSpiritDice = value.persistentSpiritDice ?? 0;
+    return (value.contentId === "runesmith.diacritic.ur" && value.damageStatusBonus > 0 && !value.nonlethal && !value.damageType && !damageTrait && persistentSpiritDice === 0) ||
+        (value.contentId === "runesmith.diacritic.kit" && value.damageStatusBonus === 0 && value.nonlethal && value.bearerSaveStatusPenalty === -1 && !value.damageType && !damageTrait && persistentSpiritDice === 0) ||
+        (value.contentId === "runesmith.diacritic.ti" && value.damageStatusBonus === 0 && !value.nonlethal && value.bearerSaveStatusPenalty === 0 && isTiDamageType(value.damageType) && !damageTrait && persistentSpiritDice === 0) ||
+        (value.contentId === "runesmith.diacritic.eck" && value.damageStatusBonus === 0 && !value.nonlethal && value.bearerSaveStatusPenalty === 0 && value.damageType === "spirit" && !damageTrait && [1, 2].includes(persistentSpiritDice)) ||
+        (value.contentId === "runesmith.diacritic.inth" && value.damageStatusBonus === 0 && !value.nonlethal && value.bearerSaveStatusPenalty === 0 && !value.damageType && damageTrait === "unholy" && persistentSpiritDice === 0) ||
+        (value.contentId === "runesmith.diacritic.sar" && value.damageStatusBonus === 0 && !value.nonlethal && value.bearerSaveStatusPenalty === 0 && !value.damageType && damageTrait === "holy" && persistentSpiritDice === 0);
 }
 
-/** Replaces only elemental components belonging to the current Invocation. */
+/** Replaces only damage components belonging to the current Invocation. */
 export function applyInvocationDamageType(formula, modifier = null) {
     if (typeof formula !== "string" || !isInvocationDiacriticModifier(modifier) || !modifier.damageType) return formula;
-    return formula.replace(/\[(?:(persistent|precision|splash),)?(acid|cold|electricity|fire)\]/g,
-        (_match, category) => `[${category ? `${category},` : ""}${modifier.damageType}]`);
+    return formula.replace(/\[(?:(persistent|precision|splash),)?([a-z-]+)\]/g,
+        (match, category, damageType) => {
+            const canReplace = modifier.contentId === "runesmith.diacritic.eck"
+                ? FORMULA_DAMAGE_TYPES.has(damageType)
+                : isTiDamageType(damageType);
+            return canReplace ? `[${category ? `${category},` : ""}${modifier.damageType}]` : match;
+        });
 }
 
 /** Resolves the single Invocation damage state shared by its label and roll. */

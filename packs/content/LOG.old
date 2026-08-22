@@ -1,5 +1,5 @@
-2026/08/21-20:51:02.995 3f58 Recovering log #3
-2026/08/21-20:51:02.995 3f58 Level-0 table #5: started
-2026/08/21-20:51:03.000 3f58 Level-0 table #5: 37037 bytes OK
-2026/08/21-20:51:03.005 3f58 Delete type=0 #3
-2026/08/21-20:51:03.005 3f58 Delete type=3 #2
+2026/08/22-09:10:03.947 7f0 Recovering log #3
+2026/08/22-09:10:03.947 7f0 Level-0 table #5: started
+2026/08/22-09:10:03.952 7f0 Level-0 table #5: 37039 bytes OK
+2026/08/22-09:10:03.957 7f0 Delete type=0 #3
+2026/08/22-09:10:03.957 7f0 Delete type=3 #2
