@@ -64,6 +64,14 @@ import {
     getCruonignPostIwrVoidDamage,
     isCruonignIwrAdapterSupported,
 } from "./runesmith/cruonign-iwr-adapter.mjs";
+import { installTrolistriMovementCostAdapter } from "./runesmith/trolistri-movement.mjs";
+import {
+    createXinsalaInvocationMessage,
+    getXinsalaRegionFlags,
+    invokeXinsalaAuthority,
+    synchronizeAllXinsalaRegions,
+    synchronizeXinsalaApplication,
+} from "./runesmith/xinsala-region.mjs";
 import {
     executeAuthorityAsGM,
     initializeSocketLibAuthority,
@@ -127,6 +135,12 @@ const ICHELSU_CONTENT_ID = "runesmith.rune.ichelsu";
 const ULGATUS_CONTENT_ID = "runesmith.rune.ulgatus";
 const YUDICI_CONTENT_ID = "runesmith.rune.yudici";
 const KOJASTRI_CONTENT_ID = "runesmith.rune.kojastri";
+const PITEREGRIN_CONTENT_ID = "runesmith.rune.piteregrin";
+const AIUEN_CONTENT_ID = "runesmith.rune.aiuen";
+const TROLISTRI_CONTENT_ID = "runesmith.rune.trolistri";
+const ROVAN_CONTENT_ID = "runesmith.rune.rovan";
+const OCHYGHOLL_CONTENT_ID = "runesmith.rune.ochygholl";
+const XINSALA_CONTENT_ID = "runesmith.rune.xinsala";
 const AV_DIACRITIC_CONTENT_ID = "runesmith.diacritic.av";
 const PER_DIACRITIC_CONTENT_ID = "runesmith.diacritic.per";
 const SUN_DIACRITIC_CONTENT_ID = "runesmith.diacritic.sun";
@@ -147,6 +161,9 @@ const RUNE_SPECIFIC_ACTIONS_CONTENT_IDS = new Set([
     ZOHK_CONTENT_ID,
     CRUONIGN_CONTENT_ID,
     GERMANTRIA_CONTENT_ID,
+    TROLISTRI_CONTENT_ID,
+    ROVAN_CONTENT_ID,
+    OCHYGHOLL_CONTENT_ID,
 ]);
 
 function getAuthorityInvocationDiacriticModifier({ application, baseRune, applications, sourceActor, tiDamageType = null }) {
@@ -550,6 +567,22 @@ const LYSKEL_INVOCATION_OPTION_PREFIX = "olegs-qol:lyskel-invocation:";
 const LYSKEL_REMINDER_FLAG = "lyskelTurnReminder";
 const ZOHK_REMINDER_FLAG = "zohkTurnReminder";
 const LYSKEL_REGION_FLAG = "lyskelSnowRegion";
+const PITEREGRIN_EMANATION_FLAG = "piteregrinEmanation";
+const TROLISTRI_INVOCATION_FLAG = "trolistriInvocation";
+const TROLISTRI_INVOCATION_OPTION_PREFIX = "olegs-qol:trolistri-invocation:";
+const TROLISTRI_IMMUNITY_FLAG = "trolistriInvocationImmunity";
+const TROLISTRI_SLOWED_FLAG = "trolistriSlowed";
+const ROVAN_INVOCATION_FLAG = "rovanInvocation";
+const ROVAN_INVOCATION_OPTION_PREFIX = "olegs-qol:rovan-invocation:";
+const ROVAN_IMMUNITY_FLAG = "rovanInvocationImmunity";
+const ROVAN_SLOWED_FLAG = "rovanSlowed";
+const ROVAN_ENTOMBED_FLAG = "rovanEntombed";
+const ROVAN_PETRIFIED_FLAG = "rovanPetrified";
+const ROVAN_REGION_FLAG = "rovanDifficultTerrainRegion";
+const OCHYGHOLL_INVOCATION_FLAG = "ochyghollInvocation";
+const OCHYGHOLL_REMINDER_FLAG = "ochyghollTurnReminder";
+const OCHYGHOLL_ADJACENT_EFFECT_FLAG = "ochyghollAdjacentEffect";
+const PF2E_DOOMED_CONDITION_UUID = "Compendium.pf2e.conditionitems.Item.3uh1r86TzbQvosxv";
 const PLUUNA_DAZZLED_EFFECT_ID = "PluunaDazzled001";
 const PLUUNA_DAZZLED_EFFECT_UUID = `Compendium.${MODULE_ID}.effects.Item.${PLUUNA_DAZZLED_EFFECT_ID}`;
 const PF2E_DAZZLED_CONDITION_UUID = "Compendium.pf2e.conditionitems.Item.TkIyaNPgTZFBCCuh";
@@ -589,6 +622,9 @@ const pendingCamonicaTurnReminders = new Set();
 const pendingHoltrikInvocations = new Set();
 const pendingOljinexInvocations = new Set();
 const pendingOljinexTurnReminders = new Set();
+const pendingOchyghollInvocations = new Set();
+const pendingOchyghollTriggers = new Set();
+const pendingOchyghollTurnEffects = new Set();
 const pendingAtrylInvocations = new Set();
 const pendingOraloqInvocations = new Set();
 const pendingBaruielInvocations = new Set();
@@ -599,6 +635,16 @@ const pendingThullaxSaveResolutions = new Set();
 const pendingLyskelInvocations = new Set();
 const pendingLyskelSaveResolutionRequests = new Set();
 const pendingLyskelTurnReminders = new Set();
+const pendingPiteregrinInvocations = new Set();
+const pendingPiteregrinEmanations = new Set();
+const pendingAiuenInvocations = new Set();
+const pendingTrolistriInvocations = new Set();
+const pendingTrolistriSaveResolutionRequests = new Set();
+const pendingTrolistriSaveResolutions = new Set();
+const pendingRovanInvocations = new Set();
+const pendingRovanSaveResolutionRequests = new Set();
+const pendingRovanSaveResolutions = new Set();
+const pendingRovanEntombmentExpiries = new Set();
 const pendingZohkInvocations = new Set();
 const pendingZohkTurnReminders = new Set();
 const pendingRehgogInvocations = new Set();
@@ -922,6 +968,8 @@ const WHISPERS_MACRO_ICON =
     `modules/${MODULE_ID}/assets/whispers-of-weakness.png`;
 const EFFECT_PACK_NAME = "effects";
 const EFFECT_PACK_ID = `${MODULE_ID}.${EFFECT_PACK_NAME}`;
+const PITEREGRIN_TRANSPOSITION_ACTION_ID = "PitrTransAct0001";
+const AIUEN_TELEPORT_ACTION_ID = "AiuenGateAct0001";
 const BLOODSPRAY_TEMPLATE_ID = "BldSprayCurse001";
 const EFFECT_ICON = `modules/${MODULE_ID}/assets/bloodspray.svg`;
 const EXTRA_ROLL_OPTION = `${MODULE_ID}:bloodspray-extra`;
@@ -1135,8 +1183,15 @@ initializeSocketLibAuthority({
         ["openStrategicAssessment", openStrategicAssessmentForGm],
         ["synchronizePassiveRuneEffects", synchronizePassiveRuneEffectsAuthority],
         ["removePassiveRuneEffects", removePassiveRuneEffectsAuthority],
+        ["invokeXinsala", (payload) => guardRunesmithAuthority(invokeXinsalaAuthority, payload)],
         ["invokeAstillu", withSanctifiedInvocationPresentation(invokeAstilluAuthority)],
         ["invokeFeikris", withSanctifiedInvocationPresentation(invokeFeikrisAuthority)],
+        ["invokePiteregrin", withSanctifiedInvocationPresentation(invokePiteregrinAuthority)],
+        ["invokeAiuen", withSanctifiedInvocationPresentation(invokeAiuenAuthority)],
+        ["createPiteregrinEmanation", createPiteregrinEmanationAuthority],
+        ["invokeTrolistri", withSanctifiedInvocationPresentation(invokeTrolistriAuthority)],
+        ["createTrolistriEmanation", createTrolistriEmanationAuthority],
+        ["invokeRovan", withSanctifiedInvocationPresentation(invokeRovanAuthority)],
         ["invokeJurroz", withSanctifiedInvocationPresentation(invokeJurrozAuthority)],
         ["applyJurrozOffGuard", applyJurrozOffGuardAuthority],
         ["configureJurrozInvocationEffect", configureJurrozInvocationEffectAuthority],
@@ -1147,6 +1202,7 @@ initializeSocketLibAuthority({
         ["fadeGermantria", fadeGermantriaAuthority],
         ["invokeRehgog", withSanctifiedInvocationPresentation(invokeRehgogAuthority)],
         ["invokeMarssyl", withSanctifiedInvocationPresentation(invokeMarssylAuthority)],
+        ["invokeOchygholl", withSanctifiedInvocationPresentation(invokeOchyghollAuthority)],
         ["invokeRanshu", withSanctifiedInvocationPresentation(invokeRanshuAuthority)],
         ["invokeSertum", withSanctifiedInvocationPresentation(invokeSertumAuthority)],
         ["invokeTilus", withSanctifiedInvocationPresentation(invokeTilusAuthority)],
@@ -1174,7 +1230,12 @@ initializeSocketLibAuthority({
         ["resolveThullaxInvocationSave", resolveThullaxInvocationSaveAuthority],
         ["resolveLyskelInvocationSave", resolveLyskelInvocationSaveAuthority],
         ["resolveCamonicaInvocationSave", resolveCamonicaInvocationSaveAuthority],
+        ["resolveTrolistriInvocationSave", resolveTrolistriInvocationSaveAuthority],
+        ["resolveRovanInvocationSave", resolveRovanInvocationSaveAuthority],
         ["postRanshuTurnReminder", postRanshuTurnReminderAuthority],
+        ["createOchyghollAdjacentEffect", createOchyghollAdjacentEffectAuthority],
+        ["postOchyghollTurnReminder", postOchyghollTurnReminderAuthority],
+        ["applyOchyghollTrigger", applyOchyghollTriggerAuthority],
         ["postCamonicaTurnReminder", postCamonicaTurnReminderAuthority],
         ["postLyskelTurnReminder", postLyskelTurnReminderAuthority],
         ["postZohkTurnReminder", postZohkTurnReminderAuthority],
@@ -1360,6 +1421,392 @@ async function invokeFeikrisAuthority({ sourceActorUuid, runeUuid, contentId, ap
         return { ok: false, code: "feikris-invocation-failed" };
     } finally {
         pendingFeikrisInvocations.delete(lockKey);
+    }
+}
+
+function getPiteregrinInvocationSnapshot(bearerToken) {
+    const scene = bearerToken?.parent ?? null;
+    if (bearerToken?.documentName !== "Token" || scene?.documentName !== "Scene") return null;
+    const { x, y, width, height } = bearerToken;
+    if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return null;
+    return { sceneUuid: scene.uuid, x, y, width, height };
+}
+
+function isPiteregrinInvocationSnapshot(snapshot) {
+    return typeof snapshot?.sceneUuid === "string" && snapshot.sceneUuid &&
+        [snapshot.x, snapshot.y, snapshot.width, snapshot.height].every(Number.isFinite) &&
+        snapshot.width > 0 && snapshot.height > 0;
+}
+
+function hasLinkedPiteregrinPassiveEffect({ bearerActor, sourceActor, applicationId, placement }) {
+    return [...(bearerActor?.items ?? [])].some((item) => {
+        const flags = placement === "etched"
+            ? item?.flags?.[MODULE_ID]?.passiveRuneEffect
+            : item?.flags?.[MODULE_ID]?.tracedRunePlaceholder;
+        return item?.type === "effect" && flags?.applicationId === applicationId &&
+            flags.contentId === PITEREGRIN_CONTENT_ID && flags.sourceActorUuid === sourceActor?.uuid &&
+            flags.bearerActorUuid === bearerActor?.uuid;
+    });
+}
+
+function hasLinkedAiuenPassiveEffect({ bearerActor, sourceActor, applicationId, placement }) {
+    return [...(bearerActor?.items ?? [])].some((item) => {
+        const flags = placement === "etched"
+            ? item?.flags?.[MODULE_ID]?.passiveRuneEffect
+            : item?.flags?.[MODULE_ID]?.tracedRunePlaceholder;
+        return item?.type === "effect" && flags?.applicationId === applicationId &&
+            flags.contentId === AIUEN_CONTENT_ID && flags.sourceActorUuid === sourceActor?.uuid &&
+            flags.bearerActorUuid === bearerActor?.uuid;
+    });
+}
+
+async function invokeAiuenAuthority({ sourceActorUuid, runeUuid, contentId, applicationId, placement }) {
+    if (!isRunesmithChangesEnabled() || !game.user?.isGM || game.users?.activeGM !== game.user ||
+        contentId !== AIUEN_CONTENT_ID || !["etched", "traced"].includes(placement) ||
+        ![sourceActorUuid, runeUuid, applicationId].every((value) => typeof value === "string" && value)) {
+        return { ok: false, code: "invalid-aiuen-invocation" };
+    }
+    const lockKey = `${sourceActorUuid}:${placement}:${applicationId}`;
+    if (pendingAiuenInvocations.has(lockKey)) return { ok: false, code: "aiuen-invocation-busy" };
+    pendingAiuenInvocations.add(lockKey);
+    try {
+        const sourceActor = await fromUuid(sourceActorUuid);
+        if (!getRunesmithPrimaryClass(sourceActor) || !getAiuenInvocationData(sourceActor)) {
+            return { ok: false, code: "invalid-aiuen-invocation" };
+        }
+        await runeRegistry.initialize();
+        const record = getAiuenRecord(runeUuid);
+        const applications = sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.[placement];
+        const application = Array.isArray(applications)
+            ? applications.find((entry) => entry?.applicationId === applicationId && entry?.contentId === AIUEN_CONTENT_ID)
+            : null;
+        const normalized = (await getAvailableRunicApplications(sourceActor)).find((entry) =>
+            entry.applicationId === applicationId && entry.placement === placement && entry.rune?.uuid === runeUuid
+        );
+        const bearerActor = await fromUuid(application?.bearerActorUuid ?? "");
+        if (!record || !application || !normalized || application.targetKind !== "creature" ||
+            application.targetUuid !== bearerActor?.uuid || bearerActor?.documentName !== "Actor" ||
+            !hasLinkedAiuenPassiveEffect({ bearerActor, sourceActor, applicationId, placement })) {
+            return { ok: false, code: "aiuen-application-unavailable" };
+        }
+
+        let removed = false;
+        if (placement === "etched") {
+            const result = await removeEtchedRunesmithApplicationAndEffect({ actor: sourceActor, applicationId, force: true });
+            removed = Boolean(result?.ok && !(sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.etched ?? [])
+                .some((entry) => entry?.applicationId === applicationId));
+        } else {
+            const nextFlags = foundry.utils.deepClone(sourceActor.flags?.[MODULE_ID]?.runesmith ?? {});
+            nextFlags.applications = {
+                ...(nextFlags.applications && typeof nextFlags.applications === "object" ? nextFlags.applications : {}),
+                traced: applications.filter((entry) => entry?.applicationId !== applicationId),
+            };
+            await sourceActor.update({ [`flags.${MODULE_ID}.runesmith`]: nextFlags }, {
+                olegsQolRunesmithInvocation: "aiuen", olegsQolOperationId: foundry.utils.randomID(),
+            });
+            removed = Boolean((await removeTracedRunePlaceholderAuthority({
+                sourceActorUuid: sourceActor.uuid, targetActorUuid: bearerActor.uuid, applicationId,
+            }))?.ok);
+        }
+        if (!removed) return { ok: false, code: "aiuen-effect-removal-failed" };
+        await createAiuenInvocationMessage({
+            sourceActor,
+            record: getInvocationPresentationRecord(record, application),
+            placement,
+            applicationId,
+        });
+        return { ok: true };
+    } catch (error) {
+        console.error("Oleg's QoL | Aiuen invocation authority failed.", { sourceActorUuid, applicationId, placement, error });
+        return { ok: false, code: "aiuen-invocation-failed" };
+    } finally {
+        pendingAiuenInvocations.delete(lockKey);
+    }
+}
+
+async function invokePiteregrinAuthority({ sourceActorUuid, runeUuid, contentId, applicationId, placement, bearerTokenUuid, requestingUserId }) {
+    if (!isRunesmithChangesEnabled() || !game.user?.isGM || game.users?.activeGM !== game.user ||
+        contentId !== PITEREGRIN_CONTENT_ID || !["etched", "traced"].includes(placement) ||
+        ![sourceActorUuid, runeUuid, applicationId, bearerTokenUuid].every((value) => typeof value === "string" && value)) {
+        return { ok: false, code: "invalid-piteregrin-invocation" };
+    }
+    const lockKey = `${sourceActorUuid}:${placement}:${applicationId}`;
+    if (pendingPiteregrinInvocations.has(lockKey)) return { ok: false, code: "piteregrin-invocation-busy" };
+    pendingPiteregrinInvocations.add(lockKey);
+    try {
+        const [sourceActor, bearerToken] = await Promise.all([fromUuid(sourceActorUuid), fromUuid(bearerTokenUuid)]);
+        if (!getRunesmithPrimaryClass(sourceActor) || bearerToken?.documentName !== "Token") return { ok: false, code: "invalid-piteregrin-invocation" };
+        await runeRegistry.initialize();
+        const record = runeRegistry.get(PITEREGRIN_CONTENT_ID);
+        const applications = sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.[placement];
+        const application = Array.isArray(applications)
+            ? applications.find((entry) => entry?.applicationId === applicationId && entry?.contentId === PITEREGRIN_CONTENT_ID)
+            : null;
+        const normalized = (await getAvailableRunicApplications(sourceActor)).find((entry) =>
+            entry.applicationId === applicationId && entry.placement === placement && entry.rune?.uuid === runeUuid
+        );
+        const bearerActor = await fromUuid(application?.bearerActorUuid ?? "");
+        const snapshot = getPiteregrinInvocationSnapshot(bearerToken);
+        if (record?.uuid !== runeUuid || !application || !normalized || application.targetKind !== "creature" ||
+            application.targetUuid !== bearerActor?.uuid || bearerActor?.documentName !== "Actor" ||
+            bearerToken.actor?.uuid !== bearerActor.uuid || !snapshot ||
+            !hasLinkedPiteregrinPassiveEffect({ bearerActor, sourceActor, applicationId, placement })) {
+            return { ok: false, code: "piteregrin-application-unavailable" };
+        }
+
+        let removed = false;
+        if (placement === "etched") {
+            const result = await removeEtchedRunesmithApplicationAndEffect({ actor: sourceActor, applicationId, force: true });
+            removed = Boolean(result?.ok && !(sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.etched ?? [])
+                .some((entry) => entry?.applicationId === applicationId));
+        } else {
+            const nextFlags = foundry.utils.deepClone(sourceActor.flags?.[MODULE_ID]?.runesmith ?? {});
+            nextFlags.applications = {
+                ...(nextFlags.applications && typeof nextFlags.applications === "object" ? nextFlags.applications : {}),
+                traced: applications.filter((entry) => entry?.applicationId !== applicationId),
+            };
+            await sourceActor.update({ [`flags.${MODULE_ID}.runesmith`]: nextFlags }, {
+                olegsQolRunesmithInvocation: "piteregrin", olegsQolOperationId: foundry.utils.randomID(),
+            });
+            removed = Boolean((await removeTracedRunePlaceholderAuthority({
+                sourceActorUuid: sourceActor.uuid, targetActorUuid: bearerActor.uuid, applicationId,
+            }))?.ok);
+        }
+        if (!removed) return { ok: false, code: "piteregrin-effect-removal-failed" };
+
+        const invocationId = foundry.utils.randomID();
+        await createPiteregrinInvocationMessage({
+            sourceActor,
+            bearerActor,
+            record: getInvocationPresentationRecord(record, application),
+            placement,
+            applicationId,
+            invocation: { invocationId, sourceActorUuid: sourceActor.uuid, bearerActorUuid: bearerActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId, controllerUserId: requestingUserId, snapshot },
+        });
+        return { ok: true, invocationId };
+    } catch (error) {
+        console.error("Oleg's QoL | Piteregrin invocation authority failed.", { sourceActorUuid, applicationId, placement, error });
+        return { ok: false, code: "piteregrin-invocation-failed" };
+    } finally {
+        pendingPiteregrinInvocations.delete(lockKey);
+    }
+}
+
+async function createPiteregrinEmanationAuthority({ messageId, invocationId, requestingUserId }) {
+    if (!isRunesmithChangesEnabled() || !game.user?.isGM || game.users?.activeGM !== game.user ||
+        ![messageId, invocationId, requestingUserId].every((value) => typeof value === "string" && value)) {
+        return { ok: false, code: "invalid-piteregrin-emanation" };
+    }
+    if (pendingPiteregrinEmanations.has(messageId)) return { ok: true, pending: true };
+    pendingPiteregrinEmanations.add(messageId);
+    try {
+        const message = game.messages?.get(messageId) ?? null;
+        const invocation = message?.flags?.[MODULE_ID]?.runesmithInvoke?.piteregrin ?? null;
+        const requester = game.users?.get(requestingUserId) ?? null;
+        const [sourceActor, bearerActor, scene] = await Promise.all([
+            fromUuid(invocation?.sourceActorUuid ?? ""),
+            fromUuid(invocation?.bearerActorUuid ?? ""),
+            fromUuid(invocation?.snapshot?.sceneUuid ?? ""),
+        ]);
+        if (!message || !requester || invocation?.invocationId !== invocationId ||
+            invocation?.contentId !== PITEREGRIN_CONTENT_ID || !isPiteregrinInvocationSnapshot(invocation.snapshot) ||
+            !getRunesmithPrimaryClass(sourceActor) || bearerActor?.documentName !== "Actor" || scene?.documentName !== "Scene" ||
+            (!sourceActor.testUserPermission(requester, CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER) &&
+                !bearerActor.testUserPermission(requester, CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER))) {
+            return { ok: false, code: "invalid-piteregrin-emanation" };
+        }
+        if (typeof invocation.regionUuid === "string" && invocation.regionUuid) return { ok: true, regionUuid: invocation.regionUuid, existing: true };
+        const gridSize = Number(scene.grid?.size);
+        const gridDistance = Number(scene.grid?.distance);
+        if (!Number.isFinite(gridSize) || gridSize <= 0 || !Number.isFinite(gridDistance) || gridDistance <= 0) {
+            return { ok: false, code: "invalid-piteregrin-emanation" };
+        }
+        const [region] = await scene.createEmbeddedDocuments("Region", [{
+            name: localizeModule("Runesmith.piteregrinEmanationButton"),
+            color: "#5b8ecb",
+            elevation: { bottom: 0, top: 20, topInclusive: false },
+            restriction: { enabled: false, type: "move", priority: 0 },
+            attachment: { token: null },
+            visibility: CONST.REGION_VISIBILITY.ALWAYS,
+            highlightMode: "shapes",
+            displayMeasurements: true,
+            hidden: false,
+            locked: false,
+            shapes: [{
+                type: "emanation",
+                base: { type: "token", x: invocation.snapshot.x, y: invocation.snapshot.y, width: invocation.snapshot.width, height: invocation.snapshot.height, shape: 4, hole: false },
+                radius: (15 * gridSize) / gridDistance,
+                hole: false,
+                gridBased: true,
+            }],
+            behaviors: [],
+            flags: { [MODULE_ID]: { [PITEREGRIN_EMANATION_FLAG]: {
+                invocationId,
+                sourceActorUuid: sourceActor.uuid,
+                bearerActorUuid: bearerActor.uuid,
+                snapshot: foundry.utils.deepClone(invocation.snapshot),
+            } }, pf2e: { areaShape: "emanation", origin: { actor: bearerActor.uuid, traits: ["teleportation"] } } },
+        }]);
+        if (!region) return { ok: false, code: "piteregrin-region-failed" };
+        await message.update({ [`flags.${MODULE_ID}.runesmithInvoke.piteregrin.regionUuid`]: region.uuid });
+        return { ok: true, regionUuid: region.uuid };
+    } catch (error) {
+        console.error("Oleg's QoL | Piteregrin emanation creation failed.", { messageId, invocationId, error });
+        return { ok: false, code: "piteregrin-region-failed" };
+    } finally {
+        pendingPiteregrinEmanations.delete(messageId);
+    }
+}
+
+function getTrolistriInvocationSnapshot(bearerToken) {
+    const scene = bearerToken?.parent ?? null;
+    if (bearerToken?.documentName !== "Token" || scene?.documentName !== "Scene") return null;
+    const { x, y, width, height } = bearerToken;
+    return [x, y, width, height].every(Number.isFinite) && width > 0 && height > 0
+        ? { sceneUuid: scene.uuid, x, y, width, height }
+        : null;
+}
+
+function isTrolistriInvocationSnapshot(snapshot) {
+    return typeof snapshot?.sceneUuid === "string" && snapshot.sceneUuid &&
+        [snapshot.x, snapshot.y, snapshot.width, snapshot.height].every(Number.isFinite) &&
+        snapshot.width > 0 && snapshot.height > 0;
+}
+
+function hasLinkedTrolistriPassiveEffect({ bearerActor, sourceActor, applicationId, placement }) {
+    return [...(bearerActor?.items ?? [])].some((item) => {
+        const flags = placement === "etched"
+            ? item?.flags?.[MODULE_ID]?.passiveRuneEffect
+            : item?.flags?.[MODULE_ID]?.tracedRunePlaceholder;
+        return item?.type === "effect" && flags?.applicationId === applicationId &&
+            flags.contentId === TROLISTRI_CONTENT_ID && flags.sourceActorUuid === sourceActor?.uuid &&
+            flags.bearerActorUuid === bearerActor?.uuid;
+    });
+}
+
+async function invokeTrolistriAuthority({ sourceActorUuid, runeUuid, contentId, applicationId, placement, bearerTokenUuid, requestingUserId }) {
+    if (!isRunesmithChangesEnabled() || !game.user?.isGM || game.users?.activeGM !== game.user ||
+        contentId !== TROLISTRI_CONTENT_ID || !["etched", "traced"].includes(placement) ||
+        ![sourceActorUuid, runeUuid, applicationId, bearerTokenUuid].every((value) => typeof value === "string" && value)) {
+        return { ok: false, code: "invalid-trolistri-invocation" };
+    }
+    const lockKey = `${sourceActorUuid}:${placement}:${applicationId}`;
+    if (pendingTrolistriInvocations.has(lockKey)) return { ok: false, code: "trolistri-invocation-busy" };
+    pendingTrolistriInvocations.add(lockKey);
+    try {
+        const [sourceActor, bearerToken] = await Promise.all([fromUuid(sourceActorUuid), fromUuid(bearerTokenUuid)]);
+        if (!getRunesmithPrimaryClass(sourceActor) || bearerToken?.documentName !== "Token") return { ok: false, code: "invalid-trolistri-invocation" };
+        await runeRegistry.initialize();
+        const record = runeRegistry.get(TROLISTRI_CONTENT_ID);
+        const applications = sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.[placement];
+        const application = Array.isArray(applications)
+            ? applications.find((entry) => entry?.applicationId === applicationId && entry?.contentId === TROLISTRI_CONTENT_ID)
+            : null;
+        const normalized = (await getAvailableRunicApplications(sourceActor)).find((entry) =>
+            entry.applicationId === applicationId && entry.placement === placement && entry.rune?.uuid === runeUuid
+        );
+        const bearerActor = await fromUuid(application?.bearerActorUuid ?? "");
+        const snapshot = getTrolistriInvocationSnapshot(bearerToken);
+        if (record?.uuid !== runeUuid || !application || !normalized || application.targetKind !== "creature" ||
+            application.targetUuid !== bearerActor?.uuid || bearerActor?.documentName !== "Actor" ||
+            bearerToken.actor?.uuid !== bearerActor.uuid || !snapshot ||
+            !hasLinkedTrolistriPassiveEffect({ bearerActor, sourceActor, applicationId, placement })) {
+            return { ok: false, code: "trolistri-application-unavailable" };
+        }
+
+        let removed = false;
+        if (placement === "etched") {
+            const result = await removeEtchedRunesmithApplicationAndEffect({ actor: sourceActor, applicationId, force: true });
+            removed = Boolean(result?.ok && !(sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.etched ?? [])
+                .some((entry) => entry?.applicationId === applicationId));
+        } else {
+            const nextFlags = foundry.utils.deepClone(sourceActor.flags?.[MODULE_ID]?.runesmith ?? {});
+            nextFlags.applications = {
+                ...(nextFlags.applications && typeof nextFlags.applications === "object" ? nextFlags.applications : {}),
+                traced: applications.filter((entry) => entry?.applicationId !== applicationId),
+            };
+            await sourceActor.update({ [`flags.${MODULE_ID}.runesmith`]: nextFlags }, {
+                olegsQolRunesmithInvocation: "trolistri", olegsQolOperationId: foundry.utils.randomID(),
+            });
+            removed = Boolean((await removeTracedRunePlaceholderAuthority({
+                sourceActorUuid: sourceActor.uuid, targetActorUuid: bearerActor.uuid, applicationId,
+            }))?.ok);
+        }
+        if (!removed) return { ok: false, code: "trolistri-effect-removal-failed" };
+
+        const invocationId = foundry.utils.randomID();
+        await createTrolistriInvocationMessage({
+            sourceActor,
+            bearerActor,
+            record: getInvocationPresentationRecord(record, application),
+            placement,
+            applicationId,
+            invocation: { invocationId, sourceActorUuid: sourceActor.uuid, bearerActorUuid: bearerActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId, controllerUserId: requestingUserId, snapshot },
+        });
+        return { ok: true, invocationId };
+    } catch (error) {
+        console.error("Oleg's QoL | Trolistri invocation authority failed.", { sourceActorUuid, applicationId, placement, error });
+        return { ok: false, code: "trolistri-invocation-failed" };
+    } finally {
+        pendingTrolistriInvocations.delete(lockKey);
+    }
+}
+
+async function createTrolistriEmanationAuthority({ messageId, invocationId, requestingUserId }) {
+    if (!isRunesmithChangesEnabled() || !game.user?.isGM || game.users?.activeGM !== game.user ||
+        ![messageId, invocationId, requestingUserId].every((value) => typeof value === "string" && value)) {
+        return { ok: false, code: "invalid-trolistri-emanation" };
+    }
+    const message = game.messages?.get(messageId) ?? null;
+    const invocation = message?.flags?.[MODULE_ID]?.runesmithInvoke?.trolistri ?? null;
+    const requester = game.users?.get(requestingUserId) ?? null;
+    const [sourceActor, bearerActor, scene] = await Promise.all([
+        fromUuid(invocation?.sourceActorUuid ?? ""),
+        fromUuid(invocation?.bearerActorUuid ?? ""),
+        fromUuid(invocation?.snapshot?.sceneUuid ?? ""),
+    ]);
+    if (!message || !requester || invocation?.invocationId !== invocationId || invocation?.contentId !== TROLISTRI_CONTENT_ID ||
+        !isTrolistriInvocationSnapshot(invocation.snapshot) || !getRunesmithPrimaryClass(sourceActor) ||
+        bearerActor?.documentName !== "Actor" || scene?.documentName !== "Scene" ||
+        (!sourceActor.testUserPermission(requester, CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER) &&
+            !bearerActor.testUserPermission(requester, CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER))) {
+        return { ok: false, code: "invalid-trolistri-emanation" };
+    }
+    const gridSize = Number(scene.grid?.size);
+    const gridDistance = Number(scene.grid?.distance);
+    if (!Number.isFinite(gridSize) || gridSize <= 0 || !Number.isFinite(gridDistance) || gridDistance <= 0) {
+        return { ok: false, code: "invalid-trolistri-emanation" };
+    }
+    try {
+        const [region] = await scene.createEmbeddedDocuments("Region", [{
+            name: localizeModule("Runesmith.trolistriEmanationButton"),
+            color: "#5b8ecb",
+            elevation: { bottom: 0, top: 20, topInclusive: false },
+            restriction: { enabled: false, type: "move", priority: 0 },
+            attachment: { token: null },
+            ownership: { [requester.id]: CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER },
+            visibility: CONST.REGION_VISIBILITY.ALWAYS,
+            highlightMode: "shapes",
+            displayMeasurements: true,
+            hidden: false,
+            locked: false,
+            shapes: [{
+                type: "emanation",
+                base: { type: "token", x: invocation.snapshot.x, y: invocation.snapshot.y, width: invocation.snapshot.width, height: invocation.snapshot.height, shape: 4, hole: false },
+                radius: (15 * gridSize) / gridDistance,
+                hole: false,
+                gridBased: true,
+            }],
+            behaviors: [],
+            flags: { [MODULE_ID]: { trolistriEmanation: {
+                invocationId, sourceActorUuid: sourceActor.uuid, bearerActorUuid: bearerActor.uuid,
+                snapshot: foundry.utils.deepClone(invocation.snapshot),
+            } }, pf2e: { areaShape: "emanation", origin: { actor: bearerActor.uuid, traits: [] } } },
+        }]);
+        return region ? { ok: true, regionUuid: region.uuid } : { ok: false, code: "trolistri-region-failed" };
+    } catch (error) {
+        console.error("Oleg's QoL | Trolistri emanation creation failed.", { messageId, invocationId, error });
+        return { ok: false, code: "trolistri-region-failed" };
     }
 }
 
@@ -1816,6 +2263,69 @@ async function resolveEsvadirInvocationSaveAuthority({ invocationId, saveMessage
     } finally {
         pendingEsvadirDamage.delete(invocationId);
     }
+}
+
+function getOchyghollRecord(runeUuid = null) {
+    const record = runeRegistry.get(OCHYGHOLL_CONTENT_ID);
+    return record?.kind === "rune" && (!runeUuid || record.uuid === runeUuid) ? record : null;
+}
+
+function isOchyghollLinkedEffect(effect, { sourceActorUuid, applicationId, placement, bearerActorUuid }) {
+    const flags = placement === "etched"
+        ? effect?.flags?.[MODULE_ID]?.passiveRuneEffect
+        : effect?.flags?.[MODULE_ID]?.tracedRunePlaceholder;
+    return effect?.type === "effect" && flags?.contentId === OCHYGHOLL_CONTENT_ID &&
+        flags?.sourceActorUuid === sourceActorUuid && flags?.applicationId === applicationId &&
+        flags?.bearerActorUuid === bearerActorUuid;
+}
+
+async function invokeOchyghollAuthority({ sourceActorUuid, runeUuid, contentId, applicationId, placement, requestingUserId, tiDamageType = null }) {
+    if (!isRunesmithChangesEnabled() || !game.user?.isGM || game.users?.activeGM !== game.user ||
+        contentId !== OCHYGHOLL_CONTENT_ID || !["etched", "traced"].includes(placement) ||
+        ![sourceActorUuid, runeUuid, applicationId].every((value) => typeof value === "string" && value)) {
+        return { ok: false, code: "invalid-ochygholl-invocation" };
+    }
+    const lockKey = `${sourceActorUuid}:${placement}:${applicationId}`;
+    if (pendingOchyghollInvocations.has(lockKey)) return { ok: false, code: "ochygholl-invocation-busy" };
+    pendingOchyghollInvocations.add(lockKey);
+    try {
+        const sourceActor = await fromUuid(sourceActorUuid);
+        if (!getRunesmithPrimaryClass(sourceActor)) return { ok: false, code: "invalid-ochygholl-invocation" };
+        await runeRegistry.initialize();
+        const record = getOchyghollRecord(runeUuid);
+        const applications = sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.[placement];
+        const application = Array.isArray(applications) ? applications.find((entry) =>
+            entry?.applicationId === applicationId && entry?.contentId === OCHYGHOLL_CONTENT_ID) : null;
+        const normalized = (await getAvailableRunicApplications(sourceActor)).find((entry) =>
+            entry.applicationId === applicationId && entry.placement === placement && entry.rune?.uuid === record?.uuid);
+        const bearerActor = typeof application?.bearerActorUuid === "string" ? await fromUuid(application.bearerActorUuid) : null;
+        if (!record || !application || !normalized || bearerActor?.documentName !== "Actor" ||
+            ![...(bearerActor.items ?? [])].some((effect) => isOchyghollLinkedEffect(effect, { sourceActorUuid, applicationId, placement, bearerActorUuid: bearerActor.uuid }))) {
+            return { ok: false, code: "ochygholl-application-unavailable" };
+        }
+        const diacriticModifier = getAuthorityInvocationDiacriticModifier({ application, baseRune: record, applications, sourceActor, tiDamageType });
+        if (requiresInvocationDiacriticModifier(application) && !diacriticModifier) return { ok: false, code: "ochygholl-application-unavailable" };
+        let removed = false;
+        if (placement === "etched") {
+            const result = await removeEtchedRunesmithApplicationAndEffect({ actor: sourceActor, applicationId, force: true });
+            removed = Boolean(result?.ok && !(sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.etched ?? []).some((entry) => entry?.applicationId === applicationId));
+        } else {
+            const nextFlags = foundry.utils.deepClone(sourceActor.flags?.[MODULE_ID]?.runesmith ?? {});
+            nextFlags.applications = { ...(nextFlags.applications && typeof nextFlags.applications === "object" ? nextFlags.applications : {}), traced: applications.filter((entry) => entry?.applicationId !== applicationId) };
+            await sourceActor.update({ [`flags.${MODULE_ID}.runesmith`]: nextFlags }, { olegsQolRunesmithInvocation: "ochygholl", olegsQolOperationId: foundry.utils.randomID() });
+            removed = Boolean((await removeTracedRunePlaceholderAuthority({ sourceActorUuid, targetActorUuid: bearerActor.uuid, applicationId }))?.ok);
+        }
+        if (!removed) return { ok: false, code: "ochygholl-effect-removal-failed" };
+        const invocationId = foundry.utils.randomID();
+        await createOchyghollInvocationMessage({ sourceActor, record: getInvocationPresentationRecord(record, application), invocation: {
+            invocationId, sourceActorUuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId,
+            controllerUserId: requestingUserId, diacriticModifier,
+        }, placement });
+        return { ok: true, invocationId };
+    } catch (error) {
+        console.error("Oleg's QoL | Ochygholl invocation authority failed.", { sourceActorUuid, applicationId, placement, error });
+        return { ok: false, code: "ochygholl-invocation-failed" };
+    } finally { pendingOchyghollInvocations.delete(lockKey); }
 }
 
 async function invokeRanshuAuthority({ sourceActorUuid, runeUuid, contentId, applicationId, placement, requestingUserId, tiDamageType = null }) {
@@ -2841,6 +3351,397 @@ function replaceBaruielFrightenedReduction(condition, changes) {
     if (!Number.isInteger(oldValue) || oldValue <= 1 || requestedValue !== oldValue - 1 ||
         !hasActiveBaruielPassiveEffect(bearerActor) || !hasBaruielAllyWithinTenFeet(bearerActor)) return;
     setChangedConditionValue(changes, Math.max(oldValue - 2, 0));
+}
+
+function findTrolistriInvocationMarker(value, seen = new Set()) {
+    if (typeof value === "string") return value.startsWith(TROLISTRI_INVOCATION_OPTION_PREFIX) ? value : null;
+    if (!value || typeof value !== "object" || seen.has(value)) return null;
+    seen.add(value);
+    for (const entry of Array.isArray(value) ? value : Object.values(value)) {
+        const marker = findTrolistriInvocationMarker(entry, seen);
+        if (marker) return marker;
+    }
+    return null;
+}
+
+function getTrolistriInvocationIdFromSave(message) {
+    const marker = findTrolistriInvocationMarker(message?.rolls?.[0]?.options) ??
+        findTrolistriInvocationMarker(message?.flags?.pf2e?.context);
+    return marker?.slice(TROLISTRI_INVOCATION_OPTION_PREFIX.length) || null;
+}
+
+async function createTrolistriSlowedEffect({ targetActor, sourceActor, invocationId, value }) {
+    if (targetActor?.documentName !== "Actor" || sourceActor?.documentName !== "Actor" ||
+        ![1, 2].includes(value) || typeof invocationId !== "string" || !invocationId) return null;
+    const existing = [...(targetActor.items ?? [])].find((item) =>
+        item?.type === "effect" && item.flags?.[MODULE_ID]?.[TROLISTRI_SLOWED_FLAG]?.invocationId === invocationId &&
+        item.flags[MODULE_ID][TROLISTRI_SLOWED_FLAG].targetActorUuid === targetActor.uuid);
+    if (existing) return existing;
+    const slowed = await findPf2eSystemItem({
+        cacheKey: "condition-slowed", preferredCollections: ["pf2e.conditionitems"],
+        names: ["Slowed"], slugs: ["slowed"], types: ["condition"],
+    });
+    if (!slowed?.uuid) return null;
+    const [effect] = await targetActor.createEmbeddedDocuments("Item", [{
+        name: localizeModule("Runesmith.trolistriSlowedName", { value }), type: "effect", img: slowed.img,
+        system: {
+            description: { value: localizeModule("Runesmith.trolistriSlowedDescription", { value }), gm: "" },
+            rules: [{
+                key: "GrantItem", uuid: slowed.uuid, flag: TROLISTRI_SLOWED_FLAG, allowDuplicate: true,
+                alterations: [{ mode: "override", property: "badge-value", value }],
+                onDeleteActions: { grantee: "cascade", granter: "cascade" },
+            }],
+            slug: "trolistri-temporary-slowed", level: { value: 1 }, traits: { value: [], otherTags: [] },
+            duration: { value: 1, unit: "rounds", expiry: "turn-start", sustained: false }, tokenIcon: { show: false },
+            unidentified: false, fromSpell: false, badge: null,
+            // PF2e expires this one-round Effect on the affected creature's
+            // next turn, after Slowed has removed that turn's actions.
+            context: { origin: { actor: targetActor.uuid, token: null, item: null, spellcasting: null, rollOptions: [] } },
+        },
+        flags: { [MODULE_ID]: { [TROLISTRI_SLOWED_FLAG]: {
+            invocationId, sourceActorUuid: sourceActor.uuid, targetActorUuid: targetActor.uuid, value,
+        } } },
+    }]);
+    return effect ?? null;
+}
+
+async function createTrolistriInvocationImmunity({ targetActor, sourceActor, invocationId }) {
+    if (targetActor?.documentName !== "Actor" || sourceActor?.documentName !== "Actor" ||
+        typeof invocationId !== "string" || !invocationId) return null;
+    const existing = getTrolistriInvocationImmunity(targetActor, sourceActor.uuid);
+    if (existing) return existing;
+    const [effect] = await targetActor.createEmbeddedDocuments("Item", [{
+        name: localizeModule("Runesmith.trolistriImmunityName"), type: "effect", img: `modules/${MODULE_ID}/assets/trolistri-invocation-immunity.svg`,
+        system: {
+            description: { value: localizeModule("Runesmith.trolistriImmunityDescription"), gm: "" }, rules: [],
+            slug: "trolistri-invocation-immunity", level: { value: 1 }, traits: { value: [], otherTags: [] },
+            duration: { value: 1, unit: "hours", expiry: null, sustained: false }, tokenIcon: { show: false },
+            unidentified: false, fromSpell: false, badge: null,
+            context: { origin: { actor: sourceActor.uuid, token: null, item: null, spellcasting: null, rollOptions: [] } },
+        },
+        flags: { [MODULE_ID]: { [TROLISTRI_IMMUNITY_FLAG]: {
+            invocationId, sourceActorUuid: sourceActor.uuid, targetActorUuid: targetActor.uuid, contentId: TROLISTRI_CONTENT_ID,
+        } } },
+    }]);
+    return effect ?? null;
+}
+
+async function resolveTrolistriInvocationSaveAuthority({ invocationId, saveMessageId, requestingUserId }) {
+    if (!isRunesmithChangesEnabled() || !game.user?.isGM || game.users?.activeGM !== game.user ||
+        ![invocationId, saveMessageId, requestingUserId].every((value) => typeof value === "string" && value)) {
+        return { ok: false, code: "invalid-trolistri-save-result" };
+    }
+    const lockKey = `${invocationId}:${saveMessageId}`;
+    if (pendingTrolistriSaveResolutions.has(lockKey)) return { ok: true, pending: true };
+    pendingTrolistriSaveResolutions.add(lockKey);
+    try {
+        const saveMessage = game.messages?.get(saveMessageId) ?? null;
+        const invocationMessage = game.messages?.contents?.find((entry) =>
+            entry?.flags?.[MODULE_ID]?.[TROLISTRI_INVOCATION_FLAG]?.invocationId === invocationId) ?? null;
+        const invocation = invocationMessage?.flags?.[MODULE_ID]?.[TROLISTRI_INVOCATION_FLAG] ?? null;
+        const context = saveMessage?.flags?.pf2e?.context ?? null;
+        const isWill = collectEsvadirStructuredStrings(context).some((entry) => entry === "will" || entry.endsWith(":will"));
+        const requestingUser = game.users?.get(requestingUserId) ?? null;
+        const [sourceActor, targetActor] = await Promise.all([
+            fromUuid(invocation?.sourceActorUuid ?? ""), fromUuid(getMessageSpeakerActor(saveMessage)?.uuid ?? ""),
+        ]);
+        if (!invocation || invocation.contentId !== TROLISTRI_CONTENT_ID || !getRunesmithPrimaryClass(sourceActor) ||
+            !getTrolistriInvocationData(sourceActor) || !targetActor?.getStatistic?.("will")?.roll ||
+            !requestingUser || !targetActor.testUserPermission(requestingUser, CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER) ||
+            getTrolistriInvocationIdFromSave(saveMessage) !== invocationId || context?.type !== "saving-throw" || !isWill) {
+            return { ok: false, code: "invalid-trolistri-save-result" };
+        }
+        // A stale manual roll may arrive after an earlier result added the
+        // source-linked immunity. It is a safe no-op and never alters another source's effects.
+        if (getTrolistriInvocationImmunity(targetActor, sourceActor.uuid)) return { ok: true, immune: true };
+        const outcome = degreeOfSuccessStringFromRoll(saveMessage?.rolls?.[0]);
+        if (!outcome) return { ok: false, code: "invalid-trolistri-save-result" };
+        const value = outcome === "failure" ? 1 : outcome === "criticalFailure" ? 2 : 0;
+        const slowed = value ? await createTrolistriSlowedEffect({ targetActor, sourceActor, invocationId, value }) : null;
+        if (value && !slowed) return { ok: false, code: "trolistri-slowed-failed" };
+        const immunity = await createTrolistriInvocationImmunity({ targetActor, sourceActor, invocationId });
+        if (immunity) return { ok: true, outcome, value };
+        if (value && slowed?.flags?.[MODULE_ID]?.[TROLISTRI_SLOWED_FLAG]?.invocationId === invocationId) await slowed.delete();
+        return { ok: false, code: "trolistri-immunity-failed" };
+    } catch (error) {
+        console.error("Oleg's QoL | Trolistri save resolution failed.", { invocationId, saveMessageId, error });
+        return { ok: false, code: "trolistri-save-resolution-failed" };
+    } finally {
+        pendingTrolistriSaveResolutions.delete(lockKey);
+    }
+}
+
+function getRovanInvocationSnapshot(bearerToken) {
+    const scene = bearerToken?.parent ?? null;
+    if (bearerToken?.documentName !== "Token" || scene?.documentName !== "Scene") return null;
+    const { x, y, width, height } = bearerToken;
+    return [x, y, width, height].every(Number.isFinite) && width > 0 && height > 0
+        ? { sceneUuid: scene.uuid, x, y, width, height }
+        : null;
+}
+
+function isRovanInvocationSnapshot(snapshot) {
+    return typeof snapshot?.sceneUuid === "string" && snapshot.sceneUuid &&
+        [snapshot.x, snapshot.y, snapshot.width, snapshot.height].every(Number.isFinite) &&
+        snapshot.width > 0 && snapshot.height > 0;
+}
+
+function hasLinkedRovanPassiveEffect({ bearerActor, sourceActor, applicationId, placement }) {
+    return [...(bearerActor?.items ?? [])].some((item) => {
+        const flags = placement === "etched"
+            ? item?.flags?.[MODULE_ID]?.passiveRuneEffect
+            : item?.flags?.[MODULE_ID]?.tracedRunePlaceholder;
+        return item?.type === "effect" && flags?.applicationId === applicationId &&
+            flags.contentId === ROVAN_CONTENT_ID && flags.sourceActorUuid === sourceActor?.uuid &&
+            flags.bearerActorUuid === bearerActor?.uuid;
+    });
+}
+
+async function createRovanDifficultTerrainRegion({ bearerToken, sourceActor, invocationId }) {
+    const snapshot = getRovanInvocationSnapshot(bearerToken);
+    const scene = bearerToken?.parent ?? null;
+    const gridSize = Number(scene?.grid?.size);
+    const gridDistance = Number(scene?.grid?.distance);
+    if (!snapshot || scene?.documentName !== "Scene" || !Number.isFinite(gridSize) || gridSize <= 0 ||
+        !Number.isFinite(gridDistance) || gridDistance <= 0) return null;
+    const [region] = await scene.createEmbeddedDocuments("Region", [{
+        name: localizeModule("Runesmith.rovanDifficultTerrainRegion"),
+        color: "#7b684d",
+        elevation: { bottom: 0, top: 20, topInclusive: false },
+        restriction: { enabled: false, type: "move", priority: 0 },
+        attachment: { token: null },
+        visibility: CONST.REGION_VISIBILITY.ALWAYS,
+        highlightMode: "coverage",
+        displayMeasurements: true,
+        hidden: false,
+        locked: false,
+        shapes: [{
+            type: "emanation",
+            base: { type: "token", x: snapshot.x, y: snapshot.y, width: snapshot.width, height: snapshot.height, shape: 4, hole: false },
+            radius: (10 * gridSize) / gridDistance,
+            hole: false,
+            gridBased: true,
+        }],
+        // Foundry V14's native movement-cost behavior is a permanent static
+        // ground-terrain snapshot. Flying is intentionally unaffected.
+        behaviors: [{
+            name: localizeModule("Runesmith.rovanDifficultTerrainRegion"),
+            type: "modifyMovementCost",
+            system: { difficulties: { walk: 2, fly: 1, swim: 1, burrow: 1, deploy: 1, travel: 1 } },
+            disabled: false,
+        }],
+        flags: { [MODULE_ID]: { [ROVAN_REGION_FLAG]: {
+            invocationId,
+            sourceActorUuid: sourceActor.uuid,
+            bearerActorUuid: bearerToken.actor?.uuid ?? null,
+            snapshot,
+        } }, pf2e: { areaShape: "emanation", origin: { actor: bearerToken.actor?.uuid ?? null, traits: ["earth"] } } },
+    }]);
+    return region ?? null;
+}
+
+async function invokeRovanAuthority({ sourceActorUuid, runeUuid, contentId, applicationId, placement, bearerTokenUuid, requestingUserId }) {
+    if (!isRunesmithChangesEnabled() || !game.user?.isGM || game.users?.activeGM !== game.user ||
+        contentId !== ROVAN_CONTENT_ID || !["etched", "traced"].includes(placement) ||
+        ![sourceActorUuid, runeUuid, applicationId, bearerTokenUuid].every((value) => typeof value === "string" && value)) {
+        return { ok: false, code: "invalid-rovan-invocation" };
+    }
+    const lockKey = `${sourceActorUuid}:${placement}:${applicationId}`;
+    if (pendingRovanInvocations.has(lockKey)) return { ok: false, code: "rovan-invocation-busy" };
+    pendingRovanInvocations.add(lockKey);
+    try {
+        const [sourceActor, bearerToken] = await Promise.all([fromUuid(sourceActorUuid), fromUuid(bearerTokenUuid)]);
+        if (!getRunesmithPrimaryClass(sourceActor) || bearerToken?.documentName !== "Token") return { ok: false, code: "invalid-rovan-invocation" };
+        await runeRegistry.initialize();
+        const record = runeRegistry.get(ROVAN_CONTENT_ID);
+        const applications = sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.[placement];
+        const application = Array.isArray(applications)
+            ? applications.find((entry) => entry?.applicationId === applicationId && entry?.contentId === ROVAN_CONTENT_ID)
+            : null;
+        const normalized = (await getAvailableRunicApplications(sourceActor)).find((entry) =>
+            entry.applicationId === applicationId && entry.placement === placement && entry.rune?.uuid === runeUuid
+        );
+        const bearerActor = await fromUuid(application?.bearerActorUuid ?? "");
+        if (record?.uuid !== runeUuid || !application || !normalized || application.targetKind !== "creature" ||
+            application.targetUuid !== bearerActor?.uuid || bearerActor?.documentName !== "Actor" ||
+            bearerToken.actor?.uuid !== bearerActor.uuid || !getRovanInvocationSnapshot(bearerToken) ||
+            !hasLinkedRovanPassiveEffect({ bearerActor, sourceActor, applicationId, placement })) {
+            return { ok: false, code: "rovan-application-unavailable" };
+        }
+        const invocationId = foundry.utils.randomID();
+        const region = await createRovanDifficultTerrainRegion({ bearerToken, sourceActor, invocationId });
+        if (!region) return { ok: false, code: "rovan-region-unavailable" };
+        let removed = false;
+        if (placement === "etched") {
+            const result = await removeEtchedRunesmithApplicationAndEffect({ actor: sourceActor, applicationId, force: true });
+            removed = Boolean(result?.ok && !(sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.etched ?? [])
+                .some((entry) => entry?.applicationId === applicationId));
+        } else {
+            const nextFlags = foundry.utils.deepClone(sourceActor.flags?.[MODULE_ID]?.runesmith ?? {});
+            nextFlags.applications = {
+                ...(nextFlags.applications && typeof nextFlags.applications === "object" ? nextFlags.applications : {}),
+                traced: applications.filter((entry) => entry?.applicationId !== applicationId),
+            };
+            await sourceActor.update({ [`flags.${MODULE_ID}.runesmith`]: nextFlags }, {
+                olegsQolRunesmithInvocation: "rovan", olegsQolOperationId: foundry.utils.randomID(),
+            });
+            removed = Boolean((await removeTracedRunePlaceholderAuthority({
+                sourceActorUuid: sourceActor.uuid, targetActorUuid: bearerActor.uuid, applicationId,
+            }))?.ok);
+        }
+        if (!removed) {
+            await region.parent.deleteEmbeddedDocuments("Region", [region.id]);
+            return { ok: false, code: "rovan-effect-removal-failed" };
+        }
+        await createRovanInvocationMessage({
+            sourceActor,
+            bearerActor,
+            record: getInvocationPresentationRecord(record, application),
+            placement,
+            applicationId,
+            invocation: { invocationId, sourceActorUuid: sourceActor.uuid, bearerActorUuid: bearerActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId, controllerUserId: requestingUserId, regionUuid: region.uuid, snapshot: getRovanInvocationSnapshot(bearerToken) },
+        });
+        return { ok: true, invocationId, regionUuid: region.uuid };
+    } catch (error) {
+        console.error("Oleg's QoL | Rovan invocation authority failed.", { sourceActorUuid, applicationId, placement, error });
+        return { ok: false, code: "rovan-invocation-failed" };
+    } finally {
+        pendingRovanInvocations.delete(lockKey);
+    }
+}
+
+function getRovanInvocationImmunity(targetActor, sourceActorUuid) {
+    return [...(targetActor?.items ?? [])].find((item) => item?.type === "effect" &&
+        item.flags?.[MODULE_ID]?.[ROVAN_IMMUNITY_FLAG]?.sourceActorUuid === sourceActorUuid &&
+        item.flags[MODULE_ID][ROVAN_IMMUNITY_FLAG].contentId === ROVAN_CONTENT_ID) ?? null;
+}
+
+async function getRovanConditionTemplates(...slugs) {
+    const names = { slowed: "Slowed", restrained: "Restrained", blinded: "Blinded", petrified: "Petrified" };
+    const templates = await Promise.all(slugs.map((slug) => findPf2eSystemItem({
+        cacheKey: `condition-${slug}`, preferredCollections: ["pf2e.conditionitems"], names: [names[slug]], slugs: [slug], types: ["condition"],
+    })));
+    return templates.every((template) => template?.uuid) ? templates : null;
+}
+
+function rovanEffectContext(sourceActor, originActor) {
+    return { origin: { actor: originActor.uuid, token: null, item: null, spellcasting: null, rollOptions: [] } };
+}
+
+async function createRovanSlowedEffect({ targetActor, sourceActor, invocationId, value }) {
+    if (targetActor?.documentName !== "Actor" || sourceActor?.documentName !== "Actor" || ![1, 2].includes(value)) return null;
+    const existing = [...(targetActor.items ?? [])].find((item) => item?.type === "effect" &&
+        item.flags?.[MODULE_ID]?.[ROVAN_SLOWED_FLAG]?.invocationId === invocationId);
+    if (existing) return existing;
+    const [slowed] = await getRovanConditionTemplates("slowed") ?? [];
+    if (!slowed?.uuid) return null;
+    const [effect] = await targetActor.createEmbeddedDocuments("Item", [{
+        name: localizeModule("Runesmith.rovanSlowedName", { value }), type: "effect", img: slowed.img,
+        system: {
+            description: { value: localizeModule("Runesmith.rovanSlowedDescription", { value }), gm: "" },
+            rules: [{ key: "GrantItem", uuid: slowed.uuid, flag: ROVAN_SLOWED_FLAG, allowDuplicate: true,
+                alterations: [{ mode: "override", property: "badge-value", value }], onDeleteActions: { grantee: "cascade", granter: "cascade" } }],
+            slug: "rovan-temporary-slowed", level: { value: 17 }, traits: { value: ["earth"], otherTags: [] },
+            duration: { value: 1, unit: "rounds", expiry: "turn-start", sustained: false }, tokenIcon: { show: false },
+            unidentified: false, fromSpell: false, badge: null, context: rovanEffectContext(sourceActor, targetActor),
+        },
+        flags: { [MODULE_ID]: { [ROVAN_SLOWED_FLAG]: { invocationId, sourceActorUuid: sourceActor.uuid, targetActorUuid: targetActor.uuid, value } } },
+    }]);
+    return effect ?? null;
+}
+
+async function createRovanEntombedEffect({ targetActor, sourceActor, invocationId }) {
+    if (targetActor?.documentName !== "Actor" || sourceActor?.documentName !== "Actor") return null;
+    const existing = [...(targetActor.items ?? [])].find((item) => item?.type === "effect" &&
+        item.flags?.[MODULE_ID]?.[ROVAN_ENTOMBED_FLAG]?.invocationId === invocationId);
+    if (existing) return existing;
+    const templates = await getRovanConditionTemplates("restrained", "blinded", "slowed");
+    if (!templates) return null;
+    const [restrained, blinded, slowed] = templates;
+    const [effect] = await targetActor.createEmbeddedDocuments("Item", [{
+        name: localizeModule("Runesmith.rovanEntombedName"), type: "effect", img: restrained.img,
+        system: {
+            description: { value: localizeModule("Runesmith.rovanEntombedDescription"), gm: "" },
+            rules: [
+                { key: "GrantItem", uuid: restrained.uuid, flag: "rovanEntombedRestrained", allowDuplicate: true, onDeleteActions: { grantee: "cascade", granter: "cascade" } },
+                { key: "GrantItem", uuid: blinded.uuid, flag: "rovanEntombedBlinded", allowDuplicate: true, onDeleteActions: { grantee: "cascade", granter: "cascade" } },
+                { key: "GrantItem", uuid: slowed.uuid, flag: "rovanEntombedSlowed", allowDuplicate: true, alterations: [{ mode: "override", property: "badge-value", value: 2 }], onDeleteActions: { grantee: "cascade", granter: "cascade" } },
+            ],
+            slug: "rovan-entombed", level: { value: 17 }, traits: { value: ["earth"], otherTags: [] },
+            duration: { value: 3, unit: "rounds", expiry: "turn-start", sustained: false }, tokenIcon: { show: true },
+            unidentified: false, fromSpell: false, badge: null, context: rovanEffectContext(sourceActor, targetActor),
+        },
+        flags: { [MODULE_ID]: { [ROVAN_ENTOMBED_FLAG]: { invocationId, sourceActorUuid: sourceActor.uuid, targetActorUuid: targetActor.uuid, contentId: ROVAN_CONTENT_ID } } },
+    }]);
+    return effect ?? null;
+}
+
+async function createRovanInvocationImmunity({ targetActor, sourceActor }) {
+    const existing = getRovanInvocationImmunity(targetActor, sourceActor?.uuid);
+    if (existing) return existing;
+    const [effect] = await targetActor.createEmbeddedDocuments("Item", [{
+        name: localizeModule("Runesmith.rovanImmunityName"), type: "effect", img: "systems/pf2e/icons/conditions/immune.webp",
+        system: {
+            description: { value: localizeModule("Runesmith.rovanImmunityDescription"), gm: "" }, rules: [],
+            slug: "rovan-invocation-immunity", level: { value: 17 }, traits: { value: ["earth"], otherTags: [] },
+            duration: { value: 24, unit: "hours", expiry: null, sustained: false }, tokenIcon: { show: false },
+            unidentified: false, fromSpell: false, badge: null, context: rovanEffectContext(sourceActor, targetActor),
+        },
+        flags: { [MODULE_ID]: { [ROVAN_IMMUNITY_FLAG]: { sourceActorUuid: sourceActor.uuid, targetActorUuid: targetActor.uuid, contentId: ROVAN_CONTENT_ID } } },
+    }]);
+    return effect ?? null;
+}
+
+function adjustRovanIncapacitationOutcome(outcome, targetActor) {
+    const degree = { criticalFailure: 0, failure: 1, success: 2, criticalSuccess: 3 }[outcome];
+    return Number(targetActor?.level) > 17 && Number.isInteger(degree)
+        ? ["criticalFailure", "failure", "success", "criticalSuccess"][Math.min(degree + 1, 3)]
+        : outcome;
+}
+
+async function resolveRovanInvocationSaveAuthority({ invocationId, saveMessageId, requestingUserId }) {
+    if (!isRunesmithChangesEnabled() || !game.user?.isGM || game.users?.activeGM !== game.user ||
+        ![invocationId, saveMessageId, requestingUserId].every((value) => typeof value === "string" && value)) return { ok: false, code: "invalid-rovan-save-result" };
+    const saveMessage = game.messages?.get(saveMessageId) ?? null;
+    const invocationMessage = game.messages?.contents?.find((entry) => entry?.flags?.[MODULE_ID]?.[ROVAN_INVOCATION_FLAG]?.invocationId === invocationId) ?? null;
+    const invocation = invocationMessage?.flags?.[MODULE_ID]?.[ROVAN_INVOCATION_FLAG] ?? null;
+    const context = saveMessage?.flags?.pf2e?.context ?? null;
+    const isFortitude = collectEsvadirStructuredStrings(context).some((entry) => entry === "fortitude" || entry.endsWith(":fortitude"));
+    const [sourceActor, targetActor] = await Promise.all([
+        fromUuid(invocation?.sourceActorUuid ?? ""), fromUuid(getMessageSpeakerActor(saveMessage)?.uuid ?? ""),
+    ]);
+    const requester = game.users?.get(requestingUserId) ?? null;
+    if (!invocation || invocation.contentId !== ROVAN_CONTENT_ID || !getRunesmithPrimaryClass(sourceActor) ||
+        !targetActor?.getStatistic?.("fortitude")?.roll || !requester ||
+        !targetActor.testUserPermission(requester, CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER) ||
+        getRovanInvocationIdFromSave(saveMessage) !== invocationId || context?.type !== "saving-throw" || !isFortitude ||
+        getMessageSpeakerActor(saveMessage)?.uuid !== targetActor.uuid) return { ok: false, code: "invalid-rovan-save-result" };
+    const lockKey = `${invocationId}:${targetActor.uuid}`;
+    if (pendingRovanSaveResolutions.has(lockKey)) return { ok: true, pending: true };
+    pendingRovanSaveResolutions.add(lockKey);
+    try {
+        if (getRovanInvocationImmunity(targetActor, sourceActor.uuid)) return { ok: true, immune: true };
+        const rolledOutcome = degreeOfSuccessStringFromRoll(saveMessage?.rolls?.[0]);
+        if (!rolledOutcome) return { ok: false, code: "invalid-rovan-save-result" };
+        // Statistic#roll cannot receive the invocation's level separately from
+        // its origin Actor. Rovan is a level-17 non-spell incapacitation effect,
+        // so adjust only the resolved degree, never the recorded roll.
+        const outcome = adjustRovanIncapacitationOutcome(rolledOutcome, targetActor);
+        let applied = null;
+        if (outcome === "success") applied = await createRovanSlowedEffect({ targetActor, sourceActor, invocationId, value: 1 });
+        else if (outcome === "failure") applied = await createRovanSlowedEffect({ targetActor, sourceActor, invocationId, value: 2 });
+        else if (outcome === "criticalFailure") applied = await createRovanEntombedEffect({ targetActor, sourceActor, invocationId });
+        if (["success", "failure", "criticalFailure"].includes(outcome) && !applied) return { ok: false, code: "rovan-condition-failed" };
+        const immunity = await createRovanInvocationImmunity({ targetActor, sourceActor });
+        if (immunity) return { ok: true, outcome, rolledOutcome };
+        if (applied?.flags?.[MODULE_ID] && (outcome === "criticalFailure" || applied.flags[MODULE_ID][ROVAN_SLOWED_FLAG]?.invocationId === invocationId)) await applied.delete();
+        return { ok: false, code: "rovan-immunity-failed" };
+    } catch (error) {
+        console.error("Oleg's QoL | Rovan save resolution failed.", { invocationId, saveMessageId, error });
+        return { ok: false, code: "rovan-save-resolution-failed" };
+    } finally {
+        pendingRovanSaveResolutions.delete(lockKey);
+    }
 }
 
 function getUlgatusPassiveFlags(effect) {
@@ -4552,6 +5453,144 @@ async function resolveThullaxInvocationSaveAuthority({ invocationId, saveMessage
     } finally { pendingThullaxSaveResolutions.delete(invocationId); }
 }
 
+function getOchyghollApplication(sourceActor, placement, applicationId) {
+    const applications = sourceActor?.flags?.[MODULE_ID]?.runesmith?.applications?.[placement];
+    return Array.isArray(applications) ? applications.find((entry) => entry?.applicationId === applicationId && entry?.contentId === OCHYGHOLL_CONTENT_ID) ?? null : null;
+}
+
+function getOchyghollAffectedReferences(actor) {
+    if (actor?.documentName !== "Actor") return [];
+    const references = [];
+    for (const effect of actor.items ?? []) {
+        const passive = effect?.flags?.[MODULE_ID]?.passiveRuneEffect;
+        const traced = effect?.flags?.[MODULE_ID]?.tracedRunePlaceholder;
+        const adjacent = effect?.flags?.[MODULE_ID]?.[OCHYGHOLL_ADJACENT_EFFECT_FLAG];
+        const application = passive?.contentId === OCHYGHOLL_CONTENT_ID ? { ...passive, placement: "etched" }
+            : traced?.contentId === OCHYGHOLL_CONTENT_ID ? { ...traced, placement: "traced" } : null;
+        if (application?.sourceActorUuid && application.applicationId && application.bearerActorUuid === actor.uuid) {
+            references.push({ sourceActorUuid: application.sourceActorUuid, applicationId: application.applicationId, placement: application.placement, bearerActorUuid: actor.uuid, effect, temporary: false });
+        }
+        if (adjacent?.sourceActorUuid && adjacent?.applicationId && ["etched", "traced"].includes(adjacent?.placement) && adjacent?.recipientActorUuid === actor.uuid) {
+            references.push({ sourceActorUuid: adjacent.sourceActorUuid, applicationId: adjacent.applicationId, placement: adjacent.placement, bearerActorUuid: adjacent.bearerActorUuid, effect, temporary: true });
+        }
+    }
+    return references;
+}
+
+async function validateOchyghollReference(actor, reference) {
+    const sourceActor = await fromUuid(reference?.sourceActorUuid);
+    const application = getOchyghollApplication(sourceActor, reference?.placement, reference?.applicationId);
+    const bearerActor = typeof application?.bearerActorUuid === "string" ? await fromUuid(application.bearerActorUuid) : null;
+    if (!getRunesmithPrimaryClass(sourceActor) || bearerActor?.documentName !== "Actor" ||
+        ![...(bearerActor.items ?? [])].some((effect) => isOchyghollLinkedEffect(effect, {
+            sourceActorUuid: sourceActor.uuid, applicationId: application.applicationId, placement: reference.placement, bearerActorUuid: bearerActor.uuid,
+        }))) return null;
+    if (reference.temporary && reference.effect?.parent?.uuid !== actor.uuid) return null;
+    return { sourceActor, application, bearerActor };
+}
+
+function getCurrentOchyghollCombat(actor) {
+    const combat = game.combat ?? game.combats?.active ?? null;
+    if (!combat?.started || combat.active === false || !Number.isInteger(Number(combat.round))) return null;
+    const combatant = [...(combat.combatants ?? [])].find((entry) => entry?.actor?.uuid === actor?.uuid) ?? null;
+    return combatant ? { combat, combatant, round: Number(combat.round) } : null;
+}
+
+async function writeOchyghollTriggerState({ sourceActor, placement, applicationId, actorUuid, combatId, round, state }) {
+    const flags = foundry.utils.deepClone(sourceActor.flags?.[MODULE_ID]?.runesmith ?? {});
+    const applications = flags?.applications?.[placement];
+    if (!Array.isArray(applications)) return false;
+    const index = applications.findIndex((entry) => entry?.applicationId === applicationId && entry?.contentId === OCHYGHOLL_CONTENT_ID);
+    if (index < 0) return false;
+    const application = applications[index];
+    const triggers = application.ochyghollTriggers && typeof application.ochyghollTriggers === "object" ? { ...application.ochyghollTriggers } : {};
+    if (state) triggers[actorUuid] = { combatId, round };
+    else delete triggers[actorUuid];
+    applications[index] = { ...application, ochyghollTriggers: triggers };
+    flags.applications = { ...(flags.applications ?? {}), [placement]: applications };
+    await sourceActor.update({ [`flags.${MODULE_ID}.runesmith`]: flags }, { olegsQolRunesmithOchyghollTrigger: true, olegsQolOperationId: foundry.utils.randomID() });
+    return true;
+}
+
+async function createOchyghollAdjacentEffectAuthority({ sourceActorUuid, applicationId, placement, targetActorUuid, combatId, round, turn, combatantId, requestingUserId }) {
+    if (!isRunesmithChangesEnabled() || !game.user?.isGM || game.users?.activeGM !== game.user || !isActiveGameMasterUser(requestingUserId) ||
+        ![sourceActorUuid, applicationId, targetActorUuid, combatId, combatantId].every((value) => typeof value === "string" && value) || !["etched", "traced"].includes(placement) || !Number.isInteger(round) || !Number.isInteger(turn)) return { ok: false, code: "invalid-ochygholl-adjacent" };
+    const combat = game.combats?.get(combatId);
+    const combatant = combat?.combatant ?? combat?.turns?.[combat?.turn] ?? null;
+    if (!combat?.started || combat.active === false || combat.round !== round || combat.turn !== turn || combatant?.id !== combatantId || combatant.actor?.uuid !== targetActorUuid) return { ok: false, code: "stale-ochygholl-adjacent" };
+    const sourceActor = await fromUuid(sourceActorUuid);
+    const application = getOchyghollApplication(sourceActor, placement, applicationId);
+    const bearerActor = typeof application?.bearerActorUuid === "string" ? await fromUuid(application.bearerActorUuid) : null;
+    const targetActor = await fromUuid(targetActorUuid);
+    if (!getRunesmithPrimaryClass(sourceActor) || bearerActor?.documentName !== "Actor" || targetActor?.documentName !== "Actor" ||
+        ![...(bearerActor.items ?? [])].some((effect) => isOchyghollLinkedEffect(effect, { sourceActorUuid, applicationId, placement, bearerActorUuid: bearerActor.uuid }))) return { ok: false, code: "ochygholl-adjacent-unavailable" };
+    const bearerTokens = (canvas.tokens?.placeables ?? []).filter((token) => token?.actor?.uuid === bearerActor.uuid && token?.document?.parent?.id === canvas.scene?.id);
+    const targetTokens = (canvas.tokens?.placeables ?? []).filter((token) => token?.actor?.uuid === targetActor.uuid && token?.document?.parent?.id === canvas.scene?.id);
+    const adjacent = targetActor.isAllyOf?.(bearerActor) && bearerTokens.some((bearerToken) => targetTokens.some((targetToken) => typeof bearerToken.distanceTo === "function" && Number(bearerToken.distanceTo(targetToken)) <= 5));
+    if (!adjacent) return { ok: false, code: "ochygholl-not-adjacent" };
+    const current = [...(targetActor.items ?? [])].find((effect) => effect?.flags?.[MODULE_ID]?.[OCHYGHOLL_ADJACENT_EFFECT_FLAG]?.sourceActorUuid === sourceActorUuid && effect.flags[MODULE_ID][OCHYGHOLL_ADJACENT_EFFECT_FLAG].applicationId === applicationId && effect.flags[MODULE_ID][OCHYGHOLL_ADJACENT_EFFECT_FLAG].combatId === combatId && effect.flags[MODULE_ID][OCHYGHOLL_ADJACENT_EFFECT_FLAG].round === round);
+    if (current) return { ok: true, duplicate: true };
+    await targetActor.createEmbeddedDocuments("Item", [{
+        name: localizeModule("Runesmith.ochyghollAdjacentEffectName"), type: "effect", img: "systems/pf2e/icons/conditions/doomed.webp",
+        system: { description: { value: localizeModule("Runesmith.ochyghollAdjacentEffectDescription"), gm: "" }, rules: [{ key: "GrantItem", uuid: PF2E_DOOMED_CONDITION_UUID, flag: "ochyghollDoomed", allowDuplicate: true, alterations: [{ mode: "override", property: "badge-value", value: 1 }], onDeleteActions: { grantee: "cascade", granter: "cascade" } }], slug: "ochygholl-adjacent-doomed", level: { value: 1 }, traits: { value: [], otherTags: [] }, duration: { value: 1, unit: "rounds", expiry: "turn-start", sustained: false }, tokenIcon: { show: true }, unidentified: false, fromSpell: false, badge: null, context: { origin: { actor: targetActor.uuid, token: null, item: null, spellcasting: null, rollOptions: [] } } },
+        flags: { [MODULE_ID]: { [OCHYGHOLL_ADJACENT_EFFECT_FLAG]: { sourceActorUuid, applicationId, placement, bearerActorUuid: bearerActor.uuid, recipientActorUuid: targetActor.uuid, combatId, round } } },
+    }]);
+    return { ok: true };
+}
+
+async function postOchyghollTurnReminderAuthority({ sourceActorUuid, applicationId, placement, targetActorUuid, combatId, round, turn, combatantId, reminderKey, requestingUserId }) {
+    if (!isRunesmithChangesEnabled() || !game.user?.isGM || game.users?.activeGM !== game.user || !isActiveGameMasterUser(requestingUserId) || ![sourceActorUuid, applicationId, targetActorUuid, combatId, combatantId, reminderKey].every((value) => typeof value === "string" && value) || !Number.isInteger(round) || !Number.isInteger(turn)) return { ok: false, code: "invalid-ochygholl-reminder" };
+    const combat = game.combats?.get(combatId);
+    const combatant = combat?.combatant ?? combat?.turns?.[combat?.turn] ?? null;
+    if (!combat?.started || combat.active === false || combat.round !== round || combat.turn !== turn || combatant?.id !== combatantId || combatant.actor?.uuid !== targetActorUuid) return { ok: false, code: "stale-ochygholl-reminder" };
+    if (game.messages?.contents?.some((message) => message?.flags?.[MODULE_ID]?.[OCHYGHOLL_REMINDER_FLAG]?.reminderKey === reminderKey)) return { ok: true, duplicate: true };
+    const targetActor = await fromUuid(targetActorUuid);
+    const reference = getOchyghollAffectedReferences(targetActor).find((entry) => entry.sourceActorUuid === sourceActorUuid && entry.applicationId === applicationId && entry.placement === placement);
+    const validated = reference ? await validateOchyghollReference(targetActor, reference) : null;
+    const consumed = validated?.application?.ochyghollTriggers?.[targetActorUuid];
+    if (!validated || (consumed?.combatId === combatId && Number(consumed?.round) === round)) return { ok: false, code: "ochygholl-reminder-unavailable" };
+    await ChatMessage.create({ speaker: ChatMessage.getSpeaker({ actor: targetActor }), content: `<article class="olegs-qol-esvadir-invocation"><p>${escapeHtml(localizeModule("Runesmith.ochyghollTurnReminder"))}</p></article>`, flags: { [MODULE_ID]: { [OCHYGHOLL_REMINDER_FLAG]: { reminderKey, sourceActorUuid, applicationId, placement, targetActorUuid, combatId, round, turn, combatantId } } } });
+    return { ok: true };
+}
+
+async function applyOchyghollTriggerAuthority({ messageId, requestingUserId }) {
+    if (!isRunesmithChangesEnabled() || !game.user?.isGM || game.users?.activeGM !== game.user || typeof messageId !== "string" || !messageId) return { ok: false, code: "invalid-ochygholl-trigger" };
+    const message = game.messages?.get(messageId);
+    const context = message?.flags?.pf2e?.context;
+    if (!message?.isCheckRoll || !["attack-roll", "skill-check"].includes(context?.type) || (requestingUserId && message.author?.id !== requestingUserId)) return { ok: false, code: "ineligible-ochygholl-roll" };
+    const actor = getMessageSpeakerActor(message);
+    const combatState = getCurrentOchyghollCombat(actor);
+    if (!combatState) return { ok: true, skipped: "outside-combat" };
+    let applied = 0;
+    for (const reference of getOchyghollAffectedReferences(actor)) {
+        const lockKey = `${reference.sourceActorUuid}:${reference.placement}:${reference.applicationId}:${actor.uuid}:${combatState.combat.id}:${combatState.round}`;
+        if (pendingOchyghollTriggers.has(lockKey)) continue;
+        pendingOchyghollTriggers.add(lockKey);
+        try {
+            const validated = await validateOchyghollReference(actor, reference);
+            const consumed = validated?.application?.ochyghollTriggers?.[actor.uuid];
+            if (!validated || (consumed?.combatId === combatState.combat.id && Number(consumed?.round) === combatState.round)) continue;
+            if (!await writeOchyghollTriggerState({ sourceActor: validated.sourceActor, placement: reference.placement, applicationId: reference.applicationId, actorUuid: actor.uuid, combatId: combatState.combat.id, round: combatState.round, state: true })) continue;
+            try {
+                const DamageRollClass = game.pf2e?.DamageRoll ?? CONFIG.Dice?.rolls?.find?.((RollClass) => RollClass.name === "DamageRoll") ?? null;
+                if (typeof DamageRollClass !== "function") throw new Error("PF2e DamageRoll is unavailable.");
+                const roll = await new DamageRollClass("10[mental]").evaluate();
+                const damageData = { damage: roll, token: null, item: null, rollOptions: new Set(["item:type:effect", "origin:action:slug:ochygholl"]), skipIWR: false, shieldBlockRequest: false, breakdown: ["Ochygholl mental damage"], notes: [], outcome: null, final: false };
+                if (typeof originalApplyDamage === "function") await originalApplyDamage.call(actor, damageData);
+                else if (typeof actor.applyDamage === "function") await actor.applyDamage(damageData);
+                else throw new Error("PF2e damage application is unavailable.");
+                await roll.toMessage({ speaker: ChatMessage.getSpeaker({ actor }), flavor: localizeModule("Runesmith.ochyghollMentalDamage") });
+                applied += 1;
+            } catch (error) {
+                await writeOchyghollTriggerState({ sourceActor: validated.sourceActor, placement: reference.placement, applicationId: reference.applicationId, actorUuid: actor.uuid, combatId: combatState.combat.id, round: combatState.round, state: false });
+                throw error;
+            }
+        } catch (error) { console.error("Oleg's QoL | Ochygholl automatic damage failed.", { messageId, error }); }
+        finally { pendingOchyghollTriggers.delete(lockKey); }
+    }
+    return { ok: true, applied };
+}
+
 async function postRanshuTurnReminderAuthority({ sourceActorUuid, applicationId, combatId, round, turn, combatantId, reminderKey, requestingUserId }) {
     if (!isRunesmithChangesEnabled()) return { ok: false, code: "runesmith-disabled" };
     if (!game.user?.isGM || game.users?.activeGM !== game.user || !isActiveGameMasterUser(requestingUserId) ||
@@ -4753,6 +5792,20 @@ async function removeEtchedRunesmithApplicationAndEffect({ actor, applicationId,
     const current = (actor?.flags?.[MODULE_ID]?.runesmith?.applications?.etched ?? []).find((entry) => entry?.applicationId === applicationId) ?? null;
     const application = current ? foundry.utils.deepClone(current) : null;
     if (!application) return { ok: false, code: "application-not-found" };
+    // Xinsala's passive state belongs to its scene Region, not to the shared
+    // bearer-Effect system. Sending it through removePassiveRuneEffects makes
+    // the generic allowlist reject it and prevents the application removal.
+    if (application.contentId === XINSALA_CONTENT_ID) {
+        const removed = await removeEtchedRunesmithApplication({
+            actor,
+            applicationId,
+            onBeforeUpdate,
+            updateOptions: { ...updateOptions, olegsQolSkipPassiveRuneSync: true },
+        });
+        if (!removed) return { ok: false, code: "application-removal-failed" };
+        await onChanged?.(actor);
+        return { ok: true, changed: 0 };
+    }
     const effectRemoval = force
         ? await removePassiveRuneEffects({ sourceActor: actor, application, applicationId, force: true })
         : await requestPassiveRuneEffectRemoval(actor, application);
@@ -5218,6 +6271,31 @@ function getKnownRunicEntryGroups(actor, viewModel) {
     };
 }
 
+function hasAnyRunesmithApplicationChange(changes) {
+    if (foundry.utils.hasProperty(changes, `flags.${MODULE_ID}.runesmith.applications`)) return true;
+    const runesmith = foundry.utils.getProperty(changes, `flags.${MODULE_ID}.runesmith`);
+    return Boolean(runesmith?.applications && typeof runesmith.applications === "object");
+}
+
+async function synchronizeXinsalaRegionDocument(region) {
+    if (!game.user?.isGM || game.users?.activeGM !== game.user) return;
+    const flags = getXinsalaRegionFlags(region);
+    if (!flags?.sourceActorUuid || !flags?.applicationId) return;
+    const sourceActor = await fromUuid(flags.sourceActorUuid);
+    const application = sourceActor?.flags?.[MODULE_ID]?.runesmith?.applications?.[flags.placement]
+        ?.find((entry) => entry?.applicationId === flags.applicationId && entry?.contentId === XINSALA_CONTENT_ID);
+    if (sourceActor?.documentName === "Actor" && application) await synchronizeXinsalaApplication({ sourceActor, application, placement: flags.placement });
+    else await synchronizeAllXinsalaRegions();
+}
+
+function handleXinsalaActorUpdate(actor, changes, options) {
+    if (!isRunesmithChangesEnabled() || !getRunesmithPrimaryClass(actor) || !hasAnyRunesmithApplicationChange(changes)) return;
+    // Xinsala's explicit remove path owns its Region and recipient cleanup.
+    // Do not start a second reconciliation from the resulting Actor update.
+    if (options?.olegsQolSkipPassiveRuneSync) return;
+    void synchronizeAllXinsalaRegions().catch((error) => console.error(`${MODULE_TITLE} | Xinsala synchronization failed.`, error));
+}
+
 function updateRunicEntryEtchAvailability(actor) {
     const sheet = runicEntrySheets.get(actor?.uuid);
     const root = getApplicationElement(sheet?.element)?.querySelector?.(".olegs-qol-runic-entry");
@@ -5309,6 +6387,7 @@ async function handleRunesmithTurnStartReminders(combat) {
     const round = Number(combat.round);
     const turn = Number(combat.turn);
     if (!combatant?.actor?.uuid || !Number.isInteger(round) || !Number.isInteger(turn) || turn < 0) return;
+    await handleOchyghollTurnStart(combat, combatant, round, turn);
     const oljinexEffects = getOljinexInvocationEffects(combatant.actor);
     if (oljinexEffects.length) {
         // One key per actor turn intentionally coalesces multiple Oljinex
@@ -5439,6 +6518,32 @@ function getMarssylRecord(runeUuid = null) {
     return record?.kind === "rune" && (!runeUuid || record.uuid === runeUuid) ? record : null;
 }
 
+async function handleOchyghollTurnStart(combat, combatant, round, turn) {
+    for (const sourceActor of game.actors ?? []) {
+        if (!getRunesmithPrimaryClass(sourceActor)) continue;
+        for (const placement of ["etched", "traced"]) for (const application of sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.[placement] ?? []) {
+            if (application?.contentId !== OCHYGHOLL_CONTENT_ID || typeof application.applicationId !== "string") continue;
+            const key = `${combat.id}:${round}:${turn}:${combatant.id}:${sourceActor.uuid}:${placement}:${application.applicationId}`;
+            if (pendingOchyghollTurnEffects.has(key)) continue;
+            pendingOchyghollTurnEffects.add(key);
+            try {
+                if (application.bearerActorUuid !== combatant.actor.uuid) {
+                    const adjacent = await executeAuthorityAsGM("createOchyghollAdjacentEffect", {
+                        sourceActorUuid: sourceActor.uuid, applicationId: application.applicationId, placement, targetActorUuid: combatant.actor.uuid,
+                        combatId: combat.id, round, turn, combatantId: combatant.id,
+                    }, { notify: false });
+                    if (!adjacent?.ok) continue;
+                }
+                await executeAuthorityAsGM("postOchyghollTurnReminder", {
+                    sourceActorUuid: sourceActor.uuid, applicationId: application.applicationId, placement, targetActorUuid: combatant.actor.uuid,
+                    combatId: combat.id, round, turn, combatantId: combatant.id, reminderKey: `${key}:reminder`,
+                }, { notify: false });
+            } catch (error) { console.error("Oleg's QoL | Ochygholl turn-start processing failed.", { key, error }); }
+            finally { pendingOchyghollTurnEffects.delete(key); }
+        }
+    }
+}
+
 function getMarssylInvocationData(sourceActor) {
     const dc = Number(getRunicEntryClassDC(sourceActor)?.value);
     return Number.isInteger(dc) && dc > 0 ? { dc } : null;
@@ -5492,6 +6597,100 @@ async function createRehgogInvocationMessage({ sourceActor, record, invocation =
             runesmithInvoke: { sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId: invocation?.applicationId ?? null },
         } },
     });
+}
+
+function getOchyghollInvocationData(sourceActor) {
+    const dc = Number(getRunicEntryClassDC(sourceActor)?.value);
+    return Number.isInteger(dc) && dc > 0 ? { dc } : null;
+}
+
+function getOchyghollInvocationDamageButtonLabel({ data, baseDamageType, modifier = null }) {
+    const presentation = getInvocationDamagePresentation({
+        formula: data.formula,
+        displayFormula: data.displayFormula,
+        damageType: baseDamageType,
+        modifier,
+    });
+    return localizeModule("Runesmith.ochyghollInvocationDamage", {
+        formula: presentation.displayFormula,
+        damageType: presentation.damageType === "bludgeoning"
+            ? localizeModule("Runesmith.ochyghollDamageTypeBludgeoning")
+            : localizeInvocationDamageType(presentation.damageType),
+    });
+}
+
+function getOchyghollActionButtons({ sourceActor, record, saveMode, layout = "chat", modifier = null }) {
+    const data = getOchyghollInvocationData(sourceActor);
+    if (!data) throw new Error("Ochygholl invocation data is unavailable.");
+    const attributes = `data-olegs-qol-source-actor-uuid="${escapeHtml(sourceActor.uuid)}" data-olegs-qol-rune-uuid="${escapeHtml(record.uuid)}"`;
+    const bludgeoning = getOchyghollInvocationDamageButtonLabel({ data: { formula: "3d10[bludgeoning]", displayFormula: "3d10" }, baseDamageType: "bludgeoning", modifier });
+    const fire = getOchyghollInvocationDamageButtonLabel({ data: { formula: "8d6[fire]", displayFormula: "8d6" }, baseDamageType: "fire", modifier });
+    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)}"><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "save")} data-olegs-qol-ochygholl-action="save" data-olegs-qol-ochygholl-save-mode="${escapeHtml(saveMode)}" ${attributes}>${escapeHtml(localizeModule("Runesmith.ochyghollReflexSave", { dc: data.dc }))}</button><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "damage")} data-olegs-qol-ochygholl-action="bludgeoning" ${attributes}>${escapeHtml(bludgeoning)}</button><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "damage")} data-olegs-qol-ochygholl-action="fire" ${attributes}>${escapeHtml(fire)}</button><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "template")} data-olegs-qol-ochygholl-action="burst-10" ${attributes}>${escapeHtml(localizeModule("Runesmith.ochyghollBurst10"))}</button><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "template")} data-olegs-qol-ochygholl-action="burst-40" ${attributes}>${escapeHtml(localizeModule("Runesmith.ochyghollBurst40"))}</button></div>`;
+}
+
+async function createOchyghollInvocationMessage({ sourceActor, record, invocation = null, placement = "repertoire" }) {
+    const data = getOchyghollInvocationData(sourceActor);
+    if (!data) throw new Error("Ochygholl invocation data is unavailable.");
+    const description = localizeModule("Runesmith.ochyghollInvocationDescription");
+    return ChatMessage.create({
+        speaker: ChatMessage.getSpeaker({ actor: sourceActor }),
+        content: `<article class="olegs-qol-esvadir-invocation"><h2>${escapeHtml(record.name)}</h2>${description}${getOchyghollActionButtons({ sourceActor, record, saveMode: placement === "repertoire" ? "inline" : "dialog", layout: placement === "repertoire" ? "repertoire" : "chat", modifier: invocation?.diacriticModifier ?? null })}</article>`,
+        flags: { [MODULE_ID]: {
+            [OCHYGHOLL_INVOCATION_FLAG]: invocation ? { ...invocation, runeUuid: record.uuid, contentId: record.contentId } : undefined,
+            runesmithInvoke: { sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId: invocation?.applicationId ?? null, diacriticModifier: invocation?.diacriticModifier ?? null },
+        } },
+    });
+}
+
+async function placeOchyghollBurst({ sourceActor, distance }) {
+    const scene = canvas.scene ?? null;
+    const gridSize = Number(scene?.grid?.size ?? canvas.grid?.size);
+    const gridDistance = Number(scene?.grid?.distance ?? canvas.grid?.distance);
+    if (scene?.documentName !== "Scene" || !Number.isFinite(gridSize) || gridSize <= 0 || !Number.isFinite(gridDistance) || gridDistance <= 0 || typeof canvas.regions?.placeRegion !== "function") {
+        throw new Error("Ochygholl burst placement is unavailable.");
+    }
+    // Foundry V14's placeRegion supplies the normal free canvas placement
+    // preview while this fixed circle preserves the requested burst radius.
+    return canvas.regions.placeRegion({
+        name: localizeModule(distance === 10 ? "Runesmith.ochyghollBurst10" : "Runesmith.ochyghollBurst40"),
+        color: game.user?.color?.toString() ?? "#000000", visibility: CONST.REGION_VISIBILITY.ALWAYS,
+        highlightMode: "coverage", displayMeasurements: true,
+        ownership: { [game.user.id]: CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER },
+        shapes: [{ type: "ellipse", x: 0, y: 0, radiusX: (distance * gridSize) / gridDistance, radiusY: (distance * gridSize) / gridDistance, rotation: 0, hole: false, gridBased: false }],
+        flags: { pf2e: { areaShape: "burst", origin: { actor: sourceActor.uuid, traits: [] } }, [MODULE_ID]: { ochyghollBurst: { distance, sourceActorUuid: sourceActor.uuid } } },
+    });
+}
+
+async function openOchyghollReflexSave({ sourceActor, modifier = null }) {
+    const data = getOchyghollInvocationData(sourceActor);
+    const actors = getRanshuManualSaveActors();
+    if (!data || !actors.length) { ui.notifications.info(game.i18n.localize("PF2E.ErrorMessage.NoTokenSelected")); return; }
+    for (const actor of actors) {
+        const statistic = actor?.getStatistic?.("reflex") ?? null;
+        if (!statistic?.roll || (!game.user?.isGM && !actor.isOwner)) continue;
+        await statistic.roll({ dc: { value: data.dc, label: localizeModule("Runesmith.ochyghollReflexSave", { dc: data.dc }) }, origin: sourceActor, modifiers: getInvocationSaveModifiers({ targetActor: actor, modifier }), extraRollOptions: ["basic"], skipDialog: false });
+    }
+}
+
+async function runOchyghollManualAction({ sourceActorUuid, runeUuid, action, saveMode = null, root = null }) {
+    if (!isRunesmithChangesEnabled() || !["save", "bludgeoning", "fire", "burst-10", "burst-40"].includes(action)) return;
+    const sourceActor = await fromUuid(sourceActorUuid);
+    await runeRegistry.initialize();
+    const record = getOchyghollRecord(runeUuid);
+    const data = getOchyghollInvocationData(sourceActor);
+    if (!getRunesmithPrimaryClass(sourceActor) || !record || !data || !(game.user?.isGM || sourceActor?.isOwner)) { ui.notifications.error(localizeModule("Runesmith.error.invokeUnavailable")); return; }
+    try {
+        const modifier = getChatMessageInvocationDiacriticModifier(root);
+        if (action === "save") {
+            if (saveMode === "inline") await postManualSavingThrowLink({ sourceActor, data, type: "reflex", basic: true });
+            else await openOchyghollReflexSave({ sourceActor, modifier });
+        } else if (action === "bludgeoning") await openInvocationDamageRoll({ sourceActor, root, formula: "3d10[bludgeoning]", modifier });
+        else if (action === "fire") await openInvocationDamageRoll({ sourceActor, root, formula: "8d6[fire]", modifier });
+        else await placeOchyghollBurst({ sourceActor, distance: action === "burst-10" ? 10 : 40 });
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to run Ochygholl invocation action.", error);
+        ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+    }
 }
 
 function getRanshuInvocationData(sourceActor) {
@@ -5659,6 +6858,304 @@ function getRunicActionDescriptorPresentation({ layout, data, saveActionLabel, d
             })
             : resolvedData.displayFormula),
     };
+}
+
+function getPiteregrinEmanationButton({ created = false } = {}) {
+    const disabled = created ? " disabled" : "";
+    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--repertoire"><button type="button" class="blue olegs-qol-esvadir-action" data-olegs-qol-piteregrin-emanation="true"${disabled}>${escapeHtml(localizeModule("Runesmith.piteregrinEmanationButton"))}</button></div>`;
+}
+
+function getAiuenInvocationData(sourceActor) {
+    const dc = Number(getRunicEntryClassDC(sourceActor)?.value);
+    return Number.isInteger(dc) && dc > 0 ? { dc } : null;
+}
+
+function getAiuenRecord(runeUuid = null) {
+    const record = runeRegistry.get(AIUEN_CONTENT_ID);
+    return record?.kind === "rune" && (!runeUuid || record.uuid === runeUuid) ? record : null;
+}
+
+function getAiuenActionButtons({ sourceActor, record }) {
+    const data = getAiuenInvocationData(sourceActor);
+    if (!data) throw new Error("Aiuen invocation data is unavailable.");
+    const attributes = `data-olegs-qol-source-actor-uuid="${escapeHtml(sourceActor.uuid)}" data-olegs-qol-rune-uuid="${escapeHtml(record.uuid)}"`;
+    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--chat"><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "save")} ${attributes}>${escapeHtml(localizeModule("Runesmith.aiuenWillSaveButton", { dc: data.dc }))}</button></div>`;
+}
+
+async function createAiuenInvocationMessage({ sourceActor, record, placement, applicationId }) {
+    const data = getAiuenInvocationData(sourceActor);
+    if (!data) throw new Error("Aiuen invocation data is unavailable.");
+    const description = await TextEditor.enrichHTML(localizeModule("Runesmith.aiuenInvocationDescription"), {
+        relativeTo: sourceActor,
+        rollData: sourceActor.getRollData?.() ?? {},
+    });
+    return ChatMessage.create({
+        speaker: ChatMessage.getSpeaker({ actor: sourceActor }),
+        content: `<article class="olegs-qol-esvadir-invocation"><h2>${escapeHtml(record.name)}</h2>${description}${getAiuenActionButtons({ sourceActor, record })}</article>`,
+        flags: { [MODULE_ID]: {
+            runesmithInvoke: { sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId },
+        } },
+    });
+}
+
+async function runAiuenWillSave({ sourceActor }) {
+    const data = getAiuenInvocationData(sourceActor);
+    const actors = getRanshuManualSaveActors();
+    if (!data || !actors.length) {
+        ui.notifications.info(game.i18n.localize("PF2E.ErrorMessage.NoTokenSelected"));
+        return;
+    }
+    for (const actor of actors) {
+        const statistic = actor?.getStatistic?.("will") ?? null;
+        if (!statistic?.roll || (!game.user?.isGM && !actor.isOwner)) {
+            ui.notifications.info(localizeModule("Runesmith.aiuenSaveUnavailable"));
+            continue;
+        }
+        await statistic.roll({
+            dc: { value: data.dc, label: localizeModule("Runesmith.aiuenWillSaveButton", { dc: data.dc }) },
+            origin: sourceActor,
+            skipDialog: false,
+        });
+    }
+}
+
+async function runAiuenManualAction({ sourceActorUuid, runeUuid, action }) {
+    if (!isRunesmithChangesEnabled() || action !== "save" || typeof sourceActorUuid !== "string") return;
+    const sourceActor = await fromUuid(sourceActorUuid);
+    await runeRegistry.initialize();
+    const record = getAiuenRecord(runeUuid);
+    if (!record || !getRunesmithPrimaryClass(sourceActor) || !getAiuenInvocationData(sourceActor)) {
+        ui.notifications.error(localizeModule("Runesmith.error.invokeUnavailable"));
+        return;
+    }
+    try {
+        await runAiuenWillSave({ sourceActor });
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to run Aiuen Invocation save.", error);
+        ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+    }
+}
+
+async function createPiteregrinInvocationMessage({ sourceActor, bearerActor, record, invocation, placement = "repertoire", applicationId = null }) {
+    if (bearerActor?.documentName !== "Actor" || !isPiteregrinInvocationSnapshot(invocation?.snapshot)) {
+        throw new Error("Piteregrin invocation snapshot is unavailable.");
+    }
+    const description = await TextEditor.enrichHTML(localizeModule("Runesmith.piteregrinInvocationDescription"), {
+        relativeTo: bearerActor,
+        rollData: bearerActor.getRollData?.() ?? {},
+    });
+    const runesmithInvoke = {
+        sourceActorUuid: sourceActor.uuid,
+        bearerActorUuid: bearerActor.uuid,
+        runeUuid: record.uuid,
+        contentId: record.contentId,
+        placement,
+        applicationId,
+        piteregrin: { ...invocation },
+    };
+    return ChatMessage.create({
+        speaker: ChatMessage.getSpeaker({ actor: sourceActor }),
+        content: `<article class="olegs-qol-esvadir-invocation"><h2>${escapeHtml(record.name)}</h2>${description}${getPiteregrinEmanationButton()}</article>`,
+        flags: { [MODULE_ID]: { runesmithInvoke } },
+    });
+}
+
+function getTrolistriInvocationData(sourceActor) {
+    const dc = Number(getRunicEntryClassDC(sourceActor)?.value);
+    return Number.isInteger(dc) && dc > 0 ? { dc } : null;
+}
+
+function getTrolistriRecord(runeUuid = null) {
+    const record = runeRegistry.get(TROLISTRI_CONTENT_ID);
+    return record?.kind === "rune" && (!runeUuid || record.uuid === runeUuid) ? record : null;
+}
+
+function trolistriInvocationMarker(invocationId) {
+    return `${TROLISTRI_INVOCATION_OPTION_PREFIX}${invocationId}`;
+}
+
+function getTrolistriActionButtons({ sourceActor, record, invocationId }) {
+    const data = getTrolistriInvocationData(sourceActor);
+    if (!data || typeof invocationId !== "string" || !invocationId) throw new Error("Trolistri invocation data is unavailable.");
+    const attributes = `data-olegs-qol-source-actor-uuid="${escapeHtml(sourceActor.uuid)}" data-olegs-qol-rune-uuid="${escapeHtml(record.uuid)}" data-olegs-qol-trolistri-invocation-id="${escapeHtml(invocationId)}"`;
+    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--chat"><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "save")} ${attributes}>${escapeHtml(localizeModule("Runesmith.trolistriWillSaveButton", { dc: data.dc }))}</button><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "template")} ${attributes}>${escapeHtml(localizeModule("Runesmith.trolistriEmanationButton"))}</button></div>`;
+}
+
+async function createTrolistriInvocationMessage({ sourceActor, bearerActor, record, invocation, placement = "repertoire", applicationId = null }) {
+    if (bearerActor?.documentName !== "Actor" || !isTrolistriInvocationSnapshot(invocation?.snapshot) || !getTrolistriInvocationData(sourceActor)) {
+        throw new Error("Trolistri invocation snapshot is unavailable.");
+    }
+    const description = await TextEditor.enrichHTML(localizeModule("Runesmith.trolistriInvocationDescription"), {
+        relativeTo: bearerActor,
+        rollData: bearerActor.getRollData?.() ?? {},
+    });
+    const runesmithInvoke = {
+        sourceActorUuid: sourceActor.uuid,
+        bearerActorUuid: bearerActor.uuid,
+        runeUuid: record.uuid,
+        contentId: record.contentId,
+        placement,
+        applicationId,
+        trolistri: { ...invocation },
+    };
+    return ChatMessage.create({
+        speaker: ChatMessage.getSpeaker({ actor: sourceActor }),
+        content: `<article class="olegs-qol-esvadir-invocation"><h2>${escapeHtml(record.name)}</h2>${description}${getTrolistriActionButtons({ sourceActor, record, invocationId: invocation.invocationId })}</article>`,
+        flags: { [MODULE_ID]: { [TROLISTRI_INVOCATION_FLAG]: { ...invocation }, runesmithInvoke } },
+    });
+}
+
+function getTrolistriInvocationImmunity(targetActor, sourceActorUuid) {
+    return [...(targetActor?.items ?? [])].find((item) => item?.type === "effect" &&
+        item.flags?.[MODULE_ID]?.[TROLISTRI_IMMUNITY_FLAG]?.sourceActorUuid === sourceActorUuid &&
+        item.flags[MODULE_ID][TROLISTRI_IMMUNITY_FLAG].contentId === TROLISTRI_CONTENT_ID) ?? null;
+}
+
+async function rollTrolistriWillSave({ sourceActor, invocationId }) {
+    const data = getTrolistriInvocationData(sourceActor);
+    const actors = getRanshuManualSaveActors();
+    if (!data || !actors.length) {
+        ui.notifications.info(game.i18n.localize("PF2E.ErrorMessage.NoTokenSelected"));
+        return;
+    }
+    for (const targetActor of actors) {
+        if (getTrolistriInvocationImmunity(targetActor, sourceActor.uuid)) {
+            ui.notifications.info(localizeModule("Runesmith.trolistriImmune"));
+            continue;
+        }
+        const statistic = targetActor.getStatistic?.("will") ?? null;
+        if (!statistic?.roll || (!game.user?.isGM && !targetActor.isOwner)) {
+            ui.notifications.info(localizeModule("Runesmith.trolistriSaveUnavailable"));
+            continue;
+        }
+        await statistic.roll({
+            dc: { value: data.dc, label: localizeModule("Runesmith.trolistriWillSaveButton", { dc: data.dc }) },
+            origin: sourceActor,
+            extraRollOptions: [trolistriInvocationMarker(invocationId)],
+            skipDialog: false,
+        });
+    }
+}
+
+async function runTrolistriManualAction({ sourceActorUuid, runeUuid, invocationId, action }) {
+    if (!isRunesmithChangesEnabled() || !["save", "template"].includes(action) ||
+        ![sourceActorUuid, runeUuid, invocationId].every((value) => typeof value === "string" && value)) return;
+    const sourceActor = await fromUuid(sourceActorUuid);
+    await runeRegistry.initialize();
+    const record = getTrolistriRecord(runeUuid);
+    const message = game.messages?.contents?.find((entry) => entry?.flags?.[MODULE_ID]?.[TROLISTRI_INVOCATION_FLAG]?.invocationId === invocationId) ?? null;
+    const invocation = message?.flags?.[MODULE_ID]?.[TROLISTRI_INVOCATION_FLAG] ?? null;
+    if (!getRunesmithPrimaryClass(sourceActor) || !record || !getTrolistriInvocationData(sourceActor) ||
+        invocation?.sourceActorUuid !== sourceActor.uuid || invocation?.runeUuid !== record.uuid) {
+        ui.notifications.error(localizeModule("Runesmith.error.invokeUnavailable"));
+        return;
+    }
+    try {
+        if (action === "save") await rollTrolistriWillSave({ sourceActor, invocationId });
+        else {
+            const result = await executeAuthorityAsGM("createTrolistriEmanation", {
+                messageId: message.id, invocationId, sourceActorUuid: sourceActor.uuid,
+            }, { notify: false });
+            if (!result?.ok) ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+        }
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to run Trolistri invocation action.", error);
+        ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+    }
+}
+
+function getRovanInvocationData(sourceActor) {
+    const dc = Number(getRunicEntryClassDC(sourceActor)?.value);
+    return Number.isInteger(dc) && dc > 0 ? { dc, level: 17 } : null;
+}
+
+function getRovanRecord(runeUuid = null) {
+    const record = runeRegistry.get(ROVAN_CONTENT_ID);
+    return record?.kind === "rune" && (!runeUuid || record.uuid === runeUuid) ? record : null;
+}
+
+function rovanInvocationMarker(invocationId) {
+    return `${ROVAN_INVOCATION_OPTION_PREFIX}${invocationId}`;
+}
+
+function getRovanActionButtons({ sourceActor, record, invocationId }) {
+    const data = getRovanInvocationData(sourceActor);
+    if (!data || typeof invocationId !== "string" || !invocationId) throw new Error("Rovan invocation data is unavailable.");
+    const attributes = `data-olegs-qol-source-actor-uuid="${escapeHtml(sourceActor.uuid)}" data-olegs-qol-rune-uuid="${escapeHtml(record.uuid)}" data-olegs-qol-rovan-invocation-id="${escapeHtml(invocationId)}"`;
+    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--chat"><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "save")} ${attributes}>${escapeHtml(localizeModule("Runesmith.rovanFortitudeSaveButton", { dc: data.dc }))}</button></div>`;
+}
+
+async function createRovanInvocationMessage({ sourceActor, bearerActor, record, invocation, placement = "repertoire", applicationId = null }) {
+    if (bearerActor?.documentName !== "Actor" || !isRovanInvocationSnapshot(invocation?.snapshot) || !getRovanInvocationData(sourceActor)) {
+        throw new Error("Rovan invocation snapshot is unavailable.");
+    }
+    const description = await TextEditor.enrichHTML(localizeModule("Runesmith.rovanInvocationDescription"), {
+        relativeTo: bearerActor, rollData: bearerActor.getRollData?.() ?? {},
+    });
+    const runesmithInvoke = {
+        sourceActorUuid: sourceActor.uuid,
+        bearerActorUuid: bearerActor.uuid,
+        runeUuid: record.uuid,
+        contentId: record.contentId,
+        placement,
+        applicationId,
+        rovan: { ...invocation },
+    };
+    return ChatMessage.create({
+        speaker: ChatMessage.getSpeaker({ actor: sourceActor }),
+        content: `<article class="olegs-qol-esvadir-invocation"><h2>${escapeHtml(record.name)}</h2>${description}${getRovanActionButtons({ sourceActor, record, invocationId: invocation.invocationId })}</article>`,
+        flags: { [MODULE_ID]: { [ROVAN_INVOCATION_FLAG]: { ...invocation }, runesmithInvoke } },
+    });
+}
+
+async function rollRovanFortitudeSave({ sourceActor, invocationId }) {
+    const data = getRovanInvocationData(sourceActor);
+    const actors = getRanshuManualSaveActors();
+    if (!data || !actors.length) {
+        ui.notifications.info(game.i18n.localize("PF2E.ErrorMessage.NoTokenSelected"));
+        return;
+    }
+    for (const targetActor of actors) {
+        if (getRovanInvocationImmunity(targetActor, sourceActor.uuid)) {
+            ui.notifications.info(localizeModule("Runesmith.rovanImmune"));
+            continue;
+        }
+        const statistic = targetActor.getStatistic?.("fortitude") ?? null;
+        if (!statistic?.roll || (!game.user?.isGM && !targetActor.isOwner)) {
+            ui.notifications.info(localizeModule("Runesmith.rovanSaveUnavailable"));
+            continue;
+        }
+        await statistic.roll({
+            dc: { value: data.dc, label: localizeModule("Runesmith.rovanFortitudeSaveButton", { dc: data.dc }) },
+            origin: sourceActor,
+            // Retain the incapacity trait in PF2e's roll context. The result
+            // resolver applies its level-17 correction after the roll.
+            traits: ["incapacitation"],
+            extraRollOptions: [rovanInvocationMarker(invocationId)],
+            skipDialog: false,
+        });
+    }
+}
+
+async function runRovanManualAction({ sourceActorUuid, runeUuid, invocationId, action }) {
+    if (!isRunesmithChangesEnabled() || action !== "save" ||
+        ![sourceActorUuid, runeUuid, invocationId].every((value) => typeof value === "string" && value)) return;
+    const sourceActor = await fromUuid(sourceActorUuid);
+    await runeRegistry.initialize();
+    const record = getRovanRecord(runeUuid);
+    const message = game.messages?.contents?.find((entry) => entry?.flags?.[MODULE_ID]?.[ROVAN_INVOCATION_FLAG]?.invocationId === invocationId) ?? null;
+    const invocation = message?.flags?.[MODULE_ID]?.[ROVAN_INVOCATION_FLAG] ?? null;
+    if (!getRunesmithPrimaryClass(sourceActor) || !record || !getRovanInvocationData(sourceActor) ||
+        invocation?.sourceActorUuid !== sourceActor.uuid || invocation?.runeUuid !== record.uuid) {
+        ui.notifications.error(localizeModule("Runesmith.error.invokeUnavailable"));
+        return;
+    }
+    try {
+        await rollRovanFortitudeSave({ sourceActor, invocationId });
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to run Rovan invocation action.", error);
+        ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+    }
 }
 
 function getRunesmithDocumentLink(uuid, label) {
@@ -6075,6 +7572,49 @@ function getRanshuManualSaveActors() {
         if (actor && (game.user?.isGM || actor.isOwner)) actors.set(actor.uuid, actor);
     }
     return [...actors.values()];
+}
+
+function hasActiveRovanPassiveEffect(actor) {
+    return [...(actor?.items ?? [])].some((item) => {
+        const passive = item?.flags?.[MODULE_ID]?.passiveRuneEffect;
+        const traced = item?.flags?.[MODULE_ID]?.tracedRunePlaceholder;
+        const flags = passive?.contentId === ROVAN_CONTENT_ID ? passive
+            : traced?.contentId === ROVAN_CONTENT_ID ? traced : null;
+        return item?.type === "effect" && flags?.bearerActorUuid === actor?.uuid;
+    });
+}
+
+function hasRovanReducedFlySpeedToZero(actor) {
+    const fly = actor?.system?.movement?.speeds?.fly ?? null;
+    return hasActiveRovanPassiveEffect(actor) && Number(fly?.base) > 0 && Number(fly?.value) === 0;
+}
+
+function getRovanActionActors(options = {}) {
+    const provided = Array.isArray(options.actors) ? options.actors : options.actors ? [options.actors] : [];
+    if (provided.length) return provided.filter((actor) => actor?.documentName === "Actor");
+    return [...(canvas?.tokens?.controlled ?? [])].map((token) => token?.actor).filter((actor) => actor?.documentName === "Actor");
+}
+
+function installRovanFlyActionGuard() {
+    const actions = game.pf2e?.actions;
+    if (typeof actions?.get !== "function") return false;
+    const guarded = [actions.get("fly"), actions.get("arrest-a-fall")].filter(Boolean);
+    if (guarded.length !== 2) return false;
+    for (const action of guarded) {
+        if (action._olegsQolRovanFlyGuard) continue;
+        const originalUse = action.use;
+        if (typeof originalUse !== "function") return false;
+        action.use = async function rovanFlyActionGuard(options = {}) {
+            const actors = getRovanActionActors(options);
+            const blocked = actors.filter(hasRovanReducedFlySpeedToZero);
+            if (!blocked.length) return originalUse.call(this, options);
+            ui.notifications.info(localizeModule("Runesmith.rovanFlyUnavailable"));
+            const allowed = actors.filter((actor) => !blocked.includes(actor));
+            return allowed.length ? originalUse.call(this, { ...options, actors: allowed }) : [];
+        };
+        action._olegsQolRovanFlyGuard = true;
+    }
+    return true;
 }
 
 async function openRanshuSaveDialog({ sourceActor, targetActor = null, invocationId = null, modifier = null }) {
@@ -7319,6 +8859,38 @@ function decorateDiacriticInvocationNoteChatCard(message, root, { flag, marker, 
     else (root.querySelector(".message-content") ?? root).append(description);
 }
 
+function bindPiteregrinEmanationAction(message, root) {
+    const invocation = message?.flags?.[MODULE_ID]?.runesmithInvoke?.piteregrin ?? null;
+    const button = root?.querySelector?.("button[data-olegs-qol-piteregrin-emanation]") ?? null;
+    if (!(button instanceof HTMLButtonElement) || !isPiteregrinInvocationSnapshot(invocation?.snapshot)) return;
+    if (typeof invocation.regionUuid === "string" && invocation.regionUuid) {
+        button.disabled = true;
+        return;
+    }
+    if (button.dataset.olegsQolPiteregrinBound === "true") return;
+    button.dataset.olegsQolPiteregrinBound = "true";
+    button.addEventListener("click", async (event) => {
+        event.preventDefault();
+        if (button.disabled) return;
+        button.disabled = true;
+        try {
+            const result = await executeAuthorityAsGM("createPiteregrinEmanation", {
+                messageId: message.id,
+                invocationId: invocation.invocationId,
+                requestingUserId: game.user?.id,
+            }, { notify: false });
+            if (!result?.ok) {
+                button.disabled = false;
+                ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+            }
+        } catch (error) {
+            console.error("Oleg's QoL | Failed to create Piteregrin emanation.", error);
+            button.disabled = false;
+            ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+        }
+    });
+}
+
 function bindEsvadirChatActions(message, html) {
     if (!isRunesmithChangesEnabled()) return;
     const root = getApplicationElement(html);
@@ -7328,6 +8900,7 @@ function bindEsvadirChatActions(message, html) {
         decorateNeshInvocationChatCard(message, root);
         decorateAvInvocationChatCard(message, root);
         decoratePerInvocationChatCard(message, root);
+        bindPiteregrinEmanationAction(message, root);
         void decorateSanctifiedInvocationChatCard(message, root).catch((error) => {
             console.error("Oleg's QoL | Failed to decorate Runesmith invocation chat card.", error);
         });
@@ -7379,6 +8952,17 @@ async function invokeRunesmithRune({ sourceActor, runeUuid, applicationId = null
         }
     }
 
+    if (record.contentId === XINSALA_CONTENT_ID) {
+        if (placement === "repertoire") {
+            try { await createXinsalaInvocationMessage({ sourceActor, runeUuid: record.uuid, placement, name: record.name }); }
+            catch (error) { console.error("Oleg's QoL | Failed to post Xinsala repertoire invocation.", error); ui.notifications.error(localizeModule("Runesmith.error.invokeFailed")); }
+            return;
+        }
+        const result = await executeAuthorityAsGM("invokeXinsala", { sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, applicationId, placement }, { notify: false });
+        if (!result?.ok) ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+        return;
+    }
+
     if (record.contentId === ASTILLU_CONTENT_ID) {
         if (placement === "repertoire") {
             try { await createAstilluInvocationMessage({ sourceActor, record, placement }); }
@@ -7400,6 +8984,133 @@ async function invokeRunesmithRune({ sourceActor, runeUuid, applicationId = null
         }
         const result = await executeAuthorityAsGM("invokeFeikris", {
             sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, applicationId, placement,
+        }, { notify: false });
+        if (!result?.ok) ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+        return;
+    }
+
+    if (record.contentId === AIUEN_CONTENT_ID) {
+        if (placement === "repertoire") {
+            try {
+                await ChatMessage.create({
+                    speaker: ChatMessage.getSpeaker({ actor: sourceActor }),
+                    content: `<p>${escapeHtml(localizeModule("Runesmith.invokeMessage", { name: record.name }))}</p>`,
+                    flags: { [MODULE_ID]: { runesmithInvoke: { sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId: null } } },
+                });
+            } catch (error) {
+                console.error("Oleg's QoL | Failed to post Aiuen repertoire invocation.", error);
+                ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+            }
+            return;
+        }
+        const result = await executeAuthorityAsGM("invokeAiuen", {
+            sourceActorUuid: sourceActor.uuid,
+            runeUuid: record.uuid,
+            contentId: record.contentId,
+            applicationId,
+            placement,
+        }, { notify: false });
+        if (!result?.ok) ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+        return;
+    }
+
+    if (record.contentId === PITEREGRIN_CONTENT_ID) {
+        // A free Known Rune Invoke has no bearer position to snapshot. The
+        // 15-foot Region is intentionally available only to an application
+        // Invoke, never as a separate Known Rune placement control.
+        if (placement === "repertoire") {
+            try {
+                await ChatMessage.create({
+                    speaker: ChatMessage.getSpeaker({ actor: sourceActor }),
+                    content: `<p>${escapeHtml(localizeModule("Runesmith.invokeMessage", { name: record.name }))}</p>`,
+                    flags: { [MODULE_ID]: { runesmithInvoke: { sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId: null } } },
+                });
+            } catch (error) {
+                console.error("Oleg's QoL | Failed to post Piteregrin repertoire invocation.", error);
+                ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+            }
+            return;
+        }
+        const application = (sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.[placement] ?? [])
+            .find((entry) => entry?.applicationId === applicationId && entry?.contentId === PITEREGRIN_CONTENT_ID) ?? null;
+        const bearerToken = canvas.tokens?.placeables?.find((token) => token.actor?.uuid === application?.bearerActorUuid) ?? null;
+        if (!bearerToken) {
+            ui.notifications.error(localizeModule("Runesmith.piteregrinBearerTokenRequired"));
+            return;
+        }
+        const result = await executeAuthorityAsGM("invokePiteregrin", {
+            sourceActorUuid: sourceActor.uuid,
+            runeUuid: record.uuid,
+            contentId: record.contentId,
+            applicationId,
+            placement,
+            bearerTokenUuid: bearerToken.document.uuid,
+        }, { notify: false });
+        if (!result?.ok) ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+        return;
+    }
+
+    if (record.contentId === TROLISTRI_CONTENT_ID) {
+        if (placement === "repertoire") {
+            try {
+                await ChatMessage.create({
+                    speaker: ChatMessage.getSpeaker({ actor: sourceActor }),
+                    content: `<p>${escapeHtml(localizeModule("Runesmith.invokeMessage", { name: record.name }))}</p>`,
+                    flags: { [MODULE_ID]: { runesmithInvoke: { sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId: null } } },
+                });
+            } catch (error) {
+                console.error("Oleg's QoL | Failed to post Trolistri repertoire invocation.", error);
+                ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+            }
+            return;
+        }
+        const application = (sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.[placement] ?? [])
+            .find((entry) => entry?.applicationId === applicationId && entry?.contentId === TROLISTRI_CONTENT_ID) ?? null;
+        const bearerToken = canvas.tokens?.placeables?.find((token) => token.actor?.uuid === application?.bearerActorUuid) ?? null;
+        if (!bearerToken) {
+            ui.notifications.error(localizeModule("Runesmith.trolistriBearerTokenRequired"));
+            return;
+        }
+        const result = await executeAuthorityAsGM("invokeTrolistri", {
+            sourceActorUuid: sourceActor.uuid,
+            runeUuid: record.uuid,
+            contentId: record.contentId,
+            applicationId,
+            placement,
+            bearerTokenUuid: bearerToken.document.uuid,
+        }, { notify: false });
+        if (!result?.ok) ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+        return;
+    }
+
+    if (record.contentId === ROVAN_CONTENT_ID) {
+        if (placement === "repertoire") {
+            try {
+                await ChatMessage.create({
+                    speaker: ChatMessage.getSpeaker({ actor: sourceActor }),
+                    content: `<p>${escapeHtml(localizeModule("Runesmith.invokeMessage", { name: record.name }))}</p>`,
+                    flags: { [MODULE_ID]: { runesmithInvoke: { sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId: null } } },
+                });
+            } catch (error) {
+                console.error("Oleg's QoL | Failed to post Rovan repertoire invocation.", error);
+                ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+            }
+            return;
+        }
+        const application = (sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.[placement] ?? [])
+            .find((entry) => entry?.applicationId === applicationId && entry?.contentId === ROVAN_CONTENT_ID) ?? null;
+        const bearerToken = canvas.tokens?.placeables?.find((token) => token.actor?.uuid === application?.bearerActorUuid) ?? null;
+        if (!bearerToken) {
+            ui.notifications.error(localizeModule("Runesmith.rovanBearerTokenRequired"));
+            return;
+        }
+        const result = await executeAuthorityAsGM("invokeRovan", {
+            sourceActorUuid: sourceActor.uuid,
+            runeUuid: record.uuid,
+            contentId: record.contentId,
+            applicationId,
+            placement,
+            bearerTokenUuid: bearerToken.document.uuid,
         }, { notify: false });
         if (!result?.ok) ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
         return;
@@ -7492,6 +9203,21 @@ async function invokeRunesmithRune({ sourceActor, runeUuid, applicationId = null
             applicationId,
             placement,
             targetTokenUuid: target.tokenUuid,
+        }, { notify: false });
+        if (!result?.ok) ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+        return;
+    }
+
+    if (record.contentId === OCHYGHOLL_CONTENT_ID) {
+        if (placement === "repertoire") {
+            try { await createOchyghollInvocationMessage({ sourceActor, record, placement }); }
+            catch (error) { console.error("Oleg's QoL | Failed to post Ochygholl repertoire invocation.", error); ui.notifications.error(localizeModule("Runesmith.error.invokeFailed")); }
+            return;
+        }
+        const tiDamageType = await chooseTiDamageTypeForApplication({ sourceActor, applicationId, placement });
+        if ((sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.[placement] ?? []).some((entry) => entry?.applicationId === applicationId && entry?.diacritic?.contentId === "runesmith.diacritic.ti") && !tiDamageType) return;
+        const result = await executeAuthorityAsGM("invokeOchygholl", {
+            sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, applicationId, placement, tiDamageType,
         }, { notify: false });
         if (!result?.ok) ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
         return;
@@ -7936,6 +9662,7 @@ function hasRunicSpecificActionData(actor, contentId) {
     return Boolean({
         [FEIKRIS_CONTENT_ID]: getFeikrisInvocationData,
         [RANSHU_CONTENT_ID]: getRanshuInvocationData,
+        [OCHYGHOLL_CONTENT_ID]: getOchyghollInvocationData,
         [CAMONICA_CONTENT_ID]: getCamonicaInvocationData,
         [ORALOQ_CONTENT_ID]: getOraloqInvocationData,
         [ATRYL_CONTENT_ID]: getAtrylInvocationData,
@@ -7946,11 +9673,12 @@ function hasRunicSpecificActionData(actor, contentId) {
         [THULLAX_CONTENT_ID]: getThullaxInvocationData,
         [ESVADIR_CONTENT_ID]: getEsvadirInvocationData,
         [GERMANTRIA_CONTENT_ID]: getGermantriaInvocationData,
+        [AIUEN_CONTENT_ID]: getAiuenInvocationData,
     }[contentId]?.(actor));
 }
 
 function registerRunicSpecificActions(registry, contentId, types, execute) {
-    const surface = [FEIKRIS_CONTENT_ID, PLUUNA_CONTENT_ID].includes(contentId)
+    const surface = [FEIKRIS_CONTENT_ID, PLUUNA_CONTENT_ID, AIUEN_CONTENT_ID].includes(contentId)
         ? "invoke-result"
         : "description";
     for (const type of types) {
@@ -8245,6 +9973,23 @@ function getRunicEntryActionRegistry() {
         action: getRunicSpecificActionName(intent.type),
         saveMode: getRunicSpecificSaveMode(intent, context, "olegsQolFeikrisSaveMode"),
     }));
+    registerRunicSpecificActions(registry, TROLISTRI_CONTENT_ID, [
+        RUNIC_ENTRY_ACTIONS.RUNE_SAVE,
+        RUNIC_ENTRY_ACTIONS.RUNE_TEMPLATE,
+    ], ({ intent, context }) => runTrolistriManualAction({
+        sourceActorUuid: getRunicSpecificSourceActorUuid(context),
+        runeUuid: getRunicSpecificRuneUuid(intent, context),
+        invocationId: getRunicSpecificDataset(context, "olegsQolTrolistriInvocationId"),
+        action: getRunicSpecificActionName(intent.type),
+    }));
+    registerRunicSpecificActions(registry, ROVAN_CONTENT_ID, [
+        RUNIC_ENTRY_ACTIONS.RUNE_SAVE,
+    ], ({ intent, context }) => runRovanManualAction({
+        sourceActorUuid: getRunicSpecificSourceActorUuid(context),
+        runeUuid: getRunicSpecificRuneUuid(intent, context),
+        invocationId: getRunicSpecificDataset(context, "olegsQolRovanInvocationId"),
+        action: getRunicSpecificActionName(intent.type),
+    }));
     registerRunicSpecificActions(registry, RANSHU_CONTENT_ID, [
         RUNIC_ENTRY_ACTIONS.RUNE_SAVE,
         RUNIC_ENTRY_ACTIONS.RUNE_DAMAGE,
@@ -8255,6 +10000,17 @@ function getRunicEntryActionRegistry() {
         saveMode: getRunicSpecificSaveMode(intent, context, "olegsQolRanshuSaveMode"),
         invocationId: getRunicSpecificDataset(context, "olegsQolRanshuInvocationId"),
         damageFormula: getRunicSpecificDataset(context, "olegsQolRanshuDamageFormula"),
+        root: getRunicSpecificActionRoot(context.element),
+    }));
+    registerRunicSpecificActions(registry, OCHYGHOLL_CONTENT_ID, [
+        RUNIC_ENTRY_ACTIONS.RUNE_SAVE,
+        RUNIC_ENTRY_ACTIONS.RUNE_DAMAGE,
+        RUNIC_ENTRY_ACTIONS.RUNE_TEMPLATE,
+    ], ({ intent, context }) => runOchyghollManualAction({
+        sourceActorUuid: getRunicSpecificSourceActorUuid(context),
+        runeUuid: getRunicSpecificRuneUuid(intent, context),
+        action: getRunicSpecificDataset(context, "olegsQolOchyghollAction"),
+        saveMode: getRunicSpecificSaveMode(intent, context, "olegsQolOchyghollSaveMode"),
         root: getRunicSpecificActionRoot(context.element),
     }));
     registerRunicSpecificActions(registry, CAMONICA_CONTENT_ID, [
@@ -8371,6 +10127,13 @@ function getRunicEntryActionRegistry() {
         runeUuid: getRunicSpecificRuneUuid(intent, context),
         root: getRunicSpecificActionRoot(context.element),
     }));
+    registerRunicSpecificActions(registry, AIUEN_CONTENT_ID, [
+        RUNIC_ENTRY_ACTIONS.RUNE_SAVE,
+    ], ({ intent, context }) => runAiuenManualAction({
+        sourceActorUuid: getRunicSpecificSourceActorUuid(context),
+        runeUuid: getRunicSpecificRuneUuid(intent, context),
+        action: getRunicSpecificActionName(intent.type),
+    }));
 
     runicEntryActionRegistry = registry;
     return registry;
@@ -8407,6 +10170,9 @@ function getRunicActionButtons({ sourceActor, record, presentation }) {
     }
     if (record?.contentId === RANSHU_CONTENT_ID && getRanshuInvocationData(sourceActor)) {
         return getRanshuActionButtons({ sourceActor, record, saveMode, layout });
+    }
+    if (record?.contentId === OCHYGHOLL_CONTENT_ID && getOchyghollInvocationData(sourceActor)) {
+        return getOchyghollActionButtons({ sourceActor, record, saveMode, layout });
     }
     if (record?.contentId === CAMONICA_CONTENT_ID && getCamonicaInvocationData(sourceActor)) {
         return getCamonicaActionButtons({ sourceActor, record, saveMode, layout });
@@ -11656,6 +13422,7 @@ Hooks.once("init", () => {
         handleStrategicAssessmentAttackMessage
     );
     Hooks.on("createChatMessage", handleCheckResultMessage);
+    Hooks.on("createChatMessage", handleOchyghollCheckMessage);
     Hooks.on("createChatMessage", handleBloodspraySavingThrowMessage);
     Hooks.on("createChatMessage", handleEsvadirInvocationSaveMessage);
     Hooks.on("createChatMessage", handleMarssylInvocationSaveMessage);
@@ -11664,6 +13431,8 @@ Hooks.once("init", () => {
     Hooks.on("createChatMessage", handleThullaxInvocationSaveMessage);
     Hooks.on("createChatMessage", handleLyskelInvocationSaveMessage);
     Hooks.on("createChatMessage", handleCamonicaInvocationSaveMessage);
+    Hooks.on("createChatMessage", handleTrolistriInvocationSaveMessage);
+    Hooks.on("createChatMessage", handleRovanInvocationSaveMessage);
     Hooks.on("updateChatMessage", handleEsvadirInvocationSaveMessage);
     Hooks.on("updateChatMessage", handleMarssylInvocationSaveMessage);
     Hooks.on("updateChatMessage", handleRanshuInvocationSaveMessage);
@@ -11671,6 +13440,8 @@ Hooks.once("init", () => {
     Hooks.on("updateChatMessage", handleThullaxInvocationSaveMessage);
     Hooks.on("updateChatMessage", handleLyskelInvocationSaveMessage);
     Hooks.on("updateChatMessage", handleCamonicaInvocationSaveMessage);
+    Hooks.on("updateChatMessage", handleTrolistriInvocationSaveMessage);
+    Hooks.on("updateChatMessage", handleRovanInvocationSaveMessage);
     Hooks.on("createItem", handleGuidingShotItemCreated);
     Hooks.on("createItem", handleSharedStratagemItemCreated);
     Hooks.on("createItem", handleJurrozInvocationEffectCreated);
@@ -11688,6 +13459,8 @@ Hooks.once("init", () => {
     Hooks.on("deleteItem", handleGuidingShotItemDeleted);
     Hooks.on("deleteItem", handleSharedStratagemItemDeleted);
     Hooks.on("deleteItem", handleUlgatusCooldownEffectDeleted);
+    Hooks.on("deleteItem", handleOchyghollAdjacentEffectDeleted);
+    Hooks.on("deleteItem", handleRovanEntombedDeleted);
     Hooks.on("deleteItem", handlePassiveRuneEffectsItemChange);
     Hooks.on(
         "deleteItem",
@@ -11696,6 +13469,7 @@ Hooks.once("init", () => {
     Hooks.on("updateCombat", handleGuidingShotCombatUpdate);
     Hooks.on("updateCombat", handleSharedStratagemCombatUpdate);
     Hooks.on("updateCombat", cleanupExpiredLyskelRegions);
+    Hooks.on("updateCombat", handleRovanEntombmentCombatUpdate);
     Hooks.on("preUpdateCombat", captureTracedRuneCombatSnapshot);
     Hooks.on("preUpdateCombat", captureJurrozCombatSnapshot);
     Hooks.on("createCombat", captureTracedRuneCombatSnapshot);
@@ -11726,10 +13500,20 @@ Hooks.once("init", () => {
         handleSkillNotebookAutomatedActorUpdate
     );
     Hooks.on("updateActor", handlePassiveRuneEffectsActorUpdate);
+    Hooks.on("updateActor", handleXinsalaActorUpdate);
+    Hooks.on("createToken", () => { void synchronizeAllXinsalaRegions(); });
+    Hooks.on("updateToken", () => { void synchronizeAllXinsalaRegions(); });
+    Hooks.on("deleteToken", () => { void synchronizeAllXinsalaRegions(); });
+    Hooks.on("regionEnter", (region) => { void synchronizeXinsalaRegionDocument(region); });
+    Hooks.on("regionExit", (region) => { void synchronizeXinsalaRegionDocument(region); });
+    Hooks.on("createRegion", (region) => { void synchronizeXinsalaRegionDocument(region); });
+    Hooks.on("updateRegion", (region) => { void synchronizeXinsalaRegionDocument(region); });
+    Hooks.on("deleteRegion", () => { void synchronizeAllXinsalaRegions(); });
     Hooks.on("canvasReady", rebuildGuidingShotActivationRegistry);
     Hooks.on("canvasReady", rebuildSharedStratagemActivationRegistry);
     Hooks.on("canvasReady", () => { void requestTracedRuneCombatReconciliation(); });
     Hooks.on("canvasReady", () => { void reconcileNextStrikeEffects(); });
+    Hooks.on("canvasReady", () => { void synchronizeAllXinsalaRegions(); });
 });
 
 Hooks.once("ready", async () => {
@@ -11740,11 +13524,19 @@ Hooks.once("ready", async () => {
         return;
     }
 
+    if (!installTrolistriMovementCostAdapter()) {
+        console.error(`${MODULE_TITLE} | Trolistri movement-cost adapter is unavailable.`);
+    }
+    if (!installRovanFlyActionGuard()) {
+        console.error(`${MODULE_TITLE} | Rovan Fly/Arrest a Fall guard is unavailable.`);
+    }
+
     registerAvailableIchelsuFlatCheckRules();
 
     if (isRunesmithChangesEnabled()) await runeRegistry.initialize();
     void reconcileNextStrikeEffects();
     void cleanupExpiredLyskelRegions();
+    void synchronizeAllXinsalaRegions();
 
     const module = game.modules.get(MODULE_ID);
     if (module) {
@@ -20701,6 +22493,28 @@ function getMessageSpeakerActor(message) {
         (message?.speaker?.actor ? game.actors?.get(message.speaker.actor) : null);
 }
 
+function handleOchyghollCheckMessage(message, _options, userId) {
+    const context = message?.flags?.pf2e?.context;
+    // PF2e's structured context is the only classifier used here. In
+    // particular, save, flat-check, initiative, and damage contexts never
+    // satisfy either exact type below.
+    if (!isRunesmithChangesEnabled() || !message?.isCheckRoll || !["attack-roll", "skill-check"].includes(context?.type) ||
+        userId !== game.user?.id || message?.author?.id !== game.user?.id) return;
+    void executeAuthorityAsGM("applyOchyghollTrigger", { messageId: message.id }, { notify: false })
+        .catch((error) => console.error("Oleg's QoL | Ochygholl check trigger request failed.", { messageId: message.id, error }));
+}
+
+async function handleOchyghollAdjacentEffectDeleted(item) {
+    if (!game.user?.isGM || game.users?.activeGM !== game.user ||
+        !item?.flags?.[MODULE_ID]?.[OCHYGHOLL_ADJACENT_EFFECT_FLAG] || item.parent?.documentName !== "Actor") return;
+    const condition = [...(item.parent.items ?? [])].find((entry) =>
+        entry?.type === "condition" && entry.slug === "doomed" && entry.flags?.pf2e?.grantedBy?.id === item.id
+    );
+    if (condition?.id && item.parent.items?.has?.(condition.id)) {
+        await item.parent.deleteEmbeddedDocuments("Item", [condition.id]);
+    }
+}
+
 async function handleMarssylInvocationSaveMessage(message) {
     if (!isRunesmithChangesEnabled() || !message?.isCheckRoll || message?.flags?.pf2e?.context?.type !== "saving-throw") return;
     const invocationId = getMarssylInvocationIdFromSave(message);
@@ -20861,6 +22675,131 @@ async function handleCamonicaInvocationSaveMessage(message) {
     try { await executeAuthorityAsGM("resolveCamonicaInvocationSave", { invocationId, saveMessageId: message.id }, { notify: false }); }
     catch (error) { console.error("Oleg's QoL | Failed to request Camonica invocation save resolution.", { invocationId, error }); }
     finally { pendingCamonicaSaveResolutionRequests.delete(invocationId); }
+}
+
+async function handleTrolistriInvocationSaveMessage(message) {
+    if (!isRunesmithChangesEnabled() || !message?.isCheckRoll || message?.flags?.pf2e?.context?.type !== "saving-throw") return;
+    const invocationId = getTrolistriInvocationIdFromSave(message);
+    if (!invocationId || pendingTrolistriSaveResolutionRequests.has(message.id)) return;
+    pendingTrolistriSaveResolutionRequests.add(message.id);
+    try {
+        await executeAuthorityAsGM("resolveTrolistriInvocationSave", { invocationId, saveMessageId: message.id }, { notify: false });
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to request Trolistri save resolution.", { invocationId, error });
+    } finally {
+        pendingTrolistriSaveResolutionRequests.delete(message.id);
+    }
+}
+
+function findRovanInvocationMarker(value, seen = new Set()) {
+    if (typeof value === "string") return value.startsWith(ROVAN_INVOCATION_OPTION_PREFIX) ? value : null;
+    if (!value || typeof value !== "object" || seen.has(value)) return null;
+    seen.add(value);
+    for (const entry of Array.isArray(value) ? value : Object.values(value)) {
+        const marker = findRovanInvocationMarker(entry, seen);
+        if (marker) return marker;
+    }
+    return null;
+}
+
+function getRovanInvocationIdFromSave(message) {
+    const marker = findRovanInvocationMarker(message?.rolls?.[0]?.options) ??
+        findRovanInvocationMarker(message?.flags?.pf2e?.context);
+    return marker?.slice(ROVAN_INVOCATION_OPTION_PREFIX.length) || null;
+}
+
+async function handleRovanInvocationSaveMessage(message) {
+    if (!isRunesmithChangesEnabled() || !message?.isCheckRoll || message?.flags?.pf2e?.context?.type !== "saving-throw") return;
+    const invocationId = getRovanInvocationIdFromSave(message);
+    if (!invocationId || pendingRovanSaveResolutionRequests.has(message.id)) return;
+    pendingRovanSaveResolutionRequests.add(message.id);
+    try {
+        await executeAuthorityAsGM("resolveRovanInvocationSave", { invocationId, saveMessageId: message.id }, { notify: false });
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to request Rovan save resolution.", { invocationId, error });
+    } finally {
+        pendingRovanSaveResolutionRequests.delete(message.id);
+    }
+}
+
+async function createRovanPetrifiedEffect({ targetActor, sourceActor, entombment }) {
+    const existing = [...(targetActor?.items ?? [])].find((item) => item?.type === "effect" &&
+        item.flags?.[MODULE_ID]?.[ROVAN_PETRIFIED_FLAG]?.invocationId === entombment?.invocationId);
+    if (existing) return existing;
+    const [petrified] = await getRovanConditionTemplates("petrified") ?? [];
+    if (!petrified?.uuid) return null;
+    const [effect] = await targetActor.createEmbeddedDocuments("Item", [{
+        name: localizeModule("Runesmith.rovanPetrifiedName"), type: "effect", img: petrified.img,
+        system: {
+            description: { value: localizeModule("Runesmith.rovanPetrifiedDescription"), gm: "" },
+            rules: [{ key: "GrantItem", uuid: petrified.uuid, flag: ROVAN_PETRIFIED_FLAG, allowDuplicate: true,
+                onDeleteActions: { grantee: "cascade", granter: "cascade" } }],
+            slug: "rovan-petrified", level: { value: 17 }, traits: { value: ["earth"], otherTags: [] },
+            duration: { value: -1, unit: "unlimited", expiry: null, sustained: false }, tokenIcon: { show: true },
+            unidentified: false, fromSpell: false, badge: null, context: rovanEffectContext(sourceActor, targetActor),
+        },
+        flags: { [MODULE_ID]: { [ROVAN_PETRIFIED_FLAG]: {
+            invocationId: entombment.invocationId, sourceActorUuid: sourceActor.uuid, targetActorUuid: targetActor.uuid, contentId: ROVAN_CONTENT_ID,
+        } } },
+    }]);
+    return effect ?? null;
+}
+
+async function finalizeRovanEntombmentExpiry({ targetActorUuid, effectId = null, entombment = null }) {
+    if (!isRunesmithChangesEnabled() || !game.user?.isGM || game.users?.activeGM !== game.user ||
+        typeof targetActorUuid !== "string" || !targetActorUuid || !entombment?.sourceActorUuid || !entombment?.invocationId) return false;
+    const lockKey = `${targetActorUuid}:${entombment.invocationId}`;
+    if (pendingRovanEntombmentExpiries.has(lockKey)) return false;
+    pendingRovanEntombmentExpiries.add(lockKey);
+    try {
+        const [targetActor, sourceActor] = await Promise.all([fromUuid(targetActorUuid), fromUuid(entombment.sourceActorUuid)]);
+        if (targetActor?.documentName !== "Actor" || sourceActor?.documentName !== "Actor") return false;
+        const current = typeof effectId === "string" ? targetActor.items.get(effectId) : null;
+        if (current && (!current.system?.expired || current.flags?.[MODULE_ID]?.[ROVAN_ENTOMBED_FLAG]?.invocationId !== entombment.invocationId)) return false;
+        // A manually removed, still-active Entombed Effect never reaches this
+        // branch. An expired effect may already be gone because PF2e removed it.
+        if (current) await current.delete();
+        return Boolean(await createRovanPetrifiedEffect({ targetActor, sourceActor, entombment }));
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to finalize Rovan entombment.", { targetActorUuid, effectId, error });
+        return false;
+    } finally {
+        pendingRovanEntombmentExpiries.delete(lockKey);
+    }
+}
+
+function handleRovanEntombedDeleted(effect) {
+    const entombment = effect?.flags?.[MODULE_ID]?.[ROVAN_ENTOMBED_FLAG] ?? null;
+    if (!isRunesmithChangesEnabled() || effect?.type !== "effect" || !effect.system?.expired || !entombment?.targetActorUuid) return;
+    // All clients receive embedded-document deletion. Only the active GM is
+    // allowed to turn an actually expired Rovan Effect into Petrified.
+    setTimeout(() => { void finalizeRovanEntombmentExpiry({
+        targetActorUuid: entombment.targetActorUuid,
+        effectId: effect.id,
+        entombment,
+    }); }, 0);
+}
+
+async function handleRovanEntombmentCombatUpdate() {
+    if (!isRunesmithChangesEnabled() || !game.user?.isGM || game.users?.activeGM !== game.user) return;
+    // Token actors are not in game.actors. Include them so a synthetic bearer
+    // also completes its natural Entombed expiry when PF2e retains expired
+    // Effects instead of deleting them immediately.
+    const actors = new Map((game.actors ?? []).map((actor) => [actor.uuid, actor]));
+    for (const scene of game.scenes ?? []) {
+        for (const token of scene.tokens ?? []) {
+            const actor = token.actor;
+            if (actor?.documentName === "Actor") actors.set(actor.uuid, actor);
+        }
+    }
+    for (const actor of actors.values()) {
+        for (const effect of actor.itemTypes?.effect ?? []) {
+            const entombment = effect.flags?.[MODULE_ID]?.[ROVAN_ENTOMBED_FLAG] ?? null;
+            if (effect.system?.expired && entombment?.targetActorUuid === actor.uuid) {
+                await finalizeRovanEntombmentExpiry({ targetActorUuid: actor.uuid, effectId: effect.id, entombment });
+            }
+        }
+    }
 }
 
 function getBloodsprayCastRank({
@@ -21121,6 +23060,8 @@ async function ensureEffectCompendium() {
         getJurrozInvocationEffectTemplateSource(),
         getUlgatusInvocationEffectTemplateSource(10),
         getUlgatusInvocationEffectTemplateSource(20),
+        getPiteregrinTranspositionActionSource(),
+        getAiuenTeleportActionSource(),
     ];
     const index = await pack.getIndex();
     const missingSources = sources.filter(
@@ -21502,6 +23443,47 @@ function getLyskelClumsyEffectSource() {
             context: null,
         },
         flags: { [MODULE_ID]: { lyskelClumsyTemplate: { feature: LYSKEL_CONTENT_ID } } },
+    };
+}
+
+function getPiteregrinTranspositionActionSource() {
+    return {
+        _id: PITEREGRIN_TRANSPOSITION_ACTION_ID,
+        name: localizeModule("Runesmith.piteregrinTranspositionName"),
+        type: "action",
+        img: "systems/pf2e/icons/actions/OneAction.webp",
+        system: {
+            actionType: { value: "action" },
+            actions: { value: 1 },
+            category: "interaction",
+            description: { value: "<p>@Localize[OLEGSQOL.Runesmith.piteregrinTranspositionDescription]</p>", gm: "" },
+            publication: { license: "ORC", remaster: true, title: "Oleg's QoL", authors: "" },
+            rules: [],
+            slug: "piteregrin-transposition",
+            traits: { value: ["concentrate", "teleportation"], otherTags: [] },
+        },
+        flags: { [MODULE_ID]: { piteregrinTranspositionTemplate: { feature: PITEREGRIN_CONTENT_ID } } },
+    };
+}
+
+function getAiuenTeleportActionSource() {
+    return {
+        _id: AIUEN_TELEPORT_ACTION_ID,
+        name: localizeModule("Runesmith.aiuenTeleportActionName"),
+        type: "action",
+        img: "systems/pf2e/icons/actions/OneAction.webp",
+        system: {
+            actionType: { value: "action" },
+            actions: { value: 1 },
+            category: "interaction",
+            description: { value: "<p>@Localize[OLEGSQOL.Runesmith.aiuenTeleportActionDescription]</p>", gm: "" },
+            frequency: { max: 1, per: "turn", value: 1 },
+            publication: { license: "ORC", remaster: true, title: "Oleg's QoL", authors: "" },
+            rules: [],
+            slug: "aiuen-elf-gate-teleport",
+            traits: { value: ["teleportation"], otherTags: [] },
+        },
+        flags: { [MODULE_ID]: { aiuenTeleportTemplate: { feature: AIUEN_CONTENT_ID } } },
     };
 }
 

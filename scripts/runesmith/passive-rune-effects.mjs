@@ -12,6 +12,10 @@ const YUDICI_AC_BONUS_EFFECT_ID = "YudiciACBonus001";
 const YUDICI_AC_BONUS_EFFECT_UUID = `Compendium.${MODULE_ID}.effects.Item.${YUDICI_AC_BONUS_EFFECT_ID}`;
 const JURROZ_OFF_GUARD_EFFECT_ID = "JurzOffGuard0001";
 const JURROZ_OFF_GUARD_EFFECT_UUID = `Compendium.${MODULE_ID}.effects.Item.${JURROZ_OFF_GUARD_EFFECT_ID}`;
+const PITEREGRIN_TRANSPOSITION_ACTION_ID = "PitrTransAct0001";
+const PITEREGRIN_TRANSPOSITION_ACTION_UUID = `Compendium.${MODULE_ID}.effects.Item.${PITEREGRIN_TRANSPOSITION_ACTION_ID}`;
+const AIUEN_TELEPORT_ACTION_ID = "AiuenGateAct0001";
+const AIUEN_TELEPORT_ACTION_UUID = `Compendium.${MODULE_ID}.effects.Item.${AIUEN_TELEPORT_ACTION_ID}`;
 // Retained only to reconcile the invalid embedded Aura Effects created by the
 // previous implementation. New Pluuna applications never create this role.
 const PLUUNA_AURA_EFFECT_ROLE = "pluuna-aura-effect";
@@ -44,6 +48,11 @@ const SUPPORTED_CONTENT_IDS = new Set([
     "runesmith.rune.jurroz",
     "runesmith.rune.yudici",
     "runesmith.rune.zohk",
+    "runesmith.rune.piteregrin",
+    "runesmith.rune.aiuen",
+    "runesmith.rune.trolistri",
+    "runesmith.rune.rovan",
+    "runesmith.rune.ochygholl",
 ]);
 const KOJASTRI_ENERGY_TYPES = new Set(["cold", "electricity", "fire"]);
 const SANCTIFIED_DIACRITIC_EFFECTS = Object.freeze({
@@ -51,6 +60,7 @@ const SANCTIFIED_DIACRITIC_EFFECTS = Object.freeze({
     "runesmith.diacritic.sar": Object.freeze({ bearerTrait: "unholy", damageTrait: "holy" }),
 });
 const PF2E_ENFEEBLED_CONDITION_UUID = "Compendium.pf2e.conditionitems.Item.MIRkyAjyBeXivMa7";
+const PF2E_DOOMED_CONDITION_UUID = "Compendium.pf2e.conditionitems.Item.3uh1r86TzbQvosxv";
 
 export function getApplicationEffectTraits(application) {
     const diacriticTrait = validAttachedDiacritic(application?.diacritic)
@@ -212,13 +222,33 @@ async function resolveUuid(uuid) {
     }
 }
 
-async function resolveCarrier(application) {
+function resolveEmbeddedItem(actor, uuid) {
+    if (actor?.documentName !== "Actor" || typeof uuid !== "string" || !uuid) return null;
+    return [...(actor.items ?? [])].find((item) => item?.uuid === uuid) ?? null;
+}
+
+async function resolveCarrierActor(uuid, bearerActor = null) {
+    const resolved = await resolveUuid(uuid);
+    if (resolved?.documentName === "Actor") return resolved;
+    return bearerActor?.documentName === "Actor" && bearerActor.uuid === uuid ? bearerActor : null;
+}
+
+function matchesProvidedBearer(actor, bearerActor) {
+    return !bearerActor || actor?.uuid === bearerActor.uuid;
+}
+
+/**
+ * Resolves the one passive Effect carrier for both Etched and Traced
+ * applications. A Traced synthetic Token Actor may be supplied explicitly:
+ * unlike world actors it cannot always be recovered through game.actors.
+ */
+export async function resolvePassiveRuneCarrier(application, { bearerActor = null } = {}) {
     if (!isSupportedApplication(application)) return null;
 
     // Inth-/Sar- apply to the bearer of every compatible base rune, including
     // a rune that otherwise has no passive Effect implementation.
     if (hasSanctifiedDiacritic(application)) {
-        const actor = await resolveUuid(application.bearerActorUuid);
+        const actor = await resolveCarrierActor(application.bearerActorUuid, bearerActor);
         return actor?.documentName === "Actor" ? { actor, item: null, strike: null } : null;
     }
 
@@ -244,16 +274,22 @@ async function resolveCarrier(application) {
             "runesmith.rune.ranshu",
             "runesmith.rune.lyskel",
             "runesmith.rune.zohk",
+            "runesmith.rune.piteregrin",
+            "runesmith.rune.aiuen",
+            "runesmith.rune.trolistri",
+            "runesmith.rune.rovan",
+            "runesmith.rune.ochygholl",
         ].includes(application.contentId)) return null;
-        const actor = await resolveUuid(application.targetUuid);
+        const actor = await resolveCarrierActor(application.targetUuid, bearerActor);
         if (application.contentId === "runesmith.rune.ranshu" && actor?.uuid !== application.bearerActorUuid) return null;
-        return actor?.documentName === "Actor" ? { actor, item: null } : null;
+        return actor?.documentName === "Actor" && matchesProvidedBearer(actor, bearerActor) ? { actor, item: null } : null;
     }
 
     if (application.targetKind === "item") {
-        const item = await resolveUuid(application.targetUuid);
+        const item = await resolveUuid(application.targetUuid) ?? resolveEmbeddedItem(bearerActor, application.targetUuid);
         const actor = item?.actor ?? null;
         if (item?.documentName !== "Item" || actor?.documentName !== "Actor") return null;
+        if (!matchesProvidedBearer(actor, bearerActor)) return null;
         if (["runesmith.rune.holtrik", "runesmith.rune.oljinex"].includes(application.contentId) && item.type !== "shield") return null;
         if (application.contentId === "runesmith.rune.yudici" && item.type !== "shield") return null;
         if (["runesmith.rune.esvadir", "runesmith.rune.marssyl", "runesmith.rune.cruonign"].includes(application.contentId) &&
@@ -262,9 +298,9 @@ async function resolveCarrier(application) {
         return { actor, item, strike: null };
     }
 
-    if (!["runesmith.rune.esvadir", "runesmith.rune.marssyl"].includes(application.contentId) || application.targetKind !== "strike") return null;
-    const actor = await resolveUuid(application.bearerActorUuid);
-    if (actor?.documentName !== "Actor") return null;
+    if (!["runesmith.rune.esvadir", "runesmith.rune.marssyl", "runesmith.rune.cruonign"].includes(application.contentId) || application.targetKind !== "strike") return null;
+    const actor = await resolveCarrierActor(application.bearerActorUuid, bearerActor);
+    if (actor?.documentName !== "Actor" || !matchesProvidedBearer(actor, bearerActor)) return null;
     const strike = getPreparedUnarmedStrikes(actor).find((candidate) =>
         candidate.id === application.strikeId && candidate.itemUuid === application.targetUuid
     );
@@ -303,6 +339,11 @@ function effectNameKey(contentId, application = null) {
         "runesmith.rune.yudici": "Runesmith.passiveEffects.yudiciName",
         "runesmith.rune.zohk": "Runesmith.passiveEffects.zohkName",
         "runesmith.rune.kojastri": "Runesmith.passiveEffects.kojastriName",
+        "runesmith.rune.piteregrin": "Runesmith.passiveEffects.piteregrinName",
+        "runesmith.rune.aiuen": "Runesmith.passiveEffects.aiuenName",
+        "runesmith.rune.trolistri": "Runesmith.passiveEffects.trolistriName",
+        "runesmith.rune.rovan": "Runesmith.passiveEffects.rovanName",
+        "runesmith.rune.ochygholl": "Runesmith.passiveEffects.ochyghollName",
     }[contentId] ?? null;
 }
 
@@ -672,6 +713,36 @@ function buildBaseRules(application, sourceActor, carrier) {
                 type: "circumstance",
                 value: -5,
             }];
+        case "runesmith.rune.piteregrin":
+            // Transposition is a player-controlled granted Action, not an
+            // automatic movement Rule Element.
+            return [];
+        case "runesmith.rune.aiuen":
+            // Teleportation is a player-controlled granted Action, not an
+            // automatic movement Rule Element.
+            return [];
+        case "runesmith.rune.trolistri":
+            // The directional terrain calculation belongs to Foundry V14's
+            // movement-cost pipeline. This source-linked Effect is its
+            // authoritative, immediately removable bearer marker.
+            return [];
+        case "runesmith.rune.rovan":
+            // SpeedStatistic exposes land as `land-speed` and every other
+            // movement type as its own domain. Do not use `all-speeds` here:
+            // it would incorrectly apply both penalties to land Speed.
+            return [{
+                key: "FlatModifier",
+                selector: "land-speed",
+                slug: "rovan-land-speed-penalty",
+                type: "status",
+                value: -20,
+            }, {
+                key: "FlatModifier",
+                selector: ["burrow-speed", "climb-speed", "fly-speed", "swim-speed"],
+                slug: "rovan-other-speeds-penalty",
+                type: "status",
+                value: -40,
+            }];
         case "runesmith.rune.kojastri": {
             const energyType = getKojastriEnergyType(application);
             if (!energyType) return [];
@@ -793,9 +864,48 @@ function getSanctifiedDiacriticEnfeebledRule(application, carrier) {
     }];
 }
 
+function getPiteregrinTranspositionRule(application) {
+    if (application?.contentId !== "runesmith.rune.piteregrin") return [];
+    return [{
+        key: "GrantItem",
+        uuid: PITEREGRIN_TRANSPOSITION_ACTION_UUID,
+        flag: "piteregrinTransposition",
+        allowDuplicate: false,
+        onDeleteActions: { grantee: "cascade", granter: "cascade" },
+    }];
+}
+
+function getAiuenTeleportRule(application) {
+    if (application?.contentId !== "runesmith.rune.aiuen") return [];
+    return [{
+        key: "GrantItem",
+        uuid: AIUEN_TELEPORT_ACTION_UUID,
+        flag: "aiuenTeleport",
+        allowDuplicate: false,
+        onDeleteActions: { grantee: "cascade", granter: "cascade" },
+    }];
+}
+
+function getOchyghollDoomedRule(application) {
+    if (application?.contentId !== "runesmith.rune.ochygholl") return [];
+    // This GrantItem owns only the Doomed condition from this application;
+    // cascading its child therefore cannot touch another source's Doomed.
+    return [{
+        key: "GrantItem",
+        uuid: PF2E_DOOMED_CONDITION_UUID,
+        flag: "ochyghollDoomed",
+        allowDuplicate: true,
+        alterations: [{ mode: "override", property: "badge-value", value: 1 }],
+        onDeleteActions: { grantee: "cascade", granter: "cascade" },
+    }];
+}
+
 function buildRules(application, sourceActor, carrier) {
     return [
         ...getSanctifiedDiacriticEnfeebledRule(application, carrier),
+        ...getPiteregrinTranspositionRule(application),
+        ...getAiuenTeleportRule(application),
+        ...getOchyghollDoomedRule(application),
         ...buildBaseRules(application, sourceActor, carrier),
     ];
 }
@@ -855,6 +965,16 @@ function buildDescription(application, sourceActor, carrier, localize) {
             return getCamonicaPassiveDescription(sourceActor, localize);
         case "runesmith.rune.lyskel":
             return localize("Runesmith.passiveEffects.lyskelDescription");
+        case "runesmith.rune.piteregrin":
+            return localize("Runesmith.passiveEffects.piteregrinDescription");
+        case "runesmith.rune.aiuen":
+            return localize("Runesmith.passiveEffects.aiuenDescription");
+        case "runesmith.rune.trolistri":
+            return localize("Runesmith.passiveEffects.trolistriDescription");
+        case "runesmith.rune.rovan":
+            return localize("Runesmith.passiveEffects.rovanDescription");
+        case "runesmith.rune.ochygholl":
+            return localize("Runesmith.passiveEffects.ochyghollDescription");
         case "runesmith.rune.kojastri": {
             const energyType = getKojastriEnergyType(application);
             if (!energyType) return "";
@@ -997,20 +1117,52 @@ function effectMatches(effect, source) {
     return JSON.stringify(comparableEffect(effect)) === JSON.stringify(comparableEffect(source));
 }
 
-function hasSanctifiedDiacriticGrant(effectOrSource) {
+const PASSIVE_GRANT_FLAGS = Object.freeze([
+    "sanctifiedDiacriticEnfeebled",
+    "piteregrinTransposition",
+    "aiuenTeleport",
+]);
+
+function hasPassiveGrant(effectOrSource, flag) {
     const rules = effectOrSource?.system?.rules ?? [];
     return Array.isArray(rules) && rules.some((rule) =>
-        rule?.key === "GrantItem" && rule?.flag === "sanctifiedDiacriticEnfeebled"
+        rule?.key === "GrantItem" && rule?.flag === flag
     );
 }
 
-function requiresSanctifiedDiacriticGrantRecreation(actor, effect, source) {
-    const currentHasGrant = hasSanctifiedDiacriticGrant(effect);
-    const desiredHasGrant = hasSanctifiedDiacriticGrant(source);
-    if (currentHasGrant !== desiredHasGrant) return true;
-    if (!desiredHasGrant) return false;
-    const grantedId = effect?.flags?.pf2e?.itemGrants?.sanctifiedDiacriticEnfeebled?.id;
-    return typeof grantedId !== "string" || !actor?.items?.has?.(grantedId);
+/**
+ * PF2e normally cascades GrantItem children, but synthetic token actors can
+ * retain the child condition after their parent Effect is deleted. Remove
+ * only a Doomed condition whose PF2e grant points to one of our own
+ * Ochygholl parent Effects; unrelated Doomed sources remain untouched.
+ */
+export async function removeOchyghollGrantedConditions(actor, parentEffectIds) {
+    const parentIds = new Set((Array.isArray(parentEffectIds) ? parentEffectIds : [])
+        .filter((id) => typeof id === "string" && id));
+    if (actor?.documentName !== "Actor" || !parentIds.size) return 0;
+    const ownedParents = new Set([...(actor.items ?? [])]
+        .filter((item) => parentIds.has(item.id) && hasPassiveGrant(item, "ochyghollDoomed"))
+        .map((item) => item.id));
+    if (!ownedParents.size) return 0;
+    const childIds = [...(actor.items ?? [])].filter((item) =>
+        item?.type === "condition" && item.slug === "doomed" &&
+        ownedParents.has(item.flags?.pf2e?.grantedBy?.id)
+    ).map((item) => item.id);
+    if (childIds.length) await actor.deleteEmbeddedDocuments("Item", childIds);
+    return childIds.length;
+}
+
+// PF2e evaluates GrantItem only when the granting Effect is created. Recreate
+// a passive carrier whenever a required grant changes or its child is absent.
+export function requiresPassiveGrantRecreation(actor, effect, source) {
+    return PASSIVE_GRANT_FLAGS.some((flag) => {
+        const currentHasGrant = hasPassiveGrant(effect, flag);
+        const desiredHasGrant = hasPassiveGrant(source, flag);
+        if (currentHasGrant !== desiredHasGrant) return true;
+        if (!desiredHasGrant) return false;
+        const grantedId = effect?.flags?.pf2e?.itemGrants?.[flag]?.id;
+        return typeof grantedId !== "string" || !actor?.items?.has?.(grantedId);
+    });
 }
 
 function getAllPassiveEffects() {
@@ -1041,7 +1193,7 @@ async function buildSynchronizationPlan(sourceActor, applicationId, localize) {
         .map((entry) => [entry.effect.uuid, entry]));
     const desired = new Map();
     for (const application of applications) {
-        const carrier = await resolveCarrier(application);
+        const carrier = await resolvePassiveRuneCarrier(application);
         const record = runeRegistry.get(application.contentId);
         if (!carrier || !record) continue;
         // Unlinked Token actors are synthetic and are not present in
@@ -1080,7 +1232,7 @@ async function buildSynchronizationPlan(sourceActor, applicationId, localize) {
             continue;
         }
         seen.add(effectKey);
-        if (requiresSanctifiedDiacriticGrantRecreation(actor, effect, target.source)) {
+        if (requiresPassiveGrantRecreation(actor, effect, target.source)) {
             planOperation(operations, "delete", actor, effect);
             planOperation(operations, "create", target.actor, null, target.source);
         } else if (!effectMatches(effect, target.source)) {
@@ -1108,7 +1260,10 @@ async function executePlan(operations) {
     }
     for (const [actor, group] of grouped) {
         const existingDeletes = group.deletes.filter((id) => actor.items?.has?.(id));
-        if (existingDeletes.length) await actor.deleteEmbeddedDocuments("Item", existingDeletes);
+        if (existingDeletes.length) {
+            await removeOchyghollGrantedConditions(actor, existingDeletes);
+            await actor.deleteEmbeddedDocuments("Item", existingDeletes);
+        }
         if (group.creates.length) await actor.createEmbeddedDocuments("Item", group.creates);
         if (group.updates.length) await actor.updateEmbeddedDocuments("Item", group.updates);
     }
@@ -1143,7 +1298,7 @@ export async function removePassiveRuneEffects({ sourceActor, application = null
     const snapshot = application && application.applicationId === applicationId ? application : readApplications(sourceActor)
         .find((entry) => entry?.applicationId === applicationId) ?? null;
     if (!snapshot || !isSupportedApplication(snapshot)) return { ok: false, code: "application-not-found" };
-    const carrier = await resolveCarrier(snapshot);
+    const carrier = await resolvePassiveRuneCarrier(snapshot);
     const bearerActor = carrier?.actor?.uuid ? carrier.actor : await resolveUuid(snapshot.bearerActorUuid);
     // Custom targets and already-missing bearers cannot retain a reachable
     // embedded Effect. Treat them as an idempotent cleanup success.
@@ -1156,7 +1311,10 @@ export async function removePassiveRuneEffects({ sourceActor, application = null
     });
     if (!force && !canModifyActor(bearerActor, user)) return { ok: false, code: "authority-required" };
     const current = matches.map((effect) => effect.id).filter((id) => bearerActor.items?.has?.(id));
-    if (current.length) await bearerActor.deleteEmbeddedDocuments("Item", current);
+    if (current.length) {
+        await removeOchyghollGrantedConditions(bearerActor, current);
+        await bearerActor.deleteEmbeddedDocuments("Item", current);
+    }
     return { ok: true, changed: matches.length };
 }
 

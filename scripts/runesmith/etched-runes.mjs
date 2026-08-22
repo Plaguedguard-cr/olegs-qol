@@ -8,6 +8,9 @@ import {
     getKojastriEnergyType,
     getPassiveRuneDescription,
     getPassiveRuneRules,
+    removeOchyghollGrantedConditions,
+    requiresPassiveGrantRecreation,
+    resolvePassiveRuneCarrier,
     getThullaxResistanceReduction,
 } from "./passive-rune-effects.mjs";
 import {
@@ -27,6 +30,7 @@ import {
     consumeRunesmithPerTraceOverride,
     hasRunesmithPerTraceOverride,
 } from "./diacritic-per-trace.mjs";
+import { cleanupXinsalaApplication, isXinsalaApplication } from "./xinsala-region.mjs";
 
 const MODULE_ID = "olegs-qol";
 const I18N_PREFIX = "OLEGSQOL.Runesmith";
@@ -44,6 +48,7 @@ const ULGATUS_ACTIVE_EFFECT_ROLE = "ulgatus-active";
 const ULGATUS_COOLDOWN_EFFECT_ROLE = "ulgatus-cooldown";
 const NESH_DIACRITIC_CONTENT_ID = "runesmith.diacritic.nesh";
 const TRACE_MAXIMUM_DISTANCE = 30;
+const XINSALA_CONTENT_ID = "runesmith.rune.xinsala";
 
 function isRunesmithChangesEnabled() {
     try {
@@ -542,7 +547,16 @@ async function validateNewApplication(sourceActor, contentId, bearerActorUuid, b
         if (!isValidCustomTargetLabel(label) || bearerActorUuid !== null || bearerTokenUuid !== null || targetUuid !== null || strikeId !== null) return { error: "customTargetRequired" };
         const normalizedOptions = normalizePassiveConfiguration(contentId, configurationOptions, sourceActor);
         if (PASSIVE_CONFIGURATION_IDS.has(contentId) && !normalizedOptions) return { error: "configurationRequired" };
-        return { record, maximum, bearer: null, target: { kind: "custom", label }, bearerTokenUuid: null, options: normalizedOptions ?? {} };
+        // Xinsala's scene Region is the target. Unlike ordinary custom labels,
+        // its stable Region UUID is required later by passive sync and Invoke.
+        const xinsalaRegionUuid = configurationOptions?.xinsala?.regionUuid;
+        if (contentId === XINSALA_CONTENT_ID && (typeof xinsalaRegionUuid !== "string" || !xinsalaRegionUuid)) return { error: "createFailed" };
+        return {
+            record, maximum, bearer: null, target: { kind: "custom", label }, bearerTokenUuid: null,
+            options: contentId === XINSALA_CONTENT_ID
+                ? { xinsala: { regionUuid: xinsalaRegionUuid } }
+                : normalizedOptions ?? {},
+        };
     }
     const bearer = await resolveUuid(bearerActorUuid);
     if (!bearer?.uuid) return { error: "createFailed" };
@@ -626,6 +640,50 @@ async function saveApplication(actor, details, replaceId = null, onBeforeUpdate,
     catch (error) { console.error(`Oleg's QoL | Failed to save ${applicationState} rune.`, error); if (notify) ui.notifications.error(localize("error.createFailed")); return result(false, "createFailed"); }
 }
 
+async function placeXinsalaRegion({ actor, applicationId, placement }) {
+    const scene = canvas.scene ?? null;
+    const gridSize = Number(scene?.grid?.size ?? canvas.grid?.size);
+    const gridDistance = Number(scene?.grid?.distance ?? canvas.grid?.distance);
+    if (scene?.documentName !== "Scene" || !Number.isFinite(gridSize) || gridSize <= 0 || !Number.isFinite(gridDistance) || gridDistance <= 0 || typeof canvas.regions?.placeRegion !== "function") throw new Error("Xinsala Region placement is unavailable.");
+    const region = await canvas.regions.placeRegion({
+        name: localize("xinsalaRegionName"), color: game.user?.color?.toString() ?? "#5b8ecb", visibility: CONST.REGION_VISIBILITY.ALWAYS,
+        highlightMode: "coverage", displayMeasurements: true, ownership: { [game.user.id]: CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER }, attachment: { token: null },
+        // A scene point has no token base. The Region is a free-placed circle;
+        // PF2e's area metadata below preserves its emanation semantics.
+        shapes: [{ type: "ellipse", x: 0, y: 0, radiusX: (30 * gridSize) / gridDistance, radiusY: (30 * gridSize) / gridDistance, rotation: 0, hole: false, gridBased: true }],
+        flags: { [MODULE_ID]: { xinsalaRegion: { contentId: XINSALA_CONTENT_ID, applicationId, placement, sourceActorUuid: actor.uuid, regionUuid: null } }, pf2e: { areaShape: "emanation", origin: { actor: actor.uuid, traits: ["magical"] } } },
+    });
+    if (!region?.uuid) return null;
+    await region.update({ [`flags.${MODULE_ID}.xinsalaRegion.regionUuid`]: region.uuid });
+    return region;
+}
+
+async function openXinsalaRuneApplication({ actor, applicationState, onChanged, onBeforeUpdate }) {
+    const record = runeRegistry.get(XINSALA_CONTENT_ID);
+    if (!isRunesmith(actor) || !canUpdate(actor) || !record || record.level > (getRunesmithCharacterLevel(actor) ?? 0) || !getKnownRunesmithContentIds(actor).has(XINSALA_CONTENT_ID)) { ui.notifications.error(localize("error.createFailed")); return false; }
+    if (applicationState === "etched" && isRunesmithInActiveCombat(actor)) { ui.notifications.warn(localize("combatUnavailable")); return false; }
+    const sheet = actor.sheet ?? null;
+    const wasMinimized = Boolean(sheet?.minimized ?? sheet?._minimized);
+    const applicationId = foundry.utils.randomID();
+    let region = null;
+    try {
+        if (!wasMinimized && typeof sheet?.minimize === "function") await sheet.minimize();
+        region = await placeXinsalaRegion({ actor, applicationId, placement: applicationState });
+        if (!region) return false;
+        const saved = await saveApplication(actor, { applicationId, contentId: XINSALA_CONTENT_ID, bearerActorUuid: null, bearerTokenUuid: null, targetKind: "custom", targetUuid: null, strikeId: null, targetLabel: localize("xinsalaRegionName"), options: { xinsala: { regionUuid: region.uuid } } }, null, onBeforeUpdate, applicationState, { notify: false, returnResult: true });
+        if (!saved?.ok) { await region.parent.deleteEmbeddedDocuments("Region", [region.id]); ui.notifications.error(localize("xinsalaPlacementFailed")); return false; }
+        await onChanged?.(actor);
+        return true;
+    } catch (error) {
+        if (region?.parent?.deleteEmbeddedDocuments) await region.parent.deleteEmbeddedDocuments("Region", [region.id]);
+        console.error("Oleg's QoL | Xinsala Region placement failed.", error);
+        ui.notifications.error(localize("xinsalaPlacementFailed"));
+        return false;
+    } finally {
+        if (!wasMinimized && typeof sheet?.maximize === "function") await sheet.maximize();
+    }
+}
+
 async function openRunesmithRuneApplication({ actor, contentId, onChanged, onBeforeUpdate, applicationState = "etched" }) {
     const tracing = applicationState === "traced";
     const record = runeRegistry.get(contentId);
@@ -636,6 +694,7 @@ async function openRunesmithRuneApplication({ actor, contentId, onChanged, onBef
         await openDiacriticEtch({ actor, diacritic: record, onChanged, onBeforeUpdate });
         return;
     }
+    if (contentId === XINSALA_CONTENT_ID) return openXinsalaRuneApplication({ actor, applicationState, onChanged, onBeforeUpdate });
     const profile = getEtchTargetProfile(contentId);
     if (!profile || !validateEtchTargetProfiles(runeRegistry.getAll())) { console.warn("Oleg's QoL | Invalid etched rune target profile.", { contentId, usage: record.usage }); ui.notifications.error(localize("error.createFailed")); return; }
     const candidates = bearerCandidates(actor, profile).map((candidate, index) => ({ ...candidate, ...getApplicationTargets(candidate.actor, profile, actor, candidate.token), index }));
@@ -814,6 +873,7 @@ async function deleteTracedRunePlaceholderIds(targetActor, effectIds, sourceActo
     const currentIds = getExistingTracedRunePlaceholderIds(targetActor, effectIds, sourceActorUuid, applicationId);
     if (!currentIds.length) return true;
     try {
+        await removeOchyghollGrantedConditions(targetActor, currentIds);
         await targetActor.deleteEmbeddedDocuments("Item", currentIds);
         return true;
     } catch (error) {
@@ -877,22 +937,6 @@ function getTracedRunePresentation(application) {
     };
 }
 
-function hasSanctifiedDiacriticGrant(effectOrSource) {
-    const rules = effectOrSource?.system?.rules ?? [];
-    return Array.isArray(rules) && rules.some((rule) =>
-        rule?.key === "GrantItem" && rule?.flag === "sanctifiedDiacriticEnfeebled"
-    );
-}
-
-function requiresSanctifiedDiacriticGrantRecreation(actor, effect, source) {
-    const currentHasGrant = hasSanctifiedDiacriticGrant(effect);
-    const desiredHasGrant = hasSanctifiedDiacriticGrant(source);
-    if (currentHasGrant !== desiredHasGrant) return true;
-    if (!desiredHasGrant) return false;
-    const grantedId = effect?.flags?.pf2e?.itemGrants?.sanctifiedDiacriticEnfeebled?.id;
-    return typeof grantedId !== "string" || !actor?.items?.has?.(grantedId);
-}
-
 function getUlgatusEffectState(application) {
     return application?.options?.ulgatusState === "cooldown" ? "cooldown" : "active";
 }
@@ -934,59 +978,8 @@ function getTracedRuneExpiryDescription(application, sourceActor, existingDescri
     };
 }
 
-async function getTracedPassiveCarrier(application, bearerActor) {
-    if (validAttachedDiacritic(application?.diacritic) &&
-        ["runesmith.diacritic.inth", "runesmith.diacritic.sar"].includes(application.diacritic.contentId)) {
-        return bearerActor?.documentName === "Actor" ? { actor: bearerActor, item: null, strike: null } : null;
-    }
-    if (["runesmith.rune.astillu", "runesmith.rune.feikris", "runesmith.rune.ledria", "runesmith.rune.rehgog", "runesmith.rune.pluuna", "runesmith.rune.tilus", "runesmith.rune.zohk", "runesmith.rune.baruiel", "runesmith.rune.ichelsu", "runesmith.rune.jurroz", "runesmith.rune.oraloq"].includes(application?.contentId) &&
-        application.targetKind === "creature" && application.targetUuid === bearerActor?.uuid) {
-        return { actor: bearerActor, item: null, strike: null };
-    }
-    if (["runesmith.rune.feikris", "runesmith.rune.atryl", "runesmith.rune.thullax", "runesmith.rune.camonica", "runesmith.rune.lyskel", "runesmith.rune.kojastri", "runesmith.rune.ulgatus"].includes(application?.contentId)) {
-        if (!["runesmith.rune.kojastri", "runesmith.rune.ulgatus"].includes(application.contentId) && application.targetKind === "creature" && application.targetUuid === bearerActor?.uuid) {
-            return { actor: bearerActor, item: null, strike: null };
-        }
-        if (application.targetKind === "item") {
-            const item = await resolveUuid(application.targetUuid);
-            return item?.documentName === "Item" && item.actor?.uuid === bearerActor?.uuid &&
-                (!["runesmith.rune.feikris", "runesmith.rune.kojastri", "runesmith.rune.ulgatus"].includes(application.contentId) || item.type === "armor")
-                ? { actor: bearerActor, item, strike: null }
-                : null;
-        }
-        return null;
-    }
-    if (application?.contentId === "runesmith.rune.ranshu") {
-        if (application.targetKind === "creature" && application.targetUuid === bearerActor?.uuid) {
-            return { actor: bearerActor, item: null, strike: null };
-        }
-        if (application.targetKind === "item") {
-            const item = await resolveUuid(application.targetUuid);
-            return item?.documentName === "Item" && item.actor?.uuid === bearerActor?.uuid
-                ? { actor: bearerActor, item, strike: null }
-                : null;
-        }
-        return null;
-    }
-    if (!["runesmith.rune.esvadir", "runesmith.rune.marssyl", "runesmith.rune.holtrik", "runesmith.rune.oljinex", "runesmith.rune.pluuna"].includes(application?.contentId)) return null;
-    if (application.targetKind === "item") {
-        const item = await resolveUuid(application.targetUuid);
-        return item?.documentName === "Item" && item.actor?.uuid === bearerActor?.uuid &&
-            (application.contentId !== "runesmith.rune.oljinex" || item.type === "shield")
-            ? { actor: bearerActor, item, strike: null }
-            : null;
-    }
-    if (application.targetKind === "strike") {
-        const strike = getPreparedUnarmedStrikes(bearerActor).find((candidate) =>
-            candidate.id === application.strikeId && candidate.itemUuid === application.targetUuid
-        );
-        return strike ? { actor: bearerActor, item: null, strike } : null;
-    }
-    return null;
-}
-
 async function createTracedRunePlaceholderSource({ sourceActorUuid, sourceActor, application, presentation, bearerActor, existingDescription = null }) {
-    const carrier = await getTracedPassiveCarrier(application, bearerActor);
+    const carrier = await resolvePassiveRuneCarrier(application, { bearerActor });
     const localizePassive = (key, replacements) => game.i18n.format(`OLEGSQOL.${key}`, replacements);
     const passiveDescription = carrier
         ? getPassiveRuneDescription(application, sourceActor, carrier, localizePassive)
@@ -1081,7 +1074,7 @@ async function synchronizeTracedRunePlaceholderEffect({ sourceActor, application
                         currentPrimary.flags?.[MODULE_ID]?.tracedRunePlaceholder,
                         source.flags?.[MODULE_ID]?.tracedRunePlaceholder,
                     );
-                if (requiresSanctifiedDiacriticGrantRecreation(targetActor, currentPrimary, source)) {
+                if (requiresPassiveGrantRecreation(targetActor, currentPrimary, source)) {
                     await targetActor.deleteEmbeddedDocuments("Item", [currentPrimary.id]);
                     const [created] = await targetActor.createEmbeddedDocuments("Item", [source]);
                     if (!created) return false;
@@ -1299,7 +1292,8 @@ export async function processTracedRunesmithCombatTurnAuthority({ combatId, sour
             if (!changed) continue;
             await writeTracedApplicationsAuthority(sourceActor, next);
             for (const application of expired) {
-                await removeTracedRunePlaceholderEffect({
+                if (isXinsalaApplication(application)) await cleanupXinsalaApplication({ sourceActor, application });
+                else await removeTracedRunePlaceholderEffect({
                     sourceActorUuid: sourceActor.uuid,
                     targetActorUuid: application.bearerActorUuid,
                     applicationId: application.applicationId,
@@ -1337,7 +1331,8 @@ export async function clearTracedRunesmithCombatAuthority({ sourceActorUuid, com
     try {
         await writeTracedApplicationsAuthority(context.sourceActor, context.applications.filter((application) => !applicationIds.includes(application?.applicationId)));
         for (const application of context.selected) {
-            await removeTracedRunePlaceholderEffect({
+            if (isXinsalaApplication(application)) await cleanupXinsalaApplication({ sourceActor: context.sourceActor, application });
+            else await removeTracedRunePlaceholderEffect({
                 sourceActorUuid,
                 targetActorUuid: application.bearerActorUuid,
                 applicationId: application.applicationId,
@@ -1652,6 +1647,7 @@ export async function openTraceRunesmithRune({ actor, contentId, onChanged, onBe
         notifyTraceFailure("traceFailed");
         return;
     }
+    if (contentId === XINSALA_CONTENT_ID) return openXinsalaRuneApplication({ actor, applicationState: "traced", onChanged, onBeforeUpdate });
     const selectedTarget = getSelectedTraceTarget();
     if (!selectedTarget.ok) {
         notifyTraceFailure(selectedTarget.code);
@@ -2419,7 +2415,8 @@ export async function removeTracedRunesmithApplication({ actor, applicationId, o
         const operationId = foundry.utils.randomID();
         await onBeforeUpdate?.(actor, operationId);
         await actor.update({ [`flags.${MODULE_ID}.runesmith`]: flags }, { olegsQolRunesmithApplicationUpdate: "traced", olegsQolOperationId: operationId });
-        if (!await removeTracedRunePlaceholderEffect({
+        if (isXinsalaApplication(application)) await cleanupXinsalaApplication({ sourceActor: actor, application });
+        else if (!await removeTracedRunePlaceholderEffect({
             sourceActorUuid: actor.uuid,
             targetActorUuid: application.bearerActorUuid,
             applicationId,
@@ -2446,7 +2443,7 @@ export async function removeEtchedRunesmithApplication({ actor, applicationId, o
     if (!latest.some((candidate) => candidate?.applicationId === applicationId)) { removingApplications.delete(applicationId); ui.notifications.error(localize("error.removeFailed")); return false; }
     const flags = foundry.utils.deepClone(actor.flags?.[MODULE_ID]?.runesmith ?? {});
     flags.applications = { ...(flags.applications && typeof flags.applications === "object" ? flags.applications : {}), etched: latest.filter((candidate) => candidate?.applicationId !== applicationId) };
-    try { const operationId = foundry.utils.randomID(); await onBeforeUpdate?.(actor, operationId); await actor.update({ [`flags.${MODULE_ID}.runesmith`]: flags }, { olegsQolRunesmithEtchedUpdate: true, olegsQolOperationId: operationId, ...updateOptions }); await onChanged?.(actor); return true; }
+    try { const operationId = foundry.utils.randomID(); await onBeforeUpdate?.(actor, operationId); await actor.update({ [`flags.${MODULE_ID}.runesmith`]: flags }, { olegsQolRunesmithEtchedUpdate: true, olegsQolOperationId: operationId, ...updateOptions }); if (isXinsalaApplication(application)) await cleanupXinsalaApplication({ sourceActor: actor, application }); await onChanged?.(actor); return true; }
     catch (error) { console.error("Oleg's QoL | Failed to remove etched rune.", error); ui.notifications.error(localize("error.removeFailed")); return false; }
     finally { removingApplications.delete(applicationId); }
 }

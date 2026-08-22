@@ -10,8 +10,7 @@ const DAMAGE_RUNES = new Set([
     "runesmith.rune.lyskel", "runesmith.rune.marssyl", "runesmith.rune.pluuna",
     "runesmith.rune.ranshu", "runesmith.rune.thullax", "runesmith.rune.cruonign",
     "runesmith.rune.kojastri",
-    "runesmith.rune.oraloq", "runesmith.rune.trolistri", "runesmith.rune.ochygholl",
-    "runesmith.rune.rovan",
+    "runesmith.rune.oraloq", "runesmith.rune.ochygholl",
 ]);
 // Keep Eck compatibility explicit. When a new damage-dealing rune gets a
 // completed Invocation flow, test it with Eck- and add it here only after the live test passes.
@@ -22,8 +21,7 @@ const ECK_DAMAGE_RUNES = new Set([
 ]);
 const ECK_PENDING_DAMAGE_RUNES = new Set([
     "runesmith.rune.marssyl", "runesmith.rune.pluuna",
-    "runesmith.rune.germantria", "runesmith.rune.trolistri", "runesmith.rune.ochygholl",
-    "runesmith.rune.rovan",
+    "runesmith.rune.germantria", "runesmith.rune.ochygholl",
 ]);
 // En- deliberately has its own explicit set. It accepts every currently
 // implemented Invocation that actually deals damage, including Marssyl's
@@ -33,7 +31,7 @@ const EN_DAMAGE_RUNES = new Set([
     "runesmith.rune.atryl", "runesmith.rune.camonica", "runesmith.rune.esvadir",
     "runesmith.rune.lyskel", "runesmith.rune.marssyl", "runesmith.rune.ranshu",
     "runesmith.rune.thullax", "runesmith.rune.kojastri", "runesmith.rune.oraloq",
-    "runesmith.rune.cruonign",
+    "runesmith.rune.cruonign", "runesmith.rune.ochygholl",
 ]);
 const ELEMENTAL_DAMAGE_RUNES = new Set([
     "runesmith.rune.atryl", "runesmith.rune.lyskel", "runesmith.rune.ranshu", "runesmith.rune.thullax",
