@@ -9,7 +9,7 @@ const DAMAGE_RUNES = new Set([
     "runesmith.rune.atryl", "runesmith.rune.camonica", "runesmith.rune.esvadir",
     "runesmith.rune.lyskel", "runesmith.rune.marssyl", "runesmith.rune.pluuna",
     "runesmith.rune.ranshu", "runesmith.rune.thullax", "runesmith.rune.cruonign",
-    "runesmith.rune.germantria", "runesmith.rune.kojastri",
+    "runesmith.rune.kojastri",
     "runesmith.rune.oraloq", "runesmith.rune.trolistri", "runesmith.rune.ochygholl",
     "runesmith.rune.rovan",
 ]);
@@ -18,10 +18,10 @@ const DAMAGE_RUNES = new Set([
 const ECK_DAMAGE_RUNES = new Set([
     "runesmith.rune.atryl", "runesmith.rune.camonica", "runesmith.rune.esvadir",
     "runesmith.rune.lyskel", "runesmith.rune.ranshu", "runesmith.rune.thullax",
-    "runesmith.rune.kojastri", "runesmith.rune.oraloq",
+    "runesmith.rune.kojastri", "runesmith.rune.oraloq", "runesmith.rune.cruonign",
 ]);
 const ECK_PENDING_DAMAGE_RUNES = new Set([
-    "runesmith.rune.marssyl", "runesmith.rune.pluuna", "runesmith.rune.cruonign",
+    "runesmith.rune.marssyl", "runesmith.rune.pluuna",
     "runesmith.rune.germantria", "runesmith.rune.trolistri", "runesmith.rune.ochygholl",
     "runesmith.rune.rovan",
 ]);
@@ -33,6 +33,7 @@ const EN_DAMAGE_RUNES = new Set([
     "runesmith.rune.atryl", "runesmith.rune.camonica", "runesmith.rune.esvadir",
     "runesmith.rune.lyskel", "runesmith.rune.marssyl", "runesmith.rune.ranshu",
     "runesmith.rune.thullax", "runesmith.rune.kojastri", "runesmith.rune.oraloq",
+    "runesmith.rune.cruonign",
 ]);
 const ELEMENTAL_DAMAGE_RUNES = new Set([
     "runesmith.rune.atryl", "runesmith.rune.lyskel", "runesmith.rune.ranshu", "runesmith.rune.thullax",

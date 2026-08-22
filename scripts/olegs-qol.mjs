@@ -49,6 +49,8 @@ import {
     applyRunesmithPreparedResistanceAdjustments,
     getAtrylResistanceReduction,
     getCamonicaPassiveDamage,
+    getCruonignScaling,
+    getGermantriaHealing,
     getKojastriEnergyType,
     getKojastriScaling,
     getOljinexHardnessBonus,
@@ -58,6 +60,10 @@ import {
     reconcilePassiveRuneEffects,
     synchronizePassiveRuneEffects,
 } from "./runesmith/passive-rune-effects.mjs";
+import {
+    getCruonignPostIwrVoidDamage,
+    isCruonignIwrAdapterSupported,
+} from "./runesmith/cruonign-iwr-adapter.mjs";
 import {
     executeAuthorityAsGM,
     initializeSocketLibAuthority,
@@ -113,6 +119,9 @@ const LYSKEL_CONTENT_ID = "runesmith.rune.lyskel";
 const ZOHK_CONTENT_ID = "runesmith.rune.zohk";
 const HOLTRIK_CONTENT_ID = "runesmith.rune.holtrik";
 const OLJINEX_CONTENT_ID = "runesmith.rune.oljinex";
+const CRUONIGN_CONTENT_ID = "runesmith.rune.cruonign";
+const CRUONIGN_TEMP_HP_FLAG = "cruonignLeechingTempHp";
+const GERMANTRIA_CONTENT_ID = "runesmith.rune.germantria";
 const LEDRIA_CONTENT_ID = "runesmith.rune.ledria";
 const ICHELSU_CONTENT_ID = "runesmith.rune.ichelsu";
 const ULGATUS_CONTENT_ID = "runesmith.rune.ulgatus";
@@ -136,6 +145,8 @@ const RUNE_SPECIFIC_ACTIONS_CONTENT_IDS = new Set([
     ESVADIR_CONTENT_ID,
     LYSKEL_CONTENT_ID,
     ZOHK_CONTENT_ID,
+    CRUONIGN_CONTENT_ID,
+    GERMANTRIA_CONTENT_ID,
 ]);
 
 function getAuthorityInvocationDiacriticModifier({ application, baseRune, applications, sourceActor, tiDamageType = null }) {
@@ -552,6 +563,8 @@ const MARSSYL_DAMAGE_RESERVATION_FLAG = "marssylDamageReservation";
 const MARSSYL_SAVE_OPTION_PREFIX = "olegs-qol:marssyl-invocation:";
 const REHGOG_DEBUG_PREFIX = "[Oleg's QoL][RehgogDebug]";
 const pendingEsvadirInvocations = new Set();
+const pendingCruonignInvocations = new Set();
+const pendingGermantriaInvocations = new Set();
 const pendingAstilluInvocations = new Set();
 const pendingFeikrisInvocations = new Set();
 const pendingJurrozInvocations = new Set();
@@ -1128,6 +1141,10 @@ initializeSocketLibAuthority({
         ["applyJurrozOffGuard", applyJurrozOffGuardAuthority],
         ["configureJurrozInvocationEffect", configureJurrozInvocationEffectAuthority],
         ["invokeEsvadir", withSanctifiedInvocationPresentation(invokeEsvadirAuthority)],
+        ["invokeCruonign", withSanctifiedInvocationPresentation(invokeCruonignAuthority)],
+        ["invokeGermantria", invokeGermantriaAuthority],
+        ["applyGermantriaTransfer", applyGermantriaTransferAuthority],
+        ["fadeGermantria", fadeGermantriaAuthority],
         ["invokeRehgog", withSanctifiedInvocationPresentation(invokeRehgogAuthority)],
         ["invokeMarssyl", withSanctifiedInvocationPresentation(invokeMarssylAuthority)],
         ["invokeRanshu", withSanctifiedInvocationPresentation(invokeRanshuAuthority)],
@@ -1602,6 +1619,157 @@ async function invokeEsvadirAuthority({ sourceActorUuid, runeUuid, contentId, ap
         return { ok: false, code: "esvadir-invocation-failed" };
     } finally {
         pendingEsvadirInvocations.delete(lockKey);
+    }
+}
+
+async function getCruonignApplicationStrikeItem(application, bearerActor) {
+    if (!application || application.targetKind !== "item" || bearerActor?.documentName !== "Actor") return null;
+    const item = await fromUuid(application.targetUuid ?? "");
+    if (item?.documentName !== "Item" || item.type !== "weapon" || item.actor?.uuid !== bearerActor.uuid ||
+        !matchesEtchDamageRequirement(getEtchTargetProfile(CRUONIGN_CONTENT_ID), item)) return null;
+    return item;
+}
+
+async function invokeCruonignAuthority({ sourceActorUuid, runeUuid, contentId, applicationId, placement, requestingUserId }) {
+    if (!isRunesmithChangesEnabled() || !game.user?.isGM || game.users?.activeGM !== game.user ||
+        contentId !== CRUONIGN_CONTENT_ID || !["etched", "traced"].includes(placement) ||
+        ![sourceActorUuid, runeUuid, applicationId].every((value) => typeof value === "string" && value)) {
+        return { ok: false, code: "invalid-cruonign-invocation" };
+    }
+    const lockKey = `${sourceActorUuid}:${placement}:${applicationId}`;
+    if (pendingCruonignInvocations.has(lockKey)) return { ok: false, code: "cruonign-invocation-busy" };
+    pendingCruonignInvocations.add(lockKey);
+    try {
+        const sourceActor = await fromUuid(sourceActorUuid);
+        if (!getRunesmithPrimaryClass(sourceActor) || !getCruonignInvocationData(sourceActor)) {
+            return { ok: false, code: "invalid-cruonign-invocation" };
+        }
+        await runeRegistry.initialize();
+        const record = getCruonignRecord(runeUuid);
+        const applications = sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.[placement];
+        const application = Array.isArray(applications)
+            ? applications.find((entry) => entry?.applicationId === applicationId && entry?.contentId === CRUONIGN_CONTENT_ID)
+            : null;
+        const normalized = (await getAvailableRunicApplications(sourceActor)).find((entry) =>
+            entry.applicationId === applicationId && entry.placement === placement && entry.rune?.uuid === record?.uuid);
+        const bearerActor = await fromUuid(application?.bearerActorUuid ?? "");
+        const strikeItem = await getCruonignApplicationStrikeItem(application, bearerActor);
+        const linkedEffect = [...(bearerActor?.items ?? [])].some((item) => {
+            const flags = placement === "etched"
+                ? item?.flags?.[MODULE_ID]?.passiveRuneEffect
+                : item?.flags?.[MODULE_ID]?.tracedRunePlaceholder;
+            return flags?.applicationId === applicationId && flags?.contentId === CRUONIGN_CONTENT_ID &&
+                flags?.sourceActorUuid === sourceActor.uuid && flags?.bearerActorUuid === bearerActor.uuid;
+        });
+        if (!record || !application || !normalized || !strikeItem || !linkedEffect) {
+            return { ok: false, code: "cruonign-application-unavailable" };
+        }
+        const diacriticModifier = getAuthorityInvocationDiacriticModifier({ application, baseRune: record, applications, sourceActor });
+        if (requiresInvocationDiacriticModifier(application) && !diacriticModifier) {
+            return { ok: false, code: "cruonign-application-unavailable" };
+        }
+        let removed = false;
+        if (placement === "etched") {
+            const result = await removeEtchedRunesmithApplicationAndEffect({ actor: sourceActor, applicationId, force: true });
+            removed = Boolean(result?.ok && !(sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.etched ?? [])
+                .some((entry) => entry?.applicationId === applicationId));
+        } else {
+            const nextFlags = foundry.utils.deepClone(sourceActor.flags?.[MODULE_ID]?.runesmith ?? {});
+            nextFlags.applications = {
+                ...(nextFlags.applications && typeof nextFlags.applications === "object" ? nextFlags.applications : {}),
+                traced: applications.filter((entry) => entry?.applicationId !== applicationId),
+            };
+            await sourceActor.update({ [`flags.${MODULE_ID}.runesmith`]: nextFlags }, {
+                olegsQolRunesmithInvocation: "cruonign", olegsQolOperationId: foundry.utils.randomID(),
+            });
+            removed = Boolean((await removeTracedRunePlaceholderAuthority({
+                sourceActorUuid: sourceActor.uuid, targetActorUuid: bearerActor.uuid, applicationId,
+            }))?.ok);
+        }
+        if (!removed) return { ok: false, code: "cruonign-effect-removal-failed" };
+        await createCruonignInvocationMessage({
+            sourceActor,
+            record: getInvocationPresentationRecord(record, application),
+            placement,
+            applicationId,
+            diacriticModifier,
+        });
+        return { ok: true };
+    } catch (error) {
+        console.error("Oleg's QoL | Cruonign invocation authority failed.", { sourceActorUuid, applicationId, placement, error });
+        return { ok: false, code: "cruonign-invocation-failed" };
+    } finally {
+        pendingCruonignInvocations.delete(lockKey);
+    }
+}
+
+async function getGermantriaApplicationContext({ sourceActor, bearerActorUuid, applicationId, placement }) {
+    if (!getRunesmithPrimaryClass(sourceActor) || !["etched", "traced"].includes(placement) ||
+        ![bearerActorUuid, applicationId].every((value) => typeof value === "string" && value)) return null;
+    const applications = sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.[placement];
+    const application = Array.isArray(applications)
+        ? applications.find((entry) => entry?.applicationId === applicationId && entry?.contentId === GERMANTRIA_CONTENT_ID &&
+            entry?.targetKind === "creature" && entry?.bearerActorUuid === bearerActorUuid && entry?.targetUuid === bearerActorUuid)
+        : null;
+    const bearerActor = await fromUuid(bearerActorUuid).catch(() => null);
+    if (!application || bearerActor?.documentName !== "Actor") return null;
+    const linkedEffect = [...(bearerActor.items ?? [])].some((item) => {
+        const flags = placement === "etched"
+            ? item?.flags?.[MODULE_ID]?.passiveRuneEffect
+            : item?.flags?.[MODULE_ID]?.tracedRunePlaceholder;
+        return flags?.applicationId === applicationId && flags?.contentId === GERMANTRIA_CONTENT_ID &&
+            flags?.sourceActorUuid === sourceActor.uuid && flags?.bearerActorUuid === bearerActor.uuid;
+    });
+    return linkedEffect ? { application, bearerActor } : null;
+}
+
+async function invokeGermantriaAuthority({ sourceActorUuid, runeUuid, contentId, applicationId, placement }) {
+    if (!isRunesmithChangesEnabled() || !game.user?.isGM || game.users?.activeGM !== game.user ||
+        contentId !== GERMANTRIA_CONTENT_ID || !["etched", "traced"].includes(placement) ||
+        ![sourceActorUuid, runeUuid, applicationId].every((value) => typeof value === "string" && value)) {
+        return { ok: false, code: "invalid-germantria-invocation" };
+    }
+    const lockKey = `${sourceActorUuid}:${placement}:${applicationId}`;
+    if (pendingGermantriaInvocations.has(lockKey)) return { ok: false, code: "germantria-invocation-busy" };
+    pendingGermantriaInvocations.add(lockKey);
+    try {
+        const sourceActor = await fromUuid(sourceActorUuid);
+        await runeRegistry.initialize();
+        const record = getGermantriaRecord(runeUuid);
+        const rawApplication = sourceActor?.flags?.[MODULE_ID]?.runesmith?.applications?.[placement]
+            ?.find?.((entry) => entry?.applicationId === applicationId) ?? null;
+        const context = await getGermantriaApplicationContext({
+            sourceActor, bearerActorUuid: rawApplication?.bearerActorUuid, applicationId, placement,
+        });
+        const normalized = (await getAvailableRunicApplications(sourceActor)).find((entry) =>
+            entry.applicationId === applicationId && entry.placement === placement && entry.rune?.uuid === record?.uuid);
+        if (!record || !context || !normalized) return { ok: false, code: "germantria-application-unavailable" };
+
+        let removed = false;
+        if (placement === "etched") {
+            const result = await removeEtchedRunesmithApplicationAndEffect({ actor: sourceActor, applicationId, force: true });
+            removed = Boolean(result?.ok);
+        } else {
+            const applications = sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.traced ?? [];
+            const nextFlags = foundry.utils.deepClone(sourceActor.flags?.[MODULE_ID]?.runesmith ?? {});
+            nextFlags.applications = { ...nextFlags.applications, traced: applications.filter((entry) => entry?.applicationId !== applicationId) };
+            await sourceActor.update({ [`flags.${MODULE_ID}.runesmith`]: nextFlags }, {
+                olegsQolRunesmithInvocation: "germantria", olegsQolOperationId: foundry.utils.randomID(),
+            });
+            removed = Boolean((await removeTracedRunePlaceholderAuthority({
+                sourceActorUuid: sourceActor.uuid, targetActorUuid: context.bearerActor.uuid, applicationId,
+            }))?.ok);
+        }
+        if (!removed) return { ok: false, code: "germantria-effect-removal-failed" };
+        await createGermantriaInvocationMessage({
+            sourceActor, record: getInvocationPresentationRecord(record, context.application), placement, applicationId,
+        });
+        return { ok: true };
+    } catch (error) {
+        console.error("Oleg's QoL | Germantria invocation authority failed.", { sourceActorUuid, applicationId, placement, error });
+        return { ok: false, code: "germantria-invocation-failed" };
+    } finally {
+        pendingGermantriaInvocations.delete(lockKey);
     }
 }
 
@@ -5469,7 +5637,7 @@ function getRunicSpecificActionAttributes(record, action) {
     return `data-olegs-qol-action="${type}" data-olegs-qol-content-id="${escapeHtml(record.contentId)}" data-olegs-qol-placement="repertoire"`;
 }
 
-function getRunicActionDescriptorPresentation({ layout, data, saveActionLabel, damageActionLabel, damageType, fallbackSaveLabel, fallbackDamageLabel, baseDamageType = null, modifier = null }) {
+function getRunicActionDescriptorPresentation({ layout, data, saveActionLabel, damageActionLabel, damageType, fallbackSaveLabel, fallbackDamageLabel, baseDamageType = null, modifier = null, includeDamageTypeInValue = true }) {
     const damagePresentation = typeof baseDamageType === "string"
         ? getInvocationDamagePresentation({ formula: data.formula, displayFormula: data.displayFormula, damageType: baseDamageType, modifier })
         : null;
@@ -5484,10 +5652,12 @@ function getRunicActionDescriptorPresentation({ layout, data, saveActionLabel, d
     const format = (label, value) => localizeModule("Runesmith.runicActionWithValue", { label, value });
     return {
         saveLabel: format(saveActionLabel, localizeModule("Runesmith.runicActionSaveDC", { dc: data.dc })),
-        damageLabel: format(damageActionLabel, localizeModule("Runesmith.runicActionDamageFormula", {
-            formula: resolvedData.displayFormula,
-            damageType: resolvedDamageType,
-        })),
+        damageLabel: format(damageActionLabel, includeDamageTypeInValue
+            ? localizeModule("Runesmith.runicActionDamageFormula", {
+                formula: resolvedData.displayFormula,
+                damageType: resolvedDamageType,
+            })
+            : resolvedData.displayFormula),
     };
 }
 
@@ -6849,6 +7019,159 @@ function bindRunicEntryChatActions(root) {
     });
 }
 
+function getCruonignRecord(runeUuid = null) {
+    const record = runeRegistry.get(CRUONIGN_CONTENT_ID);
+    return record?.kind === "rune" && (!runeUuid || record.uuid === runeUuid) ? record : null;
+}
+
+function getCruonignInvocationData(sourceActor) {
+    const dc = Number(getRunicEntryClassDC(sourceActor)?.value);
+    const scaling = getCruonignScaling(sourceActor);
+    return Number.isInteger(dc) && dc > 0 ? {
+        dc, ...scaling, formula: `${scaling.invocationDice}d10[void]`, displayFormula: `${scaling.invocationDice}d10`,
+    } : null;
+}
+
+function getCruonignActionButtons({ sourceActor, record, saveMode, layout = "chat", includeHealing = false, modifier = null }) {
+    const data = getCruonignInvocationData(sourceActor);
+    if (!data) throw new Error("Cruonign invocation data is unavailable.");
+    const damageType = modifier?.damageType === "spirit" ? "spirit" : "void";
+    const damageTypeLabel = localizeModule(damageType === "spirit" ? "Runesmith.runicDamageTypeSpirit" : "Runesmith.runicDamageTypeVoid");
+    const { saveLabel, damageLabel } = getRunicActionDescriptorPresentation({
+        layout, data, saveActionLabel: localizeModule("Runesmith.cruonignBasicFortitudeSave"),
+        damageActionLabel: localizeModule("Runesmith.runicActionInvokeDamage"),
+        damageType: damageTypeLabel,
+        fallbackSaveLabel: localizeModule("Runesmith.cruonignFortitudeSaveButton", { dc: data.dc }),
+        fallbackDamageLabel: localizeModule("Runesmith.cruonignInvokeDamage", { formula: data.displayFormula, damageType: damageTypeLabel }),
+        baseDamageType: "void", modifier,
+    });
+    const attributes = `data-olegs-qol-source-actor-uuid="${escapeHtml(sourceActor.uuid)}" data-olegs-qol-rune-uuid="${escapeHtml(record.uuid)}"`;
+    const healing = includeHealing ? `<button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "effect")} ${attributes}>${escapeHtml(localizeModule("Runesmith.cruonignHealingButton", { value: data.healing }))}</button>` : "";
+    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)}"><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "save")} data-olegs-qol-cruonign-save-mode="${escapeHtml(saveMode)}" ${attributes}>${escapeHtml(saveLabel)}</button><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "damage")} ${attributes}>${escapeHtml(damageLabel)}</button><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "template")} ${attributes}>${escapeHtml(localizeModule("Runesmith.cruonignConeButton"))}</button>${healing}</div>`;
+}
+
+async function placeCruonignCone({ sourceActor }) {
+    const scene = canvas.scene ?? null;
+    const gridSize = Number(scene?.grid?.size ?? canvas.grid?.size);
+    const gridDistance = Number(scene?.grid?.distance ?? canvas.grid?.distance);
+    if (scene?.documentName !== "Scene" || !Number.isFinite(gridSize) || gridSize <= 0 ||
+        !Number.isFinite(gridDistance) || gridDistance <= 0 || typeof canvas.regions?.placeRegion !== "function") {
+        throw new Error("Cruonign cone placement is unavailable.");
+    }
+    // `placeRegion` starts V14's placement preview. Its fixed cone radius
+    // means pointer movement chooses position and orientation only.
+    return canvas.regions.placeRegion({
+        name: localizeModule("Runesmith.cruonignConeButton"),
+        color: game.user?.color?.toString() ?? "#000000",
+        visibility: CONST.REGION_VISIBILITY.ALWAYS,
+        highlightMode: "coverage",
+        displayMeasurements: true,
+        ownership: { [game.user.id]: CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER },
+        shapes: [{
+            type: "cone",
+            x: 0,
+            y: 0,
+            radius: (30 * gridSize) / gridDistance,
+            angle: 90,
+            rotation: 0,
+            hole: false,
+            gridBased: true,
+        }],
+        flags: { pf2e: { areaShape: "cone", origin: { actor: sourceActor.uuid, traits: [] } } },
+    });
+}
+
+async function runCruonignManualAction({ sourceActorUuid, runeUuid, action, saveMode = null, root = null }) {
+    if (!isRunesmithChangesEnabled() || !["save", "damage", "template", "effect"].includes(action)) return;
+    const sourceActor = await fromUuid(sourceActorUuid);
+    await runeRegistry.initialize();
+    const record = getCruonignRecord(runeUuid);
+    const data = getCruonignInvocationData(sourceActor);
+    if (!getRunesmithPrimaryClass(sourceActor) || !record || !data || !(game.user?.isGM || sourceActor?.isOwner)) {
+        ui.notifications.error(localizeModule("Runesmith.error.invokeUnavailable"));
+        return;
+    }
+    try {
+        const modifier = getChatMessageInvocationDiacriticModifier(root);
+        if (action === "save") {
+            if (saveMode === "inline") await postManualSavingThrowLink({ sourceActor, data, type: "fortitude", basic: true });
+            else await openAtrylSaveDialog({ sourceActor, data, saveLabelKey: "Runesmith.cruonignFortitudeSaveButton", modifier });
+        } else if (action === "damage") {
+            await openInvocationDamageRoll({ sourceActor, root, formula: data.formula, modifier });
+        } else if (action === "template") {
+            await placeCruonignCone({ sourceActor });
+        } else {
+            await openInvocationDamageRoll({ sourceActor, root, formula: `${data.healing}[healing]` });
+        }
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to run Cruonign invocation action.", error);
+        ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+    }
+}
+
+async function createCruonignInvocationMessage({ sourceActor, record, placement = "repertoire", applicationId = null, diacriticModifier = null }) {
+    const data = getCruonignInvocationData(sourceActor);
+    if (!data) throw new Error("Cruonign invocation data is unavailable.");
+    const damageType = diacriticModifier?.damageType ?? "void";
+    const formula = `${data.invocationDice}d10[${damageType}]`;
+    const damageLink = `@Damage[${formula}|baseFormula:${formula}|immutable:true${getInvocationDamageTraitSuffix(diacriticModifier)}]{${localizeModule("Runesmith.cruonignInvokeDamage", { formula: data.displayFormula, damageType: localizeModule(damageType === "spirit" ? "Runesmith.runicDamageTypeSpirit" : "Runesmith.runicDamageTypeVoid") })}}`;
+    const description = await TextEditor.enrichHTML(localizeModule("Runesmith.cruonignInvocationDescription", { healing: data.healing, damageLink }), {
+        relativeTo: sourceActor, rollData: sourceActor.getRollData?.() ?? {},
+    });
+    return ChatMessage.create({
+        speaker: ChatMessage.getSpeaker({ actor: sourceActor }),
+        content: `<article class="olegs-qol-esvadir-invocation"><h2>${escapeHtml(record.name)}</h2>${description}${getCruonignActionButtons({ sourceActor, record, saveMode: placement === "repertoire" ? "inline" : "dialog", layout: "chat", includeHealing: true, modifier: diacriticModifier })}</article>`,
+        flags: { [MODULE_ID]: { runesmithInvoke: { sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId, diacriticModifier } } },
+    });
+}
+
+function getGermantriaRecord(runeUuid = null) {
+    const record = runeRegistry.get(GERMANTRIA_CONTENT_ID);
+    return record?.kind === "rune" && (!runeUuid || record.uuid === runeUuid) ? record : null;
+}
+
+function getGermantriaInvocationData(sourceActor) {
+    if (!getRunesmithPrimaryClass(sourceActor)) return null;
+    const healing = getGermantriaHealing(sourceActor);
+    return Number.isInteger(healing) && healing > 0 ? { healing } : null;
+}
+
+function getGermantriaActionButtons({ sourceActor, record, layout = "chat" }) {
+    const data = getGermantriaInvocationData(sourceActor);
+    if (!data) throw new Error("Germantria invocation data is unavailable.");
+    const attributes = `data-olegs-qol-source-actor-uuid="${escapeHtml(sourceActor.uuid)}" data-olegs-qol-rune-uuid="${escapeHtml(record.uuid)}"`;
+    return `<div class="olegs-qol-esvadir-actions olegs-qol-esvadir-actions--${escapeHtml(layout)}"><button type="button" class="blue olegs-qol-esvadir-action" ${getRunicSpecificActionAttributes(record, "effect")} ${attributes}>${escapeHtml(localizeModule("Runesmith.germantriaHealingButton", { value: data.healing }))}</button></div>`;
+}
+
+async function runGermantriaHealingAction({ sourceActorUuid, runeUuid, root = null }) {
+    if (!isRunesmithChangesEnabled()) return;
+    const sourceActor = await fromUuid(sourceActorUuid);
+    await runeRegistry.initialize();
+    const record = getGermantriaRecord(runeUuid);
+    const data = getGermantriaInvocationData(sourceActor);
+    if (!record || !data || !(game.user?.isGM || sourceActor?.isOwner)) {
+        ui.notifications.error(localizeModule("Runesmith.error.invokeUnavailable"));
+        return;
+    }
+    try {
+        await openInvocationDamageRoll({ sourceActor, root, formula: `${data.healing}[healing]` });
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to roll Germantria healing.", error);
+        ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+    }
+}
+
+async function createGermantriaInvocationMessage({ sourceActor, record, placement = "repertoire", applicationId = null }) {
+    if (!getGermantriaInvocationData(sourceActor)) throw new Error("Germantria invocation data is unavailable.");
+    return ChatMessage.create({
+        speaker: ChatMessage.getSpeaker({ actor: sourceActor }),
+        content: `<article class="olegs-qol-esvadir-invocation"><h2>${escapeHtml(record.name)}</h2>${getGermantriaActionButtons({ sourceActor, record, layout: "chat" })}</article>`,
+        flags: { [MODULE_ID]: { runesmithInvoke: {
+            sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, placement, applicationId,
+        } } },
+    });
+}
+
 async function decorateSanctifiedInvocationChatCard(message, root) {
     const invocation = message?.flags?.[MODULE_ID]?.runesmithInvoke ?? null;
     const modifier = invocation?.diacriticModifier;
@@ -6944,7 +7267,7 @@ function decorateEnInvocationChatCard(message, root) {
     const button = document.createElement("button");
     button.type = "button";
     button.classList.add("blue", "olegs-qol-esvadir-action");
-    button.dataset.olegsQolAction = RUNIC_ENTRY_ACTIONS.RUNE_TEMPLATE;
+    button.dataset.olegsQolAction = RUNIC_ENTRY_ACTIONS.RUNE_DIACRITIC_TEMPLATE;
     button.dataset.olegsQolContentId = invocation.contentId;
     button.dataset.olegsQolPlacement = invocation.placement;
     button.dataset.olegsQolApplicationId = invocation.applicationId;
@@ -7115,6 +7438,32 @@ async function invokeRunesmithRune({ sourceActor, runeUuid, applicationId = null
             return;
         }
         const result = await executeAuthorityAsGM("invokeRehgog", {
+            sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, applicationId, placement,
+        }, { notify: false });
+        if (!result?.ok) ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+        return;
+    }
+
+    if (record.contentId === CRUONIGN_CONTENT_ID) {
+        if (placement === "repertoire") {
+            try { await createCruonignInvocationMessage({ sourceActor, record, placement }); }
+            catch (error) { console.error("Oleg's QoL | Failed to post Cruonign repertoire invocation.", error); ui.notifications.error(localizeModule("Runesmith.error.invokeFailed")); }
+            return;
+        }
+        const result = await executeAuthorityAsGM("invokeCruonign", {
+            sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, applicationId, placement,
+        }, { notify: false });
+        if (!result?.ok) ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
+        return;
+    }
+
+    if (record.contentId === GERMANTRIA_CONTENT_ID) {
+        if (placement === "repertoire") {
+            try { await createGermantriaInvocationMessage({ sourceActor, record, placement }); }
+            catch (error) { console.error("Oleg's QoL | Failed to post Germantria repertoire invocation.", error); ui.notifications.error(localizeModule("Runesmith.error.invokeFailed")); }
+            return;
+        }
+        const result = await executeAuthorityAsGM("invokeGermantria", {
             sourceActorUuid: sourceActor.uuid, runeUuid: record.uuid, contentId: record.contentId, applicationId, placement,
         }, { notify: false });
         if (!result?.ok) ui.notifications.error(localizeModule("Runesmith.error.invokeFailed"));
@@ -7514,6 +7863,7 @@ function getRunicSpecificActionName(type) {
         [RUNIC_ENTRY_ACTIONS.RUNE_DAMAGE]: "damage",
         [RUNIC_ENTRY_ACTIONS.RUNE_DIACRITIC_DAMAGE]: "diacritic-damage",
         [RUNIC_ENTRY_ACTIONS.RUNE_TEMPLATE]: "template",
+        [RUNIC_ENTRY_ACTIONS.RUNE_DIACRITIC_TEMPLATE]: "diacritic-template",
         [RUNIC_ENTRY_ACTIONS.RUNE_EFFECT]: "effect",
     }[type] ?? null;
 }
@@ -7595,6 +7945,7 @@ function hasRunicSpecificActionData(actor, contentId) {
         [ZOHK_CONTENT_ID]: getZohkInvocationData,
         [THULLAX_CONTENT_ID]: getThullaxInvocationData,
         [ESVADIR_CONTENT_ID]: getEsvadirInvocationData,
+        [GERMANTRIA_CONTENT_ID]: getGermantriaInvocationData,
     }[contentId]?.(actor));
 }
 
@@ -7861,7 +8212,7 @@ function getRunicEntryActionRegistry() {
         await openInvocationDamageRoll({ sourceActor, root, formula: "2d4[persistent,fire]", modifier });
     });
     registry.register({
-        type: RUNIC_ENTRY_ACTIONS.RUNE_TEMPLATE,
+        type: RUNIC_ENTRY_ACTIONS.RUNE_DIACRITIC_TEMPLATE,
         placements: ["etched", "traced"],
         expose: false,
         exclusive: true,
@@ -8001,6 +8352,25 @@ function getRunicEntryActionRegistry() {
         invocationId: getRunicSpecificDataset(context, "olegsQolEsvadirInvocationId"),
         root: getRunicSpecificActionRoot(context.element),
     }));
+    registerRunicSpecificActions(registry, CRUONIGN_CONTENT_ID, [
+        RUNIC_ENTRY_ACTIONS.RUNE_SAVE,
+        RUNIC_ENTRY_ACTIONS.RUNE_DAMAGE,
+        RUNIC_ENTRY_ACTIONS.RUNE_TEMPLATE,
+        RUNIC_ENTRY_ACTIONS.RUNE_EFFECT,
+    ], ({ intent, context }) => runCruonignManualAction({
+        sourceActorUuid: getRunicSpecificSourceActorUuid(context),
+        runeUuid: getRunicSpecificRuneUuid(intent, context),
+        action: getRunicSpecificActionName(intent.type),
+        saveMode: getRunicSpecificSaveMode(intent, context, "olegsQolCruonignSaveMode"),
+        root: getRunicSpecificActionRoot(context.element),
+    }));
+    registerRunicSpecificActions(registry, GERMANTRIA_CONTENT_ID, [
+        RUNIC_ENTRY_ACTIONS.RUNE_EFFECT,
+    ], ({ intent, context }) => runGermantriaHealingAction({
+        sourceActorUuid: getRunicSpecificSourceActorUuid(context),
+        runeUuid: getRunicSpecificRuneUuid(intent, context),
+        root: getRunicSpecificActionRoot(context.element),
+    }));
 
     runicEntryActionRegistry = registry;
     return registry;
@@ -8009,6 +8379,12 @@ function getRunicEntryActionRegistry() {
 function getRunicActionButtons({ sourceActor, record, presentation }) {
     const layout = presentation === "chat-card" ? "rune-card" : "repertoire";
     const saveMode = presentation === "repertoire" ? "inline" : "dialog";
+    if (record?.contentId === CRUONIGN_CONTENT_ID && getCruonignInvocationData(sourceActor)) {
+        return getCruonignActionButtons({ sourceActor, record, saveMode, layout });
+    }
+    if (record?.contentId === GERMANTRIA_CONTENT_ID && getGermantriaInvocationData(sourceActor)) {
+        return getGermantriaActionButtons({ sourceActor, record, layout });
+    }
     if (record?.contentId === ATRYL_CONTENT_ID && getAtrylInvocationData(sourceActor)) {
         return getAtrylActionButtons({ sourceActor, record, saveMode, layout });
     }
@@ -11398,6 +11774,7 @@ Hooks.once("ready", async () => {
     }
 
     installApplyDamageWrapper();
+    installGermantriaHealthDeltaInstrumentation();
 
     if (game.user.isGM && (!game.users.activeGM || game.users.activeGM === game.user)) {
         await ensureEffectCompendium();
@@ -21340,6 +21717,331 @@ function getOljinexDamageContextClone(actor, { bonus, shieldId }) {
     return clone;
 }
 
+let cruonignIwrVersionWarningShown = false;
+
+async function getCruonignStrikeContext(targetActor, params) {
+    const bearerActor = params?.item?.actor ?? null;
+    if (!targetActor?.isOfType?.("creature") || targetActor.modeOfBeing !== "living" ||
+        bearerActor?.documentName !== "Actor" || params?.item?.type !== "weapon" ||
+        !isStrikeDamage(params.item, params.rollOptions, params.damage)) return null;
+    const passive = bearerActor.itemTypes?.effect?.map((effect) => ({
+        flags: effect?.flags?.[MODULE_ID]?.passiveRuneEffect ?? effect?.flags?.[MODULE_ID]?.tracedRunePlaceholder,
+        placement: effect?.flags?.[MODULE_ID]?.passiveRuneEffect ? "etched" : "traced",
+    })).find((entry) => entry.flags?.contentId === CRUONIGN_CONTENT_ID && entry.flags.itemId === params.item.id &&
+        entry.flags.bearerActorUuid === bearerActor.uuid && typeof entry.flags.applicationId === "string") ?? null;
+    if (!passive?.flags) return null;
+    const flags = passive.flags;
+    const sourceActor = await fromUuid(flags.sourceActorUuid).catch(() => null);
+    if (!getRunesmithPrimaryClass(sourceActor)) return null;
+    const applications = [
+        ...(sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.etched ?? []),
+        ...(sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.traced ?? []),
+    ];
+    const application = applications.find((entry) => entry?.applicationId === flags.applicationId &&
+        entry?.contentId === CRUONIGN_CONTENT_ID && entry?.bearerActorUuid === bearerActor.uuid &&
+        entry?.targetKind === "item" && entry?.targetUuid === params.item.uuid);
+    return application ? { bearerActor, sourceActor, application } : null;
+}
+
+function getCruonignVoidInstance(damage) {
+    const instances = Array.from(damage?.instances ?? []).filter((instance) => instance?.type === "void" && !instance?.persistent);
+    return instances.length === 1 ? instances[0] : null;
+}
+
+function getCruonignTempHpEffects(actor) {
+    return (actor?.itemTypes?.effect ?? []).filter((effect) =>
+        effect?.flags?.[MODULE_ID]?.[CRUONIGN_TEMP_HP_FLAG]?.feature === CRUONIGN_CONTENT_ID
+    );
+}
+
+async function grantCruonignTemporaryHp({ bearerActor, sourceActor, application, value }) {
+    const current = Number(bearerActor.system?.attributes?.hp?.temp) || 0;
+    if (!Number.isInteger(value) || value <= current) return false;
+    const source = {
+        name: localizeModule("Runesmith.cruonignLeechingTempHpName"), type: "effect",
+        img: "systems/pf2e/icons/spells/grim-tendrils.webp",
+        system: {
+            description: { value: localizeModule("Runesmith.cruonignLeechingTempHpDescription", { value }), gm: "" },
+            rules: [{ key: "TempHP", value }], slug: "effect-cruonign-leeching-temp-hp",
+            level: { value: 1 }, traits: { value: [], otherTags: [] },
+            duration: { value: 1, unit: "rounds", expiry: "turn-start", sustained: false },
+            tokenIcon: { show: true }, unidentified: false, fromSpell: false, badge: null, context: null,
+        },
+        flags: { [MODULE_ID]: { [CRUONIGN_TEMP_HP_FLAG]: {
+            feature: CRUONIGN_CONTENT_ID, sourceActorUuid: sourceActor.uuid,
+            applicationId: application.applicationId, value,
+        } } },
+    };
+    const previous = getCruonignTempHpEffects(bearerActor).map((effect) => effect.id);
+    const [created] = await bearerActor.createEmbeddedDocuments("Item", [source]);
+    if (!created) return false;
+    // TempHP assigns this new Effect as tempsource during creation. Deleting
+    // old Cruonign sources afterwards therefore cannot clear its new value.
+    const stale = previous.filter((id) => bearerActor.items?.has(id));
+    if (stale.length) await bearerActor.deleteEmbeddedDocuments("Item", stale);
+    return true;
+}
+
+async function processCruonignLeeching({ targetActor, params, context }) {
+    // Damage is authoritatively applied by the active GM. Do not accept a
+    // player-side post-damage value as a socket payload.
+    if (!game.user?.isGM || game.users?.activeGM !== game.user) return;
+    if (!context || !isCruonignIwrAdapterSupported()) {
+        if (context && !cruonignIwrVersionWarningShown) {
+            cruonignIwrVersionWarningShown = true;
+            console.warn("Oleg's QoL | Cruonign leeching is disabled: the PF2e IWR adapter supports only PF2e 8.4.0.");
+        }
+        return;
+    }
+    const instance = getCruonignVoidInstance(params.damage);
+    if (!instance) return;
+    const value = getCruonignPostIwrVoidDamage({
+        actor: targetActor, instance, rollOptions: params.rollOptions,
+        bypass: params.damage?.options?.bypass, degreeOfSuccess: params.damage?.options?.degreeOfSuccess,
+    });
+    if (value === null || value <= 0) return;
+    try {
+        await grantCruonignTemporaryHp({ ...context, value });
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to grant Cruonign temporary HP.", { targetActorUuid: targetActor.uuid, value, error });
+    }
+}
+
+const activeGermantriaDamageContexts = [];
+let germantriaHealthDeltaVersionWarningShown = false;
+
+function isGermantriaTransferDamage(params) {
+    return params?.olegsQolGermantriaTransfer === true;
+}
+
+function isGermantriaInstrumentationSupported() {
+    return game.system?.id === "pf2e" && game.system?.version === "8.4.0";
+}
+
+function getGermantriaEffectFlags(effect) {
+    const passive = effect?.flags?.[MODULE_ID]?.passiveRuneEffect;
+    if (passive?.contentId === GERMANTRIA_CONTENT_ID) return { ...passive, placement: "etched" };
+    const traced = effect?.flags?.[MODULE_ID]?.tracedRunePlaceholder;
+    return traced?.contentId === GERMANTRIA_CONTENT_ID && traced?.type === "traced-rune-placeholder"
+        ? { ...traced, placement: "traced" }
+        : null;
+}
+
+function getGermantriaTokenCenter(token) {
+    const size = Number(token?.parent?.grid?.size);
+    const x = Number(token?.x);
+    const y = Number(token?.y);
+    const width = Number(token?.width);
+    const height = Number(token?.height);
+    if (![size, x, y, width, height].every(Number.isFinite) || size <= 0 || width <= 0 || height <= 0) return null;
+    return { x: x + ((width * size) / 2), y: y + ((height * size) / 2) };
+}
+
+async function resolveGermantriaToken(uuid, actor) {
+    if (typeof uuid === "string" && uuid) {
+        const document = await fromUuid(uuid).catch(() => null);
+        return document?.documentName === "Token" && document.actor?.uuid === actor?.uuid ? document : null;
+    }
+    const active = actor?.getActiveTokens?.(false, true) ?? actor?.getActiveTokens?.() ?? [];
+    const tokens = active.map((token) => token?.document ?? token).filter((token) => token?.documentName === "Token");
+    return tokens.length === 1 ? tokens[0] : null;
+}
+
+async function getGermantriaRangeContext({ bearerActor, sourceActor, application, bearerTokenUuid = null, sourceTokenUuid = null }) {
+    const bearerToken = await resolveGermantriaToken(bearerTokenUuid ?? application?.bearerTokenUuid, bearerActor);
+    const sourceToken = await resolveGermantriaToken(sourceTokenUuid, sourceActor);
+    const scene = bearerToken?.parent;
+    if (scene?.documentName !== "Scene" || sourceToken?.parent?.id !== scene.id || canvas.scene?.id !== scene.id ||
+        scene.grid?.units !== "ft" || typeof canvas.grid?.measurePath !== "function") return null;
+    const bearerCenter = getGermantriaTokenCenter(bearerToken);
+    const sourceCenter = getGermantriaTokenCenter(sourceToken);
+    if (!bearerCenter || !sourceCenter) return null;
+    let distance = null;
+    try { distance = Number(canvas.grid.measurePath([bearerCenter, sourceCenter]).distance); }
+    catch { return null; }
+    return Number.isFinite(distance) && distance <= 5280
+        ? { bearerTokenUuid: bearerToken.uuid, sourceTokenUuid: sourceToken.uuid }
+        : null;
+}
+
+async function getGermantriaDamageContext(targetActor, params) {
+    if (!isRunesmithChangesEnabled() || isGermantriaTransferDamage(params) ||
+        !targetActor?.isOfType?.("creature") || targetActor.modeOfBeing !== "living") {
+        return null;
+    }
+    const seenPairs = new Set();
+    for (const effect of targetActor.itemTypes?.effect ?? []) {
+        const flags = getGermantriaEffectFlags(effect);
+        if (!flags || flags.bearerActorUuid !== targetActor.uuid || typeof flags.applicationId !== "string" ||
+            typeof flags.sourceActorUuid !== "string") continue;
+        const sourceActor = await fromUuid(flags.sourceActorUuid).catch(() => null);
+        if (sourceActor?.documentName !== "Actor" || sourceActor.uuid === targetActor.uuid) {
+            continue;
+        }
+        const pairKey = `${sourceActor.uuid}:${targetActor.uuid}`;
+        if (seenPairs.has(pairKey)) continue;
+        seenPairs.add(pairKey);
+        const applicationContext = await getGermantriaApplicationContext({
+            sourceActor, bearerActorUuid: targetActor.uuid, applicationId: flags.applicationId, placement: flags.placement,
+        });
+        if (!applicationContext) {
+            continue;
+        }
+        const suppliedToken = resolveTokenDocument(targetActor, params?.token);
+        const range = await getGermantriaRangeContext({
+            bearerActor: targetActor,
+            sourceActor,
+            application: applicationContext.application,
+            bearerTokenUuid: suppliedToken?.uuid,
+        });
+        if (!range) {
+            continue;
+        }
+        if (!isGermantriaInstrumentationSupported()) {
+            if (!germantriaHealthDeltaVersionWarningShown) {
+                germantriaHealthDeltaVersionWarningShown = true;
+                console.warn("Oleg's QoL | Germantria damage sharing is disabled: it supports only PF2e 8.4.0.");
+            }
+            return null;
+        }
+        const context = {
+            applicationId: flags.applicationId,
+            placement: flags.placement,
+            sourceActor,
+            bearerActor: targetActor,
+            bearerActorUuid: targetActor.uuid,
+            sourceActorUuid: sourceActor.uuid,
+            ...range,
+            transfer: 0,
+            healthDeltaInstrumented: false,
+        };
+        return context;
+    }
+    return null;
+}
+
+function installGermantriaHealthDeltaInstrumentation() {
+    const prototype = CONFIG.Actor.documentClass?.prototype;
+    if (!isGermantriaInstrumentationSupported()) {
+        if (!germantriaHealthDeltaVersionWarningShown) {
+            germantriaHealthDeltaVersionWarningShown = true;
+            console.warn("Oleg's QoL | Germantria damage sharing is disabled: it supports only PF2e 8.4.0.");
+        }
+        return;
+    }
+    if (!prototype || typeof prototype.calculateHealthDelta !== "function") {
+        console.warn("Oleg's QoL | Germantria damage sharing is disabled: ActorPF2e#calculateHealthDelta is unavailable.");
+        return;
+    }
+    if (prototype.calculateHealthDelta.__olegsQolGermantriaWrapped) return;
+    const original = prototype.calculateHealthDelta;
+    const wrapped = function (change = {}) {
+        const context = [...activeGermantriaDamageContexts].reverse().find((candidate) =>
+            !candidate.healthDeltaInstrumented && candidate.bearerActorUuid === this.uuid
+        );
+        const delta = Number(change?.delta);
+        if (!context || !Number.isFinite(delta) || delta <= 0) return original.call(this, change);
+        const bearerDamage = Math.floor(delta / 2);
+        context.transfer = delta - bearerDamage;
+        context.healthDeltaInstrumented = true;
+        return original.call(this, { ...change, delta: bearerDamage });
+    };
+    Object.defineProperties(wrapped, {
+        __olegsQolGermantriaWrapped: { value: true },
+        __olegsQolGermantriaOriginal: { value: original },
+    });
+    Object.defineProperty(prototype, "calculateHealthDelta", { configurable: true, writable: true, value: wrapped });
+    console.info("Oleg's QoL | Germantria calculateHealthDelta instrumentation installed.");
+}
+
+async function validateGermantriaTransferAuthority({ runesmithActorUuid, bearerUuid, applicationId, placement, transfer, bearerTokenUuid, sourceTokenUuid, requestingUserId }) {
+    if (!isRunesmithChangesEnabled() || !game.user?.isGM || game.users?.activeGM !== game.user ||
+        ![runesmithActorUuid, bearerUuid, applicationId, bearerTokenUuid, sourceTokenUuid].every((value) => typeof value === "string" && value) ||
+        !["etched", "traced"].includes(placement) || !Number.isInteger(transfer) || transfer <= 0) return null;
+    const [sourceActor, bearerActor] = await Promise.all([
+        fromUuid(runesmithActorUuid).catch(() => null), fromUuid(bearerUuid).catch(() => null),
+    ]);
+    const requester = game.users?.get(requestingUserId);
+    if (sourceActor?.documentName !== "Actor" || bearerActor?.documentName !== "Actor" || !requester ||
+        (!sourceActor.testUserPermission(requester, CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER) &&
+            !bearerActor.testUserPermission(requester, CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER))) return null;
+    const applicationContext = await getGermantriaApplicationContext({
+        sourceActor, bearerActorUuid: bearerActor.uuid, applicationId, placement,
+    });
+    const range = applicationContext && await getGermantriaRangeContext({
+        bearerActor, sourceActor, application: applicationContext.application, bearerTokenUuid, sourceTokenUuid,
+    });
+    return range ? { sourceActor, bearerActor, application: applicationContext.application, range } : null;
+}
+
+async function applyGermantriaTransferAuthority(payload) {
+    const context = await validateGermantriaTransferAuthority(payload);
+    if (!context) return { ok: false, code: "invalid-germantria-transfer" };
+    const resolvedToken = await fromUuid(context.range.sourceTokenUuid).catch(() => null);
+    // ActorPF2e#applyDamage renders a damage-taken message using token.name.
+    // Re-resolve the active token when a scene document UUID is unavailable to
+    // the authority client, rather than passing undefined into the PF2e flow.
+    const sourceToken = resolvedToken?.documentName === "Token"
+        ? resolvedToken
+        : (context.sourceActor.getActiveTokens?.(false, true) ?? context.sourceActor.getActiveTokens?.() ?? [])
+            .map((token) => token?.document ?? token)
+            .find((token) => token?.documentName === "Token") ?? null;
+    if (!sourceToken) return { ok: false, code: "germantria-source-token-unavailable" };
+    await context.sourceActor.applyDamage({
+        damage: payload.transfer,
+        token: sourceToken,
+        final: true,
+        olegsQolGermantriaTransfer: true,
+    });
+    return { ok: true };
+}
+
+async function fadeGermantriaAuthority(payload) {
+    const context = await validateGermantriaTransferAuthority({ ...payload, transfer: 1 });
+    if (!context) return { ok: false, code: "invalid-germantria-fade" };
+    if (Number(context.bearerActor.system?.attributes?.hp?.value) > 0 && Number(context.sourceActor.system?.attributes?.hp?.value) > 0) {
+        return { ok: true, faded: false };
+    }
+    if (payload.placement === "etched") {
+        const result = await removeEtchedRunesmithApplicationAndEffect({
+            actor: context.sourceActor, applicationId: payload.applicationId, force: true,
+        });
+        return { ok: Boolean(result?.ok), faded: Boolean(result?.ok) };
+    }
+    const applications = context.sourceActor.flags?.[MODULE_ID]?.runesmith?.applications?.traced ?? [];
+    const nextFlags = foundry.utils.deepClone(context.sourceActor.flags?.[MODULE_ID]?.runesmith ?? {});
+    nextFlags.applications = { ...nextFlags.applications, traced: applications.filter((entry) => entry?.applicationId !== payload.applicationId) };
+    await context.sourceActor.update({ [`flags.${MODULE_ID}.runesmith`]: nextFlags }, {
+        olegsQolGermantriaFade: true, olegsQolOperationId: foundry.utils.randomID(),
+    });
+    const removed = await removeTracedRunePlaceholderAuthority({
+        sourceActorUuid: context.sourceActor.uuid, targetActorUuid: context.bearerActor.uuid, applicationId: payload.applicationId,
+    });
+    return { ok: Boolean(removed?.ok), faded: Boolean(removed?.ok) };
+}
+
+async function processGermantriaDamage(context) {
+    if (!context?.healthDeltaInstrumented || !Number.isInteger(context.transfer) || context.transfer <= 0) return;
+    const payload = {
+        runesmithActorUuid: context.sourceActorUuid,
+        bearerUuid: context.bearerActorUuid,
+        applicationId: context.applicationId,
+        placement: context.placement,
+        transfer: context.transfer,
+        bearerTokenUuid: context.bearerTokenUuid,
+        sourceTokenUuid: context.sourceTokenUuid,
+    };
+    const applied = game.user?.isGM && game.users?.activeGM === game.user
+        ? await applyGermantriaTransferAuthority({ ...payload, requestingUserId: game.user.id })
+        : await executeAuthorityAsGM("applyGermantriaTransfer", payload, { notify: false });
+    if (!applied?.ok) return;
+    if (game.user?.isGM && game.users?.activeGM === game.user) {
+        await fadeGermantriaAuthority({ ...payload, requestingUserId: game.user.id });
+    } else {
+        await executeAuthorityAsGM("fadeGermantria", payload, { notify: false });
+    }
+}
+
 /**
  * Оборачивает штатный ActorPF2e#applyDamage.
  * PF2e вызывает его на контекстной копии актёра, поэтому все проверки
@@ -21368,6 +22070,8 @@ function installApplyDamageWrapper() {
         const authoritativeActor = resolveAuthoritativeActor(this, params.token);
         const oljinexContext = await getOljinexShieldBlockContext(authoritativeActor, params);
         const damageActor = oljinexContext ? getOljinexDamageContextClone(this, oljinexContext) : this;
+        const cruonignContext = await getCruonignStrikeContext(authoritativeActor, params);
+        const germantriaContext = await getGermantriaDamageContext(authoritativeActor, params);
         const inspection = inspectTriggerContext(authoritativeActor, params);
         const triggerContext = inspection.context;
 
@@ -21379,7 +22083,16 @@ function installApplyDamageWrapper() {
                     details: inspection.details,
                 });
             }
-            return originalApplyDamage.call(damageActor, params);
+            if (germantriaContext) activeGermantriaDamageContexts.push(germantriaContext);
+            try {
+                const result = await originalApplyDamage.call(damageActor, params);
+                await processCruonignLeeching({ targetActor: authoritativeActor, params, context: cruonignContext });
+                await processGermantriaDamage(germantriaContext);
+                return result;
+            } finally {
+                const index = activeGermantriaDamageContexts.indexOf(germantriaContext);
+                if (index >= 0) activeGermantriaDamageContexts.splice(index, 1);
+            }
         }
 
         const application = {
@@ -21388,6 +22101,7 @@ function installApplyDamageWrapper() {
             damageTaken: null,
         };
         activeDamageApplications.push(application);
+        if (germantriaContext) activeGermantriaDamageContexts.push(germantriaContext);
 
         let result;
         try {
@@ -21395,6 +22109,8 @@ function installApplyDamageWrapper() {
         } finally {
             const index = activeDamageApplications.indexOf(application);
             if (index >= 0) activeDamageApplications.splice(index, 1);
+            const germantriaIndex = activeGermantriaDamageContexts.indexOf(germantriaContext);
+            if (germantriaIndex >= 0) activeGermantriaDamageContexts.splice(germantriaIndex, 1);
         }
 
         try {
@@ -21414,6 +22130,9 @@ function installApplyDamageWrapper() {
                 )
             );
         }
+
+        await processCruonignLeeching({ targetActor: authoritativeActor, params, context: cruonignContext });
+        await processGermantriaDamage(germantriaContext);
 
         return result;
     };

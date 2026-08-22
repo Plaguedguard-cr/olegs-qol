@@ -33,6 +33,8 @@ const SUPPORTED_CONTENT_IDS = new Set([
     "runesmith.rune.oljinex",
     "runesmith.rune.esvadir",
     "runesmith.rune.marssyl",
+    "runesmith.rune.cruonign",
+    "runesmith.rune.germantria",
     "runesmith.rune.ranshu",
     "runesmith.rune.pluuna",
     "runesmith.rune.sertum",
@@ -238,6 +240,7 @@ async function resolveCarrier(application) {
             "runesmith.rune.baruiel",
             "runesmith.rune.thullax",
             "runesmith.rune.camonica",
+            "runesmith.rune.germantria",
             "runesmith.rune.ranshu",
             "runesmith.rune.lyskel",
             "runesmith.rune.zohk",
@@ -253,7 +256,7 @@ async function resolveCarrier(application) {
         if (item?.documentName !== "Item" || actor?.documentName !== "Actor") return null;
         if (["runesmith.rune.holtrik", "runesmith.rune.oljinex"].includes(application.contentId) && item.type !== "shield") return null;
         if (application.contentId === "runesmith.rune.yudici" && item.type !== "shield") return null;
-        if (["runesmith.rune.esvadir", "runesmith.rune.marssyl"].includes(application.contentId) &&
+        if (["runesmith.rune.esvadir", "runesmith.rune.marssyl", "runesmith.rune.cruonign"].includes(application.contentId) &&
             (item.type !== "weapon" || !matchesEtchDamageRequirement(getEtchTargetProfile(application.contentId), item))) return null;
         if (["runesmith.rune.pluuna", "runesmith.rune.feikris", "runesmith.rune.kojastri", "runesmith.rune.ulgatus"].includes(application.contentId) && item.type !== "armor") return null;
         return { actor, item, strike: null };
@@ -282,6 +285,8 @@ function effectNameKey(contentId, application = null) {
         "runesmith.rune.oljinex": "Runesmith.passiveEffects.oljinexName",
         "runesmith.rune.esvadir": "Runesmith.passiveEffects.esvadirName",
         "runesmith.rune.marssyl": "Runesmith.passiveEffects.marssylName",
+        "runesmith.rune.cruonign": "Runesmith.passiveEffects.cruonignName",
+        "runesmith.rune.germantria": "Runesmith.passiveEffects.germantriaName",
         "runesmith.rune.atryl": "Runesmith.passiveEffects.atrylName",
         "runesmith.rune.oraloq": "Runesmith.passiveEffects.oraloqName",
         "runesmith.rune.baruiel": "Runesmith.passiveEffects.baruielName",
@@ -380,6 +385,32 @@ function getMarssylPassiveRules(carrier) {
         damageCategory: "splash",
         predicate: [predicate],
     }] : [];
+}
+
+export function getCruonignScaling(sourceActor) {
+    const steps = Math.max(0, Math.floor((getRunesmithLevel(sourceActor) - 9) / 2));
+    return Object.freeze({ strikeDamage: 3 + steps, invocationDice: 4 + steps, healing: 12 + (steps * 3) });
+}
+
+/** The printed Germantria healing progression: 20 at 9th, then +5 per two levels. */
+export function getGermantriaHealing(sourceActor) {
+    const steps = Math.max(0, Math.floor((getRunesmithLevel(sourceActor) - 9) / 2));
+    return Math.min(45, 20 + (steps * 5));
+}
+
+function cruonignStrike(carrier) {
+    return carrier.item ?? carrier.strike?.strike?.item ?? null;
+}
+
+function getCruonignPassiveRules(application, sourceActor, carrier) {
+    const predicate = carrier.item?.id ? `item:id:${carrier.item.id}` : carrier.strike?.predicate ?? null;
+    if (!predicate) return [];
+    return [{
+        key: "FlatModifier", selector: ["strike-damage"], slug: "cruonign-rune-of-leeching", type: "untyped",
+        value: getCruonignScaling(sourceActor).strikeDamage,
+        damageType: application?.diacritic?.contentId === "runesmith.diacritic.eck" ? "spirit" : "void",
+        predicate: [predicate],
+    }];
 }
 
 export function getThullaxResistanceReduction(sourceActor) {
@@ -606,6 +637,12 @@ function buildBaseRules(application, sourceActor, carrier) {
             return getEsvadirPassiveRules(carrier);
         case "runesmith.rune.marssyl":
             return getMarssylPassiveRules(carrier);
+        case "runesmith.rune.cruonign":
+            return getCruonignPassiveRules(application, sourceActor, carrier);
+        case "runesmith.rune.germantria":
+            // The Effect is the source-linked marker consumed by the narrow
+            // PF2e 8.4.0 health-delta instrumentation in the module.
+            return [];
         case "runesmith.rune.atryl":
             return [];
         case "runesmith.rune.oraloq":
@@ -793,6 +830,15 @@ function buildDescription(application, sourceActor, carrier, localize) {
             return localize("Runesmith.passiveEffects.marssylDescription", {
                 strikeName: marssylStrike(carrier)?.name ?? carrier.strike?.name ?? "",
             });
+        case "runesmith.rune.cruonign":
+            return localize("Runesmith.passiveEffects.cruonignDescription", {
+                strikeName: cruonignStrike(carrier)?.name ?? carrier.strike?.name ?? "",
+                value: getCruonignScaling(sourceActor).strikeDamage,
+                damageType: localize(application?.diacritic?.contentId === "runesmith.diacritic.eck"
+                    ? "Runesmith.runicDamageTypeSpirit" : "Runesmith.runicDamageTypeVoid"),
+            });
+        case "runesmith.rune.germantria":
+            return localize("Runesmith.passiveEffects.germantriaDescription");
         case "runesmith.rune.atryl":
             return getAtrylPassiveDescription(sourceActor, localize);
         case "runesmith.rune.oraloq":

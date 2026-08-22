@@ -23,6 +23,7 @@ export const RUNIC_ENTRY_ACTIONS = Object.freeze({
     RUNE_DAMAGE: "rune.damage",
     RUNE_DIACRITIC_DAMAGE: "rune.diacritic-damage",
     RUNE_TEMPLATE: "rune.template",
+    RUNE_DIACRITIC_TEMPLATE: "rune.diacritic-template",
     RUNE_EFFECT: "rune.effect",
 });
 
