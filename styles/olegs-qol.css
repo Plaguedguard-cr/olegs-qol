@@ -689,7 +689,7 @@
     min-width: 0;
 }
 
-.combat-actions__actor {
+.olegs-qol.combat-actions .combat-actions__actor {
     overflow: hidden;
     font-weight: 700;
     text-align: center;
@@ -697,35 +697,35 @@
     white-space: nowrap;
 }
 
-.combat-actions__tabs {
+.olegs-qol.combat-actions .combat-actions__tabs {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 0.5rem;
 }
 
-.combat-actions__tab,
-.combat-actions__action,
-.combat-actions__map {
+.olegs-qol.combat-actions .combat-actions__tab,
+.olegs-qol.combat-actions .combat-actions__action,
+.olegs-qol.combat-actions .combat-actions__map {
     height: auto;
     margin: 0;
 }
 
-.combat-actions__tab {
+.olegs-qol.combat-actions .combat-actions__tab {
     min-height: 2.5rem;
 }
 
-.combat-actions__tab.active {
+.olegs-qol.combat-actions .combat-actions__tab.active {
     border-color: var(--color-warm-2, #c89b3c);
     box-shadow: 0 0 0 1px var(--color-warm-2, #c89b3c) inset;
     font-weight: 700;
 }
 
-.combat-actions__list {
+.olegs-qol.combat-actions .combat-actions__list {
     display: grid;
     gap: 0.4rem;
 }
 
-.combat-actions__row {
+.olegs-qol.combat-actions .combat-actions__row {
     box-sizing: border-box;
     min-width: 0;
     min-height: 3.1rem;
@@ -738,10 +738,10 @@
         box-shadow 120ms ease;
 }
 
-.combat-actions__action:hover,
-.combat-actions__action:focus-visible,
-.combat-actions__attack:hover,
-.combat-actions__attack:has(
+.olegs-qol.combat-actions .combat-actions__action:hover,
+.olegs-qol.combat-actions .combat-actions__action:focus-visible,
+.olegs-qol.combat-actions .combat-actions__attack:hover,
+.olegs-qol.combat-actions .combat-actions__attack:has(
     .combat-actions__map:focus-visible
 ) {
     border-color: var(--color-border-highlight, var(--color-warm-2, #c89b3c));
@@ -758,28 +758,28 @@
         );
 }
 
-.combat-actions__action,
-.combat-actions__info {
+.olegs-qol.combat-actions .combat-actions__action,
+.olegs-qol.combat-actions .combat-actions__info {
     display: grid;
     grid-template-columns: minmax(0, 1fr) 3.25rem;
     align-items: center;
     gap: 0.6rem;
 }
 
-.combat-actions__action {
+.olegs-qol.combat-actions .combat-actions__action {
     width: 100%;
     padding: 0.45rem 0.65rem;
     cursor: pointer;
     text-align: left;
 }
 
-.combat-actions__action:focus-visible,
-.combat-actions__map:focus-visible {
+.olegs-qol.combat-actions .combat-actions__action:focus-visible,
+.olegs-qol.combat-actions .combat-actions__map:focus-visible {
     outline: 2px solid var(--color-warm-1, #e7c66b);
     outline-offset: 2px;
 }
 
-.combat-actions__attack {
+.olegs-qol.combat-actions .combat-actions__attack {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: stretch;
@@ -787,45 +787,45 @@
     padding: 0.4rem;
 }
 
-.combat-actions__info {
+.olegs-qol.combat-actions .combat-actions__info {
     min-width: 0;
     padding-inline: 0.25rem;
 }
 
-.combat-actions__details,
-.combat-actions__name,
-.combat-actions__statistic {
+.olegs-qol.combat-actions .combat-actions__details,
+.olegs-qol.combat-actions .combat-actions__name,
+.olegs-qol.combat-actions .combat-actions__statistic {
     display: block;
     min-width: 0;
 }
 
-.combat-actions__name {
+.olegs-qol.combat-actions .combat-actions__name {
     overflow-wrap: anywhere;
     font-weight: 700;
     line-height: 1.2;
 }
 
-.combat-actions__statistic {
+.olegs-qol.combat-actions .combat-actions__statistic {
     margin-top: 0.15rem;
     font-size: 0.86em;
     opacity: 0.78;
 }
 
-.combat-actions__modifier {
+.olegs-qol.combat-actions .combat-actions__modifier {
     min-width: 0;
     font-size: 1.1em;
     font-weight: 800;
     text-align: center;
 }
 
-.combat-actions__maps {
+.olegs-qol.combat-actions .combat-actions__maps {
     display: grid;
     grid-template-columns: repeat(3, minmax(3.35rem, 1fr));
     align-items: stretch;
     gap: 0.3rem;
 }
 
-.combat-actions__map {
+.olegs-qol.combat-actions .combat-actions__map {
     min-width: 3.35rem;
     padding: 0.35rem 0.45rem;
     cursor: pointer;
@@ -836,8 +836,8 @@
         box-shadow 120ms ease;
 }
 
-.combat-actions__map:hover,
-.combat-actions__map:focus-visible {
+.olegs-qol.combat-actions .combat-actions__map:hover,
+.olegs-qol.combat-actions .combat-actions__map:focus-visible {
     border-color: var(--color-border-highlight, var(--color-warm-2, #c89b3c));
     background: color-mix(
         in srgb,
@@ -850,31 +850,13 @@
 }
 
 @media (max-width: 540px) {
-    .combat-actions__attack {
+    .olegs-qol.combat-actions .combat-actions__attack {
         grid-template-columns: minmax(0, 1fr);
     }
 
-    .combat-actions__maps {
+    .olegs-qol.combat-actions .combat-actions__maps {
         width: 100%;
     }
-}
-
-/* Runic Entry adapts to its sheet-panel width. */
-.olegs-qol-runic-entry__rune-row {
-    display: grid;
-    grid-template-columns: 1.5rem minmax(0, 1fr) auto;
-    align-items: start;
-}
-.olegs-qol-runic-entry__rune-main { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
-.olegs-qol-runic-entry__rune-name, .olegs-qol-runic-entry__rune-traits, .olegs-qol-runic-entry__etched-detail, .olegs-qol-runic-entry__etched-warning, .olegs-qol-runic-entry__rune-description { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
-.olegs-qol-runic-entry__rune-traits { justify-self: start; white-space: normal; }
-.olegs-qol-runic-entry__row-actions { min-width: 0; margin-left: 0; justify-content: end; }
-.olegs-qol-runic-entry__rune-description { grid-column: 1 / -1; width: 100%; box-sizing: border-box; }
-
-@container (max-width: 34rem) {
-    .olegs-qol-runic-entry__rune-row { grid-template-columns: 1.5rem minmax(0, 1fr); }
-    .olegs-qol-runic-entry__row-actions { grid-column: 1 / -1; justify-content: start; width: 100%; }
-    .olegs-qol-runic-entry__level-group h5 { min-height: auto; line-height: 1.4; padding-block: var(--space-3); }
 }
 
 /* Runic Entry follows the available sheet-panel width, not viewport width. */
@@ -905,12 +887,6 @@
     white-space: normal;
 }
 
-.olegs-qol-runic-entry__row-actions {
-    min-width: 0;
-    margin-left: 0;
-    justify-content: end;
-}
-
 .olegs-qol-runic-entry__rune-description {
     grid-column: 1 / -1;
     width: 100%;
@@ -920,12 +896,6 @@
 @container (max-width: 34rem) {
     .olegs-qol-runic-entry__rune-row {
         grid-template-columns: 1.5rem minmax(0, 1fr);
-    }
-
-    .olegs-qol-runic-entry__row-actions {
-        grid-column: 1 / -1;
-        justify-content: start;
-        width: 100%;
     }
 
     .olegs-qol-runic-entry__rune-main { gap: var(--space-3); }
@@ -1971,15 +1941,6 @@
     display: none;
 }
 
-.olegs-qol-runic-entry__row-actions {
-    display: flex;
-    flex: 0 1 auto;
-    flex-wrap: wrap;
-    justify-content: end;
-    gap: var(--space-2);
-    margin-left: auto;
-}
-
 .olegs-qol-runic-entry__row-action {
     width: auto;
     min-width: 0;
@@ -2010,29 +1971,9 @@
         flex-wrap: wrap;
     }
 
-    .olegs-qol-runic-entry__row-actions {
-        flex-basis: 100%;
-    }
-
     .olegs-qol-runic-entry__rune-traits {
         max-width: none;
     }
-
-    .olegs-qol-runic-entry__row-actions {
-        justify-content: start;
-        margin-left: 0;
-    }
-}
-
-.olegs-qol-runic-entry__rune-row { display: grid; grid-template-columns: 1.5rem minmax(0, 1fr) auto; align-items: start; }
-.olegs-qol-runic-entry__rune-main { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
-.olegs-qol-runic-entry__rune-name, .olegs-qol-runic-entry__rune-traits, .olegs-qol-runic-entry__etched-detail, .olegs-qol-runic-entry__etched-warning, .olegs-qol-runic-entry__rune-description { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
-.olegs-qol-runic-entry__rune-traits { justify-self: start; white-space: normal; }
-.olegs-qol-runic-entry__row-actions { min-width: 0; margin-left: 0; justify-content: end; }
-.olegs-qol-runic-entry__rune-description { grid-column: 1 / -1; width: 100%; box-sizing: border-box; }
-@container (max-width: 34rem) {
-    .olegs-qol-runic-entry__rune-row { grid-template-columns: 1.5rem minmax(0, 1fr); }
-    .olegs-qol-runic-entry__row-actions { grid-column: 1 / -1; justify-content: start; width: 100%; }
 }
 
 /* Runic Repertoire shell: a module-owned visual adapter, independent of PF2e spellcasting internals. */

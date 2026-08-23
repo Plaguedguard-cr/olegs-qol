@@ -1,4 +1,5 @@
 import { runeRegistry } from "./rune-registry.mjs";
+import { escapeHtml } from "../ui/presentation-utils.mjs";
 import { getRunesmithCharacterLevel } from "./repertoire-app.mjs";
 import { getPreparedUnarmedStrikes, matchesEtchDamageRequirement } from "./etched-runes.mjs";
 import { getEtchTargetProfile } from "./etch-target-profiles.mjs";
@@ -145,12 +146,6 @@ function feikrisAthleticsBonus(sourceActor) {
 export function getOljinexHardnessBonus(sourceActor) {
     const level = getRunesmithLevel(sourceActor);
     return level >= 17 ? 6 : level >= 13 ? 5 : level >= 9 ? 4 : level >= 5 ? 3 : 2;
-}
-
-function escapeHtml(value) {
-    return String(value ?? "").replace(/[&<>'"]/g, (character) => ({
-        "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;",
-    })[character]);
 }
 
 function normalizeLoreNameSlug(value) {

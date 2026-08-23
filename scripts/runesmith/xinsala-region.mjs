@@ -1,3 +1,5 @@
+import { escapeHtml } from "../ui/presentation-utils.mjs";
+
 const MODULE_ID = "olegs-qol";
 const CONTENT_ID = "runesmith.rune.xinsala";
 const REGION_FLAG = "xinsalaRegion";
@@ -7,9 +9,6 @@ const synchronizationLocks = new Map();
 
 function localize(key, data = {}) { return game.i18n.format(`OLEGSQOL.Runesmith.${key}`, data); }
 function isObject(value) { return Boolean(value) && typeof value === "object" && !Array.isArray(value); }
-function escapeHtml(value) {
-    return String(value ?? "").replace(/[&<>\"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#039;" })[character]);
-}
 function applications(actor) {
     const value = actor?.flags?.[MODULE_ID]?.runesmith?.applications;
     return ["etched", "traced"].flatMap((placement) => (Array.isArray(value?.[placement]) ? value[placement] : [])

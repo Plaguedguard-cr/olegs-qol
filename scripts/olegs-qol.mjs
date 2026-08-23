@@ -1,5 +1,9 @@
 import { runeRegistry } from "./runesmith/rune-registry.mjs";
 import {
+    escapeHtml,
+    getApplicationElement,
+} from "./ui/presentation-utils.mjs";
+import {
     canManageRunesmithRepertoire,
     closeAllRunesmithRepertoireApplications,
     closeRunesmithRepertoireForActor,
@@ -5879,12 +5883,6 @@ function handlePassiveRuneEffectsItemChange(item, _changes, optionsOrUserId, may
             console.error(`${MODULE_TITLE} | Passive rune Effect item hook failed.`, error);
         });
     }
-}
-
-function getApplicationElement(html) {
-    if (html instanceof HTMLElement) return html;
-    if (html?.[0] instanceof HTMLElement) return html[0];
-    return null;
 }
 
 function getRunesmithPrimaryClass(actor) {
@@ -21463,15 +21461,6 @@ async function removeLegacyWhispersWorldMacro() {
             `${MODULE_TITLE} | Удалён устаревший мировой макрос «${macro.name}».`
         );
     }
-}
-
-function escapeHtml(value) {
-    return String(value ?? "")
-        .replaceAll("&", "&amp;")
-        .replaceAll("<", "&lt;")
-        .replaceAll(">", "&gt;")
-        .replaceAll('"', "&quot;")
-        .replaceAll("'", "&#039;");
 }
 
 function stampOlegsQolChatLanguage(message, _data, _options, userId) {

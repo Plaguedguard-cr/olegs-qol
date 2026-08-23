@@ -1,3 +1,5 @@
+import { getApplicationElement } from "../ui/presentation-utils.mjs";
+
 const MODULE_ID = "olegs-qol";
 const I18N_PREFIX = "OLEGSQOL.QuickDamage";
 const TEMPLATE = `modules/${MODULE_ID}/templates/quick-damage.hbs`;
@@ -9,12 +11,6 @@ let application = null;
 
 function localize(key, replacements = {}) {
     return game.i18n.format(`${I18N_PREFIX}.${key}`, replacements);
-}
-
-function getApplicationElement(instance) {
-    if (instance.element instanceof HTMLElement) return instance.element;
-    if (instance.element?.[0] instanceof HTMLElement) return instance.element[0];
-    return null;
 }
 
 function createComponent() {

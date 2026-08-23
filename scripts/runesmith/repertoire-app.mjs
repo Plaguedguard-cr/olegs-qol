@@ -1,4 +1,8 @@
 import { runeRegistry } from "./rune-registry.mjs";
+import {
+    escapeHtml,
+    getApplicationElement,
+} from "../ui/presentation-utils.mjs";
 
 const MODULE_ID = "olegs-qol";
 const I18N_PREFIX = "OLEGSQOL.Runesmith";
@@ -19,20 +23,6 @@ function isRunesmithChangesEnabled() {
 
 function localize(key, replacements = {}) {
     return game.i18n.format(`${I18N_PREFIX}.${key}`, replacements);
-}
-
-function escapeHtml(value) {
-    return String(value ?? "").replace(/[&<>'"]/g, (character) => ({
-        "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;",
-    })[character]);
-}
-
-function getApplicationElement(application) {
-    if (application.element instanceof HTMLElement) return application.element;
-    if (application.element?.[0] instanceof HTMLElement) {
-        return application.element[0];
-    }
-    return null;
 }
 
 function getRunesmithPrimaryClass(actor) {

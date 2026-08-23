@@ -1,4 +1,8 @@
 import { runeRegistry } from "./rune-registry.mjs";
+import {
+    escapeHtml,
+    getApplicationElement,
+} from "../ui/presentation-utils.mjs";
 import { getKnownRunesmithContentIds, getRunesmithCharacterLevel } from "./repertoire-app.mjs";
 import { getEtchTargetProfile, validateEtchTargetProfiles } from "./etch-target-profiles.mjs";
 import { executeAuthorityAsGM } from "../authority/socketlib-authority.mjs";
@@ -64,18 +68,6 @@ const TRACED_RUNE_PLACEHOLDER_TYPE = "traced-rune-placeholder";
 
 function localize(key, replacements = {}) {
     return game.i18n.format(`${I18N_PREFIX}.${key}`, replacements);
-}
-
-function escapeHtml(value) {
-    return String(value ?? "").replace(/[&<>'"]/g, (character) => ({
-        "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;",
-    })[character]);
-}
-
-function getApplicationElement(value) {
-    if (value instanceof HTMLElement) return value;
-    if (value?.[0] instanceof HTMLElement) return value[0];
-    return null;
 }
 
 function isRunesmith(actor) {
