@@ -86,8 +86,14 @@ function isObject(value) {
 }
 
 function readApplications(sourceActor) {
-    const applications = sourceActor?.flags?.[MODULE_ID]?.runesmith?.applications?.etched;
-    return Array.isArray(applications) ? applications : [];
+    const applications = sourceActor?.flags?.[MODULE_ID]?.runesmith?.applications ?? {};
+    const etched = Array.isArray(applications.etched)
+        ? applications.etched.filter((application) => application?.tattooInvokeProxy !== true)
+        : [];
+    const tattoo = Array.isArray(applications.tattoo)
+        ? applications.tattoo.filter((application) => application?.dormant !== true)
+        : [];
+    return [...etched, ...tattoo];
 }
 
 function getPassiveFlags(effect) {

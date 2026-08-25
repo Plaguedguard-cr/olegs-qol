@@ -1,4 +1,5 @@
 import { getDiacriticCompatibility, validAttachedDiacritic } from "./diacritic-compatibility.mjs";
+import { BY_YOUR_NAME_DIACRITIC_CONTENT_ID } from "./by-your-name.mjs";
 
 export const TI_DAMAGE_TYPES = Object.freeze(["acid", "cold", "electricity", "fire"]);
 
@@ -9,6 +10,7 @@ const INVOCATION_DIACRITIC_IDS = new Set([
     "runesmith.diacritic.eck",
     "runesmith.diacritic.inth",
     "runesmith.diacritic.sar",
+    BY_YOUR_NAME_DIACRITIC_CONTENT_ID,
 ]);
 const SANCTIFIED_DAMAGE_TRAITS = new Set(["holy", "unholy"]);
 const FORMULA_DAMAGE_TYPES = new Set([
@@ -109,7 +111,8 @@ export function isInvocationDiacriticModifier(value) {
         (value.contentId === "runesmith.diacritic.ti" && value.damageStatusBonus === 0 && !value.nonlethal && value.bearerSaveStatusPenalty === 0 && isTiDamageType(value.damageType) && !damageTrait && persistentSpiritDice === 0) ||
         (value.contentId === "runesmith.diacritic.eck" && value.damageStatusBonus === 0 && !value.nonlethal && value.bearerSaveStatusPenalty === 0 && value.damageType === "spirit" && !damageTrait && [1, 2].includes(persistentSpiritDice)) ||
         (value.contentId === "runesmith.diacritic.inth" && value.damageStatusBonus === 0 && !value.nonlethal && value.bearerSaveStatusPenalty === 0 && !value.damageType && damageTrait === "unholy" && persistentSpiritDice === 0) ||
-        (value.contentId === "runesmith.diacritic.sar" && value.damageStatusBonus === 0 && !value.nonlethal && value.bearerSaveStatusPenalty === 0 && !value.damageType && damageTrait === "holy" && persistentSpiritDice === 0);
+        (value.contentId === "runesmith.diacritic.sar" && value.damageStatusBonus === 0 && !value.nonlethal && value.bearerSaveStatusPenalty === 0 && !value.damageType && damageTrait === "holy" && persistentSpiritDice === 0) ||
+        (value.contentId === BY_YOUR_NAME_DIACRITIC_CONTENT_ID && value.damageStatusBonus === 0 && !value.nonlethal && value.bearerSaveStatusPenalty === 0 && !value.damageType && !damageTrait && persistentSpiritDice === 0);
 }
 
 /** Replaces only damage components belonging to the current Invocation. */

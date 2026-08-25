@@ -7,6 +7,8 @@ export const RUNIC_ENTRY_ACTIONS = Object.freeze({
     ENTRY_ADD: "entry.add",
     ENTRY_REMOVE: "entry.remove",
     MANAGE_REPERTOIRE: "repertoire.manage",
+    TATTOO_CREATE: "tattoo.create",
+    TATTOO_REPLACE: "tattoo.replace",
     TOGGLE_EMPTY_LEVELS: "levels.toggle-empty",
     TOGGLE_DESCRIPTION: "description.toggle",
     CHAT: "rune.chat",
@@ -28,7 +30,7 @@ export const RUNIC_ENTRY_ACTIONS = Object.freeze({
 });
 
 const ACTION_TYPES = new Set(Object.values(RUNIC_ENTRY_ACTIONS));
-const PLACEMENTS = new Set(["repertoire", "etched", "traced"]);
+const PLACEMENTS = new Set(["repertoire", "etched", "traced", "tattoo", "orbitingRunestone"]);
 const INTERACTION_TYPES = new Set(Object.values(RUNIC_INTERACTION_TYPES));
 
 function stringOrNull(value) {

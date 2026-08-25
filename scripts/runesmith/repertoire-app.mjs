@@ -7,6 +7,10 @@ import {
 const MODULE_ID = "olegs-qol";
 const I18N_PREFIX = "OLEGSQOL.Runesmith";
 const RUNESMITH_CLASS_SLUG = "runesmith";
+const EXPANDED_GLOSSARY_FEAT_SLUG = "expanded-glossary";
+const LIVING_LEXICON_FEAT_SLUG = "living-lexicon";
+const EXPANDED_GLOSSARY_MAXIMUM = 2;
+const EXPANDED_GLOSSARY_RUNE_LEVEL_MAXIMUM = 9;
 const REPERTOIRE_SCHEMA_VERSION = 1;
 const REPERTOIRE_TEMPLATE =
     `modules/${MODULE_ID}/templates/runesmith/repertoire.hbs`;
@@ -57,11 +61,19 @@ export function getRunicRepertoireMaximum(actor) {
 
     const level = getRunesmithCharacterLevel(actor);
     if (level === null || level > 20) return null;
-    if (level <= 4) return 4;
-    if (level <= 8) return 6;
-    if (level <= 12) return 8;
-    if (level <= 16) return 10;
-    return 12;
+    const baseMaximum = level <= 4
+        ? 4
+        : level <= 8
+            ? 6
+            : level <= 12
+                ? 8
+                : level <= 16
+                    ? 10
+                    : 12;
+    const livingLexiconBonus = actor.itemTypes?.feat?.some((feat) =>
+        feat?.type === "feat" && feat.slug === LIVING_LEXICON_FEAT_SLUG
+    ) ? 1 : 0;
+    return baseMaximum + livingLexiconBonus;
 }
 
 function isRecordAvailable(record, actorLevel) {
@@ -88,7 +100,7 @@ async function validateActor(actor, { requireUpdate = true } = {}) {
     return { records, actorLevel, repertoireMaximum };
 }
 
-export function getKnownRunesmithContentIds(actor) {
+export function getOrdinaryKnownRunesmithContentIds(actor) {
     const known = actor?.flags?.[MODULE_ID]?.runesmith?.repertoire?.known;
     if (!Array.isArray(known)) return new Set();
 
@@ -97,9 +109,43 @@ export function getKnownRunesmithContentIds(actor) {
     );
 }
 
+export function hasExpandedGlossary(actor) {
+    return Boolean(actor?.itemTypes?.feat?.some((feat) =>
+        feat?.type === "feat" && feat.slug === EXPANDED_GLOSSARY_FEAT_SLUG
+    ));
+}
+
+export function getExpandedGlossaryRunesmithContentIds(actor) {
+    const expanded = actor?.flags?.[MODULE_ID]?.runesmith?.repertoire?.expandedGlossary;
+    if (!Array.isArray(expanded)) return new Set();
+
+    return new Set(expanded.filter((contentId) => typeof contentId === "string"));
+}
+
+export function getKnownRunesmithContentIds(actor) {
+    const ordinary = getOrdinaryKnownRunesmithContentIds(actor);
+    if (!hasExpandedGlossary(actor)) return ordinary;
+
+    const actorLevel = getRunesmithCharacterLevel(actor);
+    const expanded = [...getExpandedGlossaryRunesmithContentIds(actor)].filter((contentId) => {
+        const record = runeRegistry.get(contentId);
+        return Boolean(record && record.level <= EXPANDED_GLOSSARY_RUNE_LEVEL_MAXIMUM &&
+            isRecordAvailable(record, actorLevel));
+    });
+    return new Set([...ordinary, ...expanded]);
+}
+
 function getKnownContentIds(actor) {
     return new Set(
-        [...getKnownRunesmithContentIds(actor)].filter((contentId) =>
+        [...getOrdinaryKnownRunesmithContentIds(actor)].filter((contentId) =>
+            runeRegistry.has(contentId)
+        )
+    );
+}
+
+function getExpandedGlossaryContentIds(actor) {
+    return new Set(
+        [...getExpandedGlossaryRunesmithContentIds(actor)].filter((contentId) =>
             runeRegistry.has(contentId)
         )
     );
@@ -158,6 +204,15 @@ export async function sendRunesmithRuneCardToChat({ actor, record, event, action
 }
 
 async function getEnrichedRuneDescription(record, actor) {
+    if (record?.virtual === true && typeof record.description === "string") {
+        return {
+            document: null,
+            name: record.name,
+            description: await TextEditor.enrichHTML(record.description, {
+                rollData: actor?.getRollData?.() ?? {},
+            }),
+        };
+    }
     const document = await fromUuid(record.uuid);
     const rawDescription = document?.system?.description?.value;
     if (document?.documentName !== "Item" || typeof rawDescription !== "string") {
@@ -165,6 +220,7 @@ async function getEnrichedRuneDescription(record, actor) {
     }
     return {
         document,
+        name: document.name,
         description: await TextEditor.enrichHTML(rawDescription, {
             relativeTo: document,
             rollData: actor?.getRollData?.() ?? document.getRollData?.() ?? {},
@@ -173,7 +229,7 @@ async function getEnrichedRuneDescription(record, actor) {
 }
 
 export async function sendRunesmithCompositeRuneCardToChat({ actor, baseRune, diacritic, compositeName }) {
-    if (!baseRune?.uuid || !diacritic?.uuid || !compositeName) {
+    if (!baseRune?.uuid || (!diacritic?.uuid && diacritic?.virtual !== true) || !compositeName) {
         console.error("Oleg's QoL | Failed to send composite Runesmith rune card: incomplete rune data.", { baseRune, diacritic, compositeName });
         ui.notifications.error(localize("error.compositeCardFailed"));
         return;
@@ -183,7 +239,7 @@ export async function sendRunesmithCompositeRuneCardToChat({ actor, baseRune, di
             getEnrichedRuneDescription(baseRune, actor),
             getEnrichedRuneDescription(diacritic, actor),
         ]);
-        const content = `<article class="olegs-qol-runesmith-composite-card"><header><img src="${escapeHtml(baseRune.img)}" alt=""><h2>${escapeHtml(compositeName)}</h2></header><section><h3>${escapeHtml(base.document.name)}</h3>${base.description}</section><section class="olegs-qol-runesmith-composite-card__diacritic"><header><img src="${escapeHtml(diacritic.img)}" alt=""><div><strong>${escapeHtml(localize("diacriticLabel"))}: ${escapeHtml(attached.document.name)}</strong><span>${escapeHtml(localize("diacriticType"))}</span></div></header>${attached.description}</section></article>`;
+        const content = `<article class="olegs-qol-runesmith-composite-card"><header><img src="${escapeHtml(baseRune.img)}" alt=""><h2>${escapeHtml(compositeName)}</h2></header><section><h3>${escapeHtml(base.name)}</h3>${base.description}</section><section class="olegs-qol-runesmith-composite-card__diacritic"><header><img src="${escapeHtml(diacritic.img)}" alt=""><div><strong>${escapeHtml(localize("diacriticLabel"))}: ${escapeHtml(attached.name)}</strong><span>${escapeHtml(localize("diacriticType"))}</span></div></header>${attached.description}</section></article>`;
         await ChatMessage.create({
             speaker: ChatMessage.getSpeaker({ actor }),
             content,
@@ -194,9 +250,11 @@ export async function sendRunesmithCompositeRuneCardToChat({ actor, baseRune, di
     }
 }
 
-function groupRecords(records, selectedContentIds, actorLevel, repertoireMaximum) {
+function groupRecords(records, selectedContentIds, expandedGlossaryContentIds, actorLevel, repertoireMaximum, expandedGlossaryEnabled) {
     const current = selectedContentIds.size;
+    const expandedCurrent = expandedGlossaryContentIds.size;
     const limitReached = current >= repertoireMaximum;
+    const expandedLimitReached = expandedCurrent >= EXPANDED_GLOSSARY_MAXIMUM;
     const groups = new Map();
     for (const level of [1, 5, 9, 13, 17]) {
         groups.set(level, {
@@ -208,13 +266,20 @@ function groupRecords(records, selectedContentIds, actorLevel, repertoireMaximum
 
     for (const record of records) {
         const selected = selectedContentIds.has(record.contentId);
+        const expandedSelected = expandedGlossaryContentIds.has(record.contentId);
         const available = isRecordAvailable(record, actorLevel);
+        const expandedAvailable = available && record.level <= EXPANDED_GLOSSARY_RUNE_LEVEL_MAXIMUM;
         groups.get(record.level)?.records.push({
             ...record,
             selected,
+            expandedSelected,
             available,
+            expandedAvailable,
+            expandedGlossaryEnabled,
             limitBlocked: available && !selected && limitReached,
+            expandedLimitBlocked: expandedAvailable && !expandedSelected && expandedLimitReached,
             selectedUnavailable: selected && !available,
+            expandedSelectedUnavailable: expandedSelected && !expandedAvailable,
             traitsText: record.traits.join(", "),
             availableAtLevel: localize("availableAtLevel", {
                 level: record.level,
@@ -234,6 +299,10 @@ function groupRecords(records, selectedContentIds, actorLevel, repertoireMaximum
             repertoireLimitReached: localize("repertoireLimitReached", {
                 current,
                 maximum: repertoireMaximum,
+            }),
+            expandedGlossaryLimitReached: localize("expandedGlossaryLimitReached", {
+                current: expandedCurrent,
+                maximum: EXPANDED_GLOSSARY_MAXIMUM,
             }),
         });
     }
@@ -272,6 +341,33 @@ function validateContentIds(contentIds, records, actorLevel, repertoireMaximum) 
     };
 }
 
+function validateExpandedGlossaryContentIds(contentIds, ordinaryContentIds, records, actorLevel) {
+    if (!Array.isArray(contentIds)) return null;
+
+    const expanded = new Set();
+    for (const contentId of contentIds) {
+        if (
+            typeof contentId !== "string" ||
+            expanded.has(contentId) ||
+            ordinaryContentIds.has(contentId) ||
+            !runeRegistry.has(contentId)
+        ) {
+            return null;
+        }
+        expanded.add(contentId);
+    }
+    if (expanded.size > EXPANDED_GLOSSARY_MAXIMUM) return null;
+
+    const selectedRecords = records.filter((record) => expanded.has(record.contentId));
+    if (selectedRecords.length !== expanded.size) return null;
+    if (selectedRecords.some((record) =>
+        record.level > EXPANDED_GLOSSARY_RUNE_LEVEL_MAXIMUM ||
+        !isRecordAvailable(record, actorLevel)
+    )) return null;
+
+    return selectedRecords.map((record) => record.contentId);
+}
+
 class RunesmithRepertoireApplication extends
     foundry.applications.api.HandlebarsApplicationMixin(
         foundry.applications.api.ApplicationV2
@@ -297,22 +393,33 @@ class RunesmithRepertoireApplication extends
         this.actor = actor;
         this.records = records;
         this.selectedContentIds = getKnownContentIds(actor);
+        this.expandedGlossaryEnabled = hasExpandedGlossary(actor);
+        this.expandedGlossaryContentIds = this.expandedGlossaryEnabled
+            ? getExpandedGlossaryContentIds(actor)
+            : new Set();
     }
 
     async _prepareContext(_options) {
         const actorLevel = getRunesmithCharacterLevel(this.actor) ?? 0;
         const repertoireMaximum = getRunicRepertoireMaximum(this.actor) ?? 0;
         const repertoireCurrent = this.selectedContentIds.size;
+        const expandedGlossaryCurrent = this.expandedGlossaryContentIds.size;
         return {
             groups: groupRecords(
                 this.records,
                 this.selectedContentIds,
+                this.expandedGlossaryContentIds,
                 actorLevel,
-                repertoireMaximum
+                repertoireMaximum,
+                this.expandedGlossaryEnabled
             ),
             repertoireCurrent,
             repertoireMaximum,
             repertoireOverLimit: repertoireCurrent > repertoireMaximum,
+            expandedGlossaryEnabled: this.expandedGlossaryEnabled,
+            expandedGlossaryCurrent,
+            expandedGlossaryMaximum: EXPANDED_GLOSSARY_MAXIMUM,
+            expandedGlossaryOverLimit: expandedGlossaryCurrent > EXPANDED_GLOSSARY_MAXIMUM,
             i18n: {
                 title: localize("manageRepertoire"),
                 search: localize("repertoireSearch"),
@@ -336,6 +443,13 @@ class RunesmithRepertoireApplication extends
                     current: repertoireCurrent,
                     maximum: repertoireMaximum,
                 }),
+                known: localize("known"),
+                expandedGlossaryCount: localize("expandedGlossaryCount", {
+                    current: expandedGlossaryCurrent,
+                    maximum: EXPANDED_GLOSSARY_MAXIMUM,
+                }),
+                expandedGlossary: localize("expandedGlossary"),
+                expandedGlossaryShort: localize("expandedGlossaryShort"),
                 repertoireExceedsMaximum: localize(
                     "repertoireExceedsMaximum"
                 ),
@@ -427,9 +541,8 @@ class RunesmithRepertoireApplication extends
                 (levelValue === "all" || row.dataset.level === levelValue) &&
                 (kindValue === "all" || row.dataset.kind === kindValue) &&
                 (!knownOnly?.checked ||
-                    this.selectedContentIds.has(
-                        row.dataset.olegsQolContentId
-                    )) &&
+                    this.selectedContentIds.has(row.dataset.olegsQolContentId) ||
+                    this.expandedGlossaryContentIds.has(row.dataset.olegsQolContentId)) &&
                 String(row.dataset.name ?? "").toLocaleLowerCase("en").includes(searchValue);
             row.hidden = !matches;
         });
@@ -446,33 +559,54 @@ class RunesmithRepertoireApplication extends
         );
         if (!contentId || !record) return;
 
-        const wasSelected = this.selectedContentIds.has(contentId);
+        const source = input.dataset.olegsQolRepertoireSource;
+        const selectingExpandedGlossary = source === "expanded-glossary";
+        const selectedContentIds = selectingExpandedGlossary
+            ? this.expandedGlossaryContentIds
+            : this.selectedContentIds;
+        const otherContentIds = selectingExpandedGlossary
+            ? this.selectedContentIds
+            : this.expandedGlossaryContentIds;
+        const wasSelected = selectedContentIds.has(contentId);
         const repertoireMaximum = getRunicRepertoireMaximum(this.actor);
+        const selectionMaximum = selectingExpandedGlossary
+            ? EXPANDED_GLOSSARY_MAXIMUM
+            : repertoireMaximum;
+        const available = isRecordAvailable(record, getRunesmithCharacterLevel(this.actor)) &&
+            (!selectingExpandedGlossary || record.level <= EXPANDED_GLOSSARY_RUNE_LEVEL_MAXIMUM);
         if (
             !wasSelected &&
             input.checked &&
-            (repertoireMaximum === null ||
-                this.selectedContentIds.size >= repertoireMaximum)
+            (selectionMaximum === null || selectedContentIds.size >= selectionMaximum)
         ) {
             input.checked = false;
+            ui.notifications.warn(localize(selectingExpandedGlossary
+                ? "expandedGlossaryLimitReached"
+                : "repertoireLimitReached", {
+                current: selectedContentIds.size,
+                maximum: selectionMaximum ?? 0,
+            }));
             this.#refreshSelectionLimit();
             return;
         }
-        if (!isRecordAvailable(record, getRunesmithCharacterLevel(this.actor))) {
+        if (!available) {
             if (!wasSelected || input.checked) {
                 input.checked = wasSelected;
                 return;
             }
 
-            this.selectedContentIds.delete(contentId);
+            selectedContentIds.delete(contentId);
             this.#replaceSelectionWithLock(input, record);
             this.#refreshSelectionLimit();
             this.#applyFilters();
             return;
         }
 
-        if (input.checked) this.selectedContentIds.add(contentId);
-        else this.selectedContentIds.delete(contentId);
+        if (input.checked) {
+            selectedContentIds.add(contentId);
+            otherContentIds.delete(contentId);
+        } else selectedContentIds.delete(contentId);
+        this.#syncSelectionInputs(contentId);
         this.#refreshSelectionLimit();
         this.#applyFilters();
     }
@@ -483,6 +617,8 @@ class RunesmithRepertoireApplication extends
         if (!root || repertoireMaximum === null) return;
 
         const current = this.selectedContentIds.size;
+        const expandedCurrent = this.expandedGlossaryContentIds.size;
+        const expandedOverLimit = expandedCurrent > EXPANDED_GLOSSARY_MAXIMUM;
         const limitReached = current >= repertoireMaximum;
         const overLimit = current > repertoireMaximum;
         const counter = root.querySelector("[data-olegs-qol-repertoire-count]");
@@ -496,6 +632,19 @@ class RunesmithRepertoireApplication extends
                 overLimit
             );
         }
+        const expandedCounter = root.querySelector(
+            "[data-olegs-qol-expanded-glossary-count]"
+        );
+        if (expandedCounter) {
+            expandedCounter.textContent = localize("expandedGlossaryCount", {
+                current: expandedCurrent,
+                maximum: EXPANDED_GLOSSARY_MAXIMUM,
+            });
+            expandedCounter.classList.toggle(
+                "olegs-qol-runesmith-repertoire__count--over-limit",
+                expandedOverLimit
+            );
+        }
         root.classList.toggle(
             "olegs-qol-runesmith-repertoire--over-limit",
             overLimit
@@ -506,38 +655,95 @@ class RunesmithRepertoireApplication extends
         if (overLimitWarning) overLimitWarning.hidden = !overLimit;
 
         root.querySelectorAll(
-            'input[type="checkbox"][data-olegs-qol-content-id]'
-        ).forEach((input) => {
-            const contentId = input.dataset.olegsQolContentId;
+            ".olegs-qol-runesmith-repertoire__select--known, .olegs-qol-runesmith-repertoire__select--expanded"
+        ).forEach((selection) => {
+            const row = selection.closest("[data-olegs-qol-repertoire-record]");
+            const contentId = row?.dataset.olegsQolContentId;
+            const expandedGlossary = selection.classList.contains(
+                "olegs-qol-runesmith-repertoire__select--expanded"
+            );
             const record = this.records.find(
                 (candidate) => candidate.contentId === contentId
             );
-            const selected = this.selectedContentIds.has(contentId);
-            if (!record || !isRecordAvailable(record, getRunesmithCharacterLevel(this.actor))) {
+            const selected = expandedGlossary
+                ? this.expandedGlossaryContentIds.has(contentId)
+                : this.selectedContentIds.has(contentId);
+            const available = record && isRecordAvailable(
+                record,
+                getRunesmithCharacterLevel(this.actor)
+            ) && (!expandedGlossary || record.level <= EXPANDED_GLOSSARY_RUNE_LEVEL_MAXIMUM);
+            if (!available) {
                 return;
             }
 
-            const limitBlocked = !selected && limitReached;
-            input.disabled = limitBlocked;
-            input.title = limitBlocked
-                ? localize("repertoireLimitReached", {
-                    current,
-                    maximum: repertoireMaximum,
-                })
-                : "";
-            input.setAttribute(
-                "aria-label",
+            const limitBlocked = !selected && (expandedGlossary
+                ? expandedCurrent >= EXPANDED_GLOSSARY_MAXIMUM
+                : limitReached);
+            const input = selection.querySelector("input");
+            if (limitBlocked && input) {
+                this.#replaceSelectionWithLimitLock(selection, {
+                    current: expandedGlossary ? expandedCurrent : current,
+                    maximum: expandedGlossary
+                        ? EXPANDED_GLOSSARY_MAXIMUM
+                        : repertoireMaximum,
+                    expandedGlossary,
+                });
+            } else if (!limitBlocked && !selected && !input) {
+                this.#restoreSelectionCheckbox(selection, record, {
+                    expandedGlossary,
+                });
+            }
+            selection.classList.toggle(
+                "olegs-qol-runesmith-repertoire__select--limit-blocked",
                 limitBlocked
-                    ? localize("repertoireLimitReached", {
-                        current,
-                        maximum: repertoireMaximum,
-                    })
-                    : localize("repertoireSelect", { name: record.name })
             );
-            input.closest("[data-olegs-qol-repertoire-record]")?.classList.toggle(
-                "olegs-qol-runesmith-repertoire__record--limit-blocked",
-                limitBlocked
-            );
+        });
+    }
+
+    #replaceSelectionWithLimitLock(selection, { current, maximum, expandedGlossary }) {
+        const message = localize(expandedGlossary
+            ? "expandedGlossaryLimitReached"
+            : "repertoireLimitReached", { current, maximum });
+        const lock = document.createElement("span");
+        lock.className = "olegs-qol-runesmith-repertoire__selection-lock";
+        lock.setAttribute("role", "img");
+        lock.title = message;
+        lock.setAttribute("aria-label", message);
+        const icon = document.createElement("i");
+        icon.className = "fa-solid fa-lock";
+        icon.setAttribute("aria-hidden", "true");
+        lock.append(icon);
+        selection.replaceChildren(lock);
+    }
+
+    #restoreSelectionCheckbox(selection, record, { expandedGlossary }) {
+        const source = expandedGlossary ? "expanded-glossary" : "known";
+        const label = document.createElement("label");
+        label.className = "olegs-qol-runesmith-repertoire__select-label";
+        const labelText = document.createElement("span");
+        labelText.className = "olegs-qol-runesmith-repertoire__select-label-text";
+        labelText.textContent = `${expandedGlossary
+            ? localize("expandedGlossaryShort")
+            : localize("select")} ${record.name}`;
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.dataset.olegsQolContentId = record.contentId;
+        input.dataset.olegsQolRepertoireSource = source;
+        input.setAttribute("aria-label", localize("repertoireSelect", {
+            name: record.name,
+        }));
+        input.addEventListener("change", () => this.#changeSelection(input));
+        label.append(labelText, input);
+        selection.replaceChildren(label);
+    }
+
+    #syncSelectionInputs(contentId) {
+        const root = getApplicationElement(this);
+        if (!root) return;
+        root.querySelectorAll(`[data-olegs-qol-content-id="${CSS.escape(contentId)}"]`).forEach((input) => {
+            input.checked = input.dataset.olegsQolRepertoireSource === "expanded-glossary"
+                ? this.expandedGlossaryContentIds.has(contentId)
+                : this.selectedContentIds.has(contentId);
         });
     }
 
@@ -560,8 +766,11 @@ class RunesmithRepertoireApplication extends
         icon.setAttribute("aria-hidden", "true");
         lock.append(icon);
 
+        const sourceClass = input.dataset.olegsQolRepertoireSource === "expanded-glossary"
+            ? "olegs-qol-runesmith-repertoire__select--expanded"
+            : "olegs-qol-runesmith-repertoire__select--known";
         selection.className =
-            "olegs-qol-runesmith-repertoire__select olegs-qol-runesmith-repertoire__select--locked";
+            `olegs-qol-runesmith-repertoire__select ${sourceClass} olegs-qol-runesmith-repertoire__select--locked`;
         selection.replaceChildren(lock);
     }
 
@@ -627,6 +836,10 @@ class RunesmithRepertoireApplication extends
 
     async #save() {
         if (!isRunesmithChangesEnabled()) return;
+        if (this.expandedGlossaryEnabled && !hasExpandedGlossary(this.actor)) {
+            ui.notifications.error(localize("error.invalidExpandedGlossarySelection"));
+            return;
+        }
         const validation = await validateActor(this.actor);
         if (validation.error) {
             ui.notifications.error(localize(`error.${validation.error}`));
@@ -674,6 +887,21 @@ class RunesmithRepertoireApplication extends
             ui.notifications.error(localize("error.unavailableSelection"));
             return;
         }
+        const expandedGlossarySelection = this.expandedGlossaryEnabled
+            ? validateExpandedGlossaryContentIds(
+                [...this.expandedGlossaryContentIds],
+                new Set(selection.known),
+                validation.records,
+                validation.actorLevel
+            )
+            : null;
+        if (this.expandedGlossaryEnabled && !expandedGlossarySelection) {
+            console.error("Oleg's QoL | Expanded Glossary selection is invalid.", {
+                actorUuid: this.actor.uuid,
+            });
+            ui.notifications.error(localize("error.invalidExpandedGlossarySelection"));
+            return;
+        }
 
         const existingRunesmithFlags =
             this.actor.flags?.[MODULE_ID]?.runesmith;
@@ -692,6 +920,9 @@ class RunesmithRepertoireApplication extends
                 ? runesmithFlags.repertoire
                 : {}),
             known: selection.known,
+            ...(this.expandedGlossaryEnabled
+                ? { expandedGlossary: expandedGlossarySelection }
+                : {}),
         };
 
         try {

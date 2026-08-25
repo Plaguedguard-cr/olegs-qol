@@ -1,8 +1,11 @@
 import { runeRegistry } from "./rune-registry.mjs";
 import {
+    getExpandedGlossaryRunesmithContentIds,
     getKnownRunesmithContentIds,
+    getOrdinaryKnownRunesmithContentIds,
     getRunicRepertoireMaximum,
     getRunesmithCharacterLevel,
+    hasExpandedGlossary,
 } from "./repertoire-app.mjs";
 import {
     buildNormalizedRunicApplications,
@@ -71,7 +74,10 @@ async function buildApplicationView(actor, normalized, knownContentIds, actionRe
     if (configuration.required && !configuration.complete) {
         warnings.push(warning("configuration-required", { contentId }));
     }
-    if (application?.diacritic && !normalized.diacritic?.uuid) {
+    // Feat-granted diacritics are virtual records and intentionally have no
+    // compendium UUID. Their stable contentId is sufficient for the existing
+    // attach/replace/remove application lifecycle.
+    if (application?.diacritic && !normalized.diacritic?.contentId) {
         warnings.push(warning("diacritic-not-found", {
             contentId: application.diacritic.contentId ?? null,
         }));
@@ -86,7 +92,7 @@ async function buildApplicationView(actor, normalized, knownContentIds, actionRe
         application,
         normalized,
         configuration,
-        hasDiacritic: Boolean(normalized.diacritic?.uuid),
+        hasDiacritic: Boolean(normalized.diacritic?.contentId),
     };
 
     return Object.freeze({
@@ -112,10 +118,11 @@ async function buildApplicationView(actor, normalized, knownContentIds, actionRe
             complete: configuration.complete,
             value: clone(configuration.value),
         }),
-        diacritic: normalized.diacritic?.uuid ? Object.freeze({
+        diacritic: normalized.diacritic?.contentId ? Object.freeze({
             applicationId: application?.diacritic?.applicationId ?? null,
-            contentId: application?.diacritic?.contentId ?? null,
+            contentId: normalized.diacritic.contentId,
             uuid: normalized.diacritic.uuid,
+            virtual: normalized.diacritic.virtual === true,
             name: normalized.diacritic.name ?? null,
             img: normalized.diacritic.img ?? null,
         }) : null,
@@ -137,6 +144,9 @@ export async function buildRunicEntryViewModel(actor, { actionRegistry = null } 
         runeRegistry.getAll().length === EXPECTED_RUNE_COUNT;
     const records = registryAvailable ? runeRegistry.getAll() : [];
     const knownContentIds = getKnownRunesmithContentIds(actor);
+    const ordinaryKnownContentIds = getOrdinaryKnownRunesmithContentIds(actor);
+    const expandedGlossaryContentIds = getExpandedGlossaryRunesmithContentIds(actor);
+    const expandedGlossaryEnabled = hasExpandedGlossary(actor);
     const actorLevel = getRunesmithCharacterLevel(actor) ?? 0;
     const maximum = getRunicRepertoireMaximum(actor) ?? 0;
     const warnings = [];
@@ -216,6 +226,10 @@ export async function buildRunicEntryViewModel(actor, { actionRegistry = null } 
     }
     const etched = applications.filter((application) => application.placement === "etched");
     const traced = applications.filter((application) => application.placement === "traced");
+    const tattoo = applications.filter((application) => application.placement === "tattoo");
+    const ordinaryCurrent = [...ordinaryKnownContentIds].filter((contentId) =>
+        runeRegistry.has(contentId)
+    ).length;
 
     return Object.freeze({
         actorUuid: actor?.uuid ?? null,
@@ -226,7 +240,18 @@ export async function buildRunicEntryViewModel(actor, { actionRegistry = null } 
             knownContentIds: Object.freeze([...knownContentIds]),
             current: knownRecords.length,
             maximum,
-            overLimit: knownRecords.length > maximum,
+            overLimit: ordinaryCurrent > maximum,
+            ordinaryCurrent,
+            expandedGlossary: Object.freeze({
+                enabled: expandedGlossaryEnabled,
+                current: expandedGlossaryEnabled
+                    ? [...expandedGlossaryContentIds].filter((contentId) => {
+                        const record = runeRegistry.get(contentId);
+                        return Boolean(record && record.level <= 9 && record.level <= actorLevel);
+                    }).length
+                    : 0,
+                maximum: 2,
+            }),
             groups: Object.freeze(groups),
         }),
         etched: Object.freeze({
@@ -238,6 +263,10 @@ export async function buildRunicEntryViewModel(actor, { actionRegistry = null } 
         traced: Object.freeze({
             current: traced.length,
             applications: Object.freeze(traced),
+        }),
+        tattoo: Object.freeze({
+            current: tattoo.length,
+            applications: Object.freeze(tattoo),
         }),
         applications: Object.freeze(applications),
     });

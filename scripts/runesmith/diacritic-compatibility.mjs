@@ -1,3 +1,5 @@
+import { BY_YOUR_NAME_DIACRITIC_CONTENT_ID } from "./by-your-name.mjs";
+
 const DIACRITIC_IDS = Object.freeze([
     "runesmith.diacritic.av", "runesmith.diacritic.en", "runesmith.diacritic.fob",
     "runesmith.diacritic.kit", "runesmith.diacritic.per", "runesmith.diacritic.sun",
@@ -21,7 +23,7 @@ const ECK_DAMAGE_RUNES = new Set([
 ]);
 const ECK_PENDING_DAMAGE_RUNES = new Set([
     "runesmith.rune.marssyl", "runesmith.rune.pluuna",
-    "runesmith.rune.germantria", "runesmith.rune.ochygholl",
+    "runesmith.rune.ochygholl",
 ]);
 // En- deliberately has its own explicit set. It accepts every currently
 // implemented Invocation that actually deals damage, including Marssyl's
@@ -52,7 +54,8 @@ const TRACED_RUNE_ICON = "modules/olegs-qol/assets/icons/runesmith-rune-traced.p
 const TRACED_RUNE_DIACRITIC_ICON = "modules/olegs-qol/assets/icons/runesmith-rune-diacritic-traced.png";
 
 /** Stable content-ID compatibility data derived from the packaged Runesmith documents. */
-export const DIACRITIC_COMPATIBILITY = Object.freeze(Object.fromEntries(DIACRITIC_IDS.map((contentId) => [contentId, Object.freeze({
+export const DIACRITIC_COMPATIBILITY = Object.freeze({
+    ...Object.fromEntries(DIACRITIC_IDS.map((contentId) => [contentId, Object.freeze({
     contentId,
     damageRequired: ["runesmith.diacritic.kit", "runesmith.diacritic.ti", "runesmith.diacritic.ur", "runesmith.diacritic.eck"].includes(contentId),
     enDamageRequired: contentId === "runesmith.diacritic.en",
@@ -60,7 +63,19 @@ export const DIACRITIC_COMPATIBILITY = Object.freeze(Object.fromEntries(DIACRITI
     elementalDamageRequired: contentId === "runesmith.diacritic.ti",
     forbiddenTraits: contentId === "runesmith.diacritic.kit" ? Object.freeze(["death", "void"]) : Object.freeze([]),
     singleCopy: SINGLE_COPY_DIACRITICS.has(contentId),
-})])));
+    })])),
+    // This is a feat-granted virtual diacritic, not a thirteenth packaged
+    // record. It deliberately has the ordinary one-slot compatibility policy.
+    [BY_YOUR_NAME_DIACRITIC_CONTENT_ID]: Object.freeze({
+        contentId: BY_YOUR_NAME_DIACRITIC_CONTENT_ID,
+        damageRequired: false,
+        enDamageRequired: false,
+        nonDamageRequired: false,
+        elementalDamageRequired: false,
+        forbiddenTraits: Object.freeze([]),
+        singleCopy: false,
+    }),
+});
 
 export function isDiacriticContentId(contentId) {
     return typeof contentId === "string" && Object.hasOwn(DIACRITIC_COMPATIBILITY, contentId);
@@ -102,6 +117,7 @@ export function getRuneShortName(record) {
 export function getCompositeRuneName(baseRune, diacritic) {
     const baseName = getRuneShortName(baseRune);
     const prefix = getRuneShortName(diacritic);
+    if (diacritic?.contentId === BY_YOUR_NAME_DIACRITIC_CONTENT_ID && prefix && baseName) return `${prefix} — ${baseName}`;
     return prefix && baseName ? `${prefix}${baseName}` : baseName ?? prefix ?? null;
 }
 
@@ -137,5 +153,5 @@ export function getDiacriticCompatibility(diacritic, baseRune, applications = []
 export function validateDiacriticCompatibility(records) {
     const diacritics = records.filter((record) => record.kind === "diacritic");
     return validateEckDamageRuneClassification() && diacritics.length === DIACRITIC_IDS.length &&
-        diacritics.every((record) => isDiacriticContentId(record.contentId));
+        diacritics.every((record) => DIACRITIC_IDS.includes(record.contentId));
 }

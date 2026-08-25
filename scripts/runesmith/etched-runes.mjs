@@ -34,7 +34,15 @@ import {
     consumeRunesmithPerTraceOverride,
     hasRunesmithPerTraceOverride,
 } from "./diacritic-per-trace.mjs";
+import { getRunesmithTraceRange } from "./trace-range.mjs";
 import { cleanupXinsalaApplication, isXinsalaApplication } from "./xinsala-region.mjs";
+import {
+    BY_YOUR_NAME_DIACRITIC_CONTENT_ID,
+    getFeatGrantedRunesmithDiacritics,
+    getRunesmithDiacriticRecord,
+    hasByYourName,
+} from "./by-your-name.mjs";
+import { ORBITING_RUNESTONE_APPLICATION_STATE } from "./orbiting-runestone.mjs";
 
 const MODULE_ID = "olegs-qol";
 const I18N_PREFIX = "OLEGSQOL.Runesmith";
@@ -51,8 +59,16 @@ const PASSIVE_CONFIGURATION_IDS = new Set(["runesmith.rune.sertum", "runesmith.r
 const ULGATUS_ACTIVE_EFFECT_ROLE = "ulgatus-active";
 const ULGATUS_COOLDOWN_EFFECT_ROLE = "ulgatus-cooldown";
 const NESH_DIACRITIC_CONTENT_ID = "runesmith.diacritic.nesh";
-const TRACE_MAXIMUM_DISTANCE = 30;
 const XINSALA_CONTENT_ID = "runesmith.rune.xinsala";
+export const RUNIC_TATTOO_FEAT_SLUG = "runic-tattoo";
+export const RUNIC_TATTOO_APPLICATION_STATE = "tattoo";
+export const RUNIC_TATTOO_CONTENT_IDS = new Set([
+    "runesmith.rune.baruiel", "runesmith.rune.ledria", "runesmith.rune.rehgog",
+    "runesmith.rune.sertum", "runesmith.rune.tilus", "runesmith.rune.esvadir",
+    "runesmith.rune.marssyl", "runesmith.rune.astillu", "runesmith.rune.feikris",
+    "runesmith.rune.ichelsu", "runesmith.rune.jurroz", "runesmith.rune.piteregrin",
+    "runesmith.rune.trolistri", "runesmith.rune.aiuen",
+]);
 
 function isRunesmithChangesEnabled() {
     try {
@@ -114,8 +130,40 @@ function readTraced(actor) {
     return Array.isArray(traced) ? traced : [];
 }
 
+function getDiacriticRecord(contentId) {
+    return runeRegistry.get(contentId) ?? getRunesmithDiacriticRecord(contentId);
+}
+
+function getAvailableDiacriticRecords(actor) {
+    const known = getKnownRunesmithContentIds(actor);
+    const level = getRunesmithCharacterLevel(actor) ?? 0;
+    const records = runeRegistry.getByKind("diacritic")
+        .filter((record) => known.has(record.contentId) && record.level <= level);
+    return [...records, ...getFeatGrantedRunesmithDiacritics(actor)];
+}
+
+function readTattoo(actor) {
+    const tattoo = actor?.flags?.[MODULE_ID]?.runesmith?.applications?.[RUNIC_TATTOO_APPLICATION_STATE];
+    return Array.isArray(tattoo) ? tattoo : [];
+}
+
 function readApplications(actor, state) {
-    return state === "traced" ? readTraced(actor) : readEtched(actor);
+    if (state === "traced") return readTraced(actor);
+    if (state === RUNIC_TATTOO_APPLICATION_STATE) return readTattoo(actor);
+    if (state === ORBITING_RUNESTONE_APPLICATION_STATE) {
+        const orbiting = actor?.flags?.[MODULE_ID]?.runesmith?.applications?.[ORBITING_RUNESTONE_APPLICATION_STATE];
+        return Array.isArray(orbiting) ? orbiting : [];
+    }
+    return readEtched(actor);
+}
+
+export function getRunicTattooApplication(actor) {
+    return readTattoo(actor).find(validApplication) ?? null;
+}
+
+export function hasRunicTattooFeat(actor) {
+    return Boolean(actor?.items?.some((item) => item?.type === "feat" &&
+        (item.slug ?? item.system?.slug) === RUNIC_TATTOO_FEAT_SLUG));
 }
 
 function validApplication(application) {
@@ -447,6 +495,41 @@ function getApplicationTargets(actor, profile, sourceActor = null, bearerToken =
     return { targets, unavailable: localize("noValidApplicationTargets") };
 }
 
+function isArmoredCreature(actor) {
+    const armor = actor?.itemTypes?.armor ?? [...(actor?.items ?? [])].filter((item) => item?.type === "armor");
+    return armor.some((item) => item?.isEquipped === true || item?.system?.equipped?.value === true);
+}
+
+// Runic Tattoo is always drawn on the Runesmith's body. Its bearer resolution
+// deliberately does not reuse the ordinary Etch target list: a printed
+// creature option wins over object/armor alternatives, while weapon-or-unarmed
+// runes can use only one of the Runesmith's compatible unarmed attacks.
+function getRunicTattooTargets(actor, profile, contentId) {
+    if (contentId === "runesmith.rune.feikris" && !isArmoredCreature(actor)) {
+        return { targets: [], unavailable: localize("runicTattooArmoredCreatureRequired") };
+    }
+    if (profile.targetKinds.includes("unarmed")) {
+        const targets = getPreparedUnarmedStrikes(actor)
+            .filter((strike) => matchesEtchDamageRequirement(profile, strike.strike))
+            .map((strike) => ({
+                kind: "strike",
+                uuid: strike.itemUuid,
+                strikeId: strike.id,
+                name: strike.name,
+                img: strike.img,
+                reason: localize("unarmedAttack"),
+            }));
+        return { targets, unavailable: targets.length ? null : localize("noValidUnarmedAttack") };
+    }
+    if (profile.targetKinds.includes("creature")) {
+        return {
+            targets: [{ kind: "creature", uuid: actor.uuid, strikeId: null, name: localize("body"), img: actor.img, reason: "" }],
+            unavailable: null,
+        };
+    }
+    return { targets: [], unavailable: localize("noValidApplicationTargets") };
+}
+
 function isAlly(source, actor) {
     if (typeof source?.isAllyOf === "function") return source.isAllyOf(actor);
     const alliance = String(actor?.alliance ?? actor?.system?.details?.alliance ?? "").toLowerCase();
@@ -533,8 +616,9 @@ async function validateNewApplication(sourceActor, contentId, bearerActorUuid, b
     if (applicationState === "etched" && isRunesmithInActiveCombat(sourceActor)) return { error: "combatUnavailable" };
     const record = runeRegistry.get(contentId);
     const maximum = applicationState === "etched" ? getEtchedRunesMaximum(sourceActor) : null;
-    if (!record || record.kind !== "rune" || record.level > (getRunesmithCharacterLevel(sourceActor) ?? 0) || !getKnownRunesmithContentIds(sourceActor).has(contentId) || (applicationState === "etched" && maximum === null)) return { error: "createFailed" };
+    if (!record || record.kind !== "rune" || record.level > (getRunesmithCharacterLevel(sourceActor) ?? 0) || !getKnownRunesmithContentIds(sourceActor).has(contentId) || (applicationState === "etched" && maximum === null) || (applicationState === RUNIC_TATTOO_APPLICATION_STATE && !RUNIC_TATTOO_CONTENT_IDS.has(contentId))) return { error: "createFailed" };
     if (targetKind === "custom") {
+        if (applicationState === RUNIC_TATTOO_APPLICATION_STATE) return { error: "createFailed" };
         const label = normalizeCustomTargetLabel(targetLabel);
         if (!isValidCustomTargetLabel(label) || bearerActorUuid !== null || bearerTokenUuid !== null || targetUuid !== null || strikeId !== null) return { error: "customTargetRequired" };
         const normalizedOptions = normalizePassiveConfiguration(contentId, configurationOptions, sourceActor);
@@ -552,6 +636,8 @@ async function validateNewApplication(sourceActor, contentId, bearerActorUuid, b
     }
     const bearer = await resolveUuid(bearerActorUuid);
     if (!bearer?.uuid) return { error: "createFailed" };
+    if (applicationState === RUNIC_TATTOO_APPLICATION_STATE && bearer.uuid !== sourceActor.uuid) return { error: "createFailed" };
+    if (applicationState === RUNIC_TATTOO_APPLICATION_STATE && bearerTokenUuid !== null) return { error: "createFailed" };
     let bearerToken = null;
     if (bearerTokenUuid) {
         bearerToken = await resolveUuid(bearerTokenUuid);
@@ -559,12 +645,14 @@ async function validateNewApplication(sourceActor, contentId, bearerActorUuid, b
     }
     const profile = getEtchTargetProfile(contentId);
     if (!profile || !validateEtchTargetProfiles(runeRegistry.getAll())) { console.warn("Oleg's QoL | Invalid etched rune target profile.", { contentId, usage: record.usage }); return { error: "createFailed" }; }
-    const targetOptions = getApplicationTargets(bearer, profile, sourceActor, bearerToken).targets;
+    const targetOptions = applicationState === RUNIC_TATTOO_APPLICATION_STATE
+        ? getRunicTattooTargets(sourceActor, profile, contentId).targets
+        : getApplicationTargets(bearer, profile, sourceActor, bearerToken).targets;
     const target = targetOptions.find((option) => option.kind === targetKind && option.uuid === targetUuid && option.strikeId === strikeId);
     const selectedTraceBearer = applicationState === "traced" &&
         typeof allowedTargetTokenUuid === "string" && allowedTargetTokenUuid &&
         bearerTokenUuid === allowedTargetTokenUuid && Boolean(target);
-    const permitted = selectedTraceBearer || bearerCandidates(sourceActor, profile)
+    const permitted = applicationState === RUNIC_TATTOO_APPLICATION_STATE || selectedTraceBearer || bearerCandidates(sourceActor, profile)
         .some((candidate) => candidate.actor.uuid === bearer.uuid);
     if (!permitted) return { error: "createFailed" };
     if (profile.oppositionTargetOnly && (!["creature", "item"].includes(targetKind) || !bearerToken?.uuid || (!isCurrentUserTarget(bearerToken.uuid, bearer.uuid) && bearerToken.uuid !== allowedTargetTokenUuid) || getAlliance(bearer) !== "opposition")) return { error: "oppositionTargetRequired" };
@@ -609,17 +697,27 @@ async function saveApplication(actor, details, replaceId = null, onBeforeUpdate,
     const current = readApplications(actor, applicationState);
     const usedSlots = getEtchedRunesUsedSlots(current);
     if (applicationState === "etched" && usedSlots > validation.maximum) { if (notify) ui.notifications.warn(localize("maximumEtchedRunesReached")); return result(false, "maximumEtchedRunesReached"); }
-    if (replaceId) {
+    if (applicationState === RUNIC_TATTOO_APPLICATION_STATE && current.length > 1) {
+        if (notify) ui.notifications.error(localize("error.createFailed"));
+        return result(false, "createFailed");
+    }
+    if (replaceId && applicationState === RUNIC_TATTOO_APPLICATION_STATE) {
+        if (!current.some((application) => application?.applicationId === replaceId)) {
+            if (notify) ui.notifications.error(localize("error.createFailed"));
+            return result(false, "createFailed");
+        }
+    } else if (replaceId) {
         const oldest = current.filter(validApplication).sort((left, right) => left.sequence - right.sequence)[0];
         if (usedSlots !== validation.maximum || oldest?.applicationId !== replaceId) {
             if (notify) ui.notifications.error(localize("error.createFailed"));
             return result(false, "createFailed");
         }
     } else if (applicationState === "etched" && usedSlots >= validation.maximum) { if (notify) ui.notifications.warn(localize("maximumEtchedRunesReached")); return result(false, "maximumEtchedRunesReached"); }
+    else if (applicationState === RUNIC_TATTOO_APPLICATION_STATE && current.length) { if (notify) ui.notifications.error(localize("error.createFailed")); return result(false, "createFailed"); }
     const applications = current.filter((application) => application?.applicationId !== replaceId);
     const applicationId = typeof details.applicationId === "string" && details.applicationId ? details.applicationId : foundry.utils.randomID();
     const tracedLifecycle = applicationState === "traced" ? getTracedCombatLifecycle(actor) : null;
-    applications.push({ applicationId, contentId: details.contentId, sequence: nextSequence(current), ...(applicationState === "traced" ? {
+    applications.push({ applicationId, contentId: details.contentId, sequence: nextSequence(current), ...(applicationState === RUNIC_TATTOO_APPLICATION_STATE ? { dormant: false } : {}), ...(applicationState === "traced" ? {
         sourceActorUuid: actor.uuid,
         targetAlliance: typeof details.targetAlliance === "string" ? details.targetAlliance : null,
         targetDisplayName: typeof details.targetDisplayName === "string" ? details.targetDisplayName : null,
@@ -676,8 +774,9 @@ async function openXinsalaRuneApplication({ actor, applicationState, onChanged, 
     }
 }
 
-async function openRunesmithRuneApplication({ actor, contentId, onChanged, onBeforeUpdate, applicationState = "etched" }) {
+async function openRunesmithRuneApplication({ actor, contentId, onChanged, onBeforeUpdate, applicationState = "etched", replaceId = null }) {
     const tracing = applicationState === "traced";
+    const tattoo = applicationState === RUNIC_TATTOO_APPLICATION_STATE;
     const record = runeRegistry.get(contentId);
     if (!isRunesmith(actor) || !canUpdate(actor) || !record || !["rune", "diacritic"].includes(record.kind) || record.level > (getRunesmithCharacterLevel(actor) ?? 0) || !getKnownRunesmithContentIds(actor).has(contentId)) { ui.notifications.error(localize("error.createFailed")); return; }
     if (!tracing && isRunesmithInActiveCombat(actor)) { ui.notifications.warn(localize("combatUnavailable")); return; }
@@ -689,11 +788,35 @@ async function openRunesmithRuneApplication({ actor, contentId, onChanged, onBef
     if (contentId === XINSALA_CONTENT_ID) return openXinsalaRuneApplication({ actor, applicationState, onChanged, onBeforeUpdate });
     const profile = getEtchTargetProfile(contentId);
     if (!profile || !validateEtchTargetProfiles(runeRegistry.getAll())) { console.warn("Oleg's QoL | Invalid etched rune target profile.", { contentId, usage: record.usage }); ui.notifications.error(localize("error.createFailed")); return; }
-    const candidates = bearerCandidates(actor, profile).map((candidate, index) => ({ ...candidate, ...getApplicationTargets(candidate.actor, profile, actor, candidate.token), index }));
+    const candidates = tattoo
+        ? [{ actor, token: null, source: "self", ...getRunicTattooTargets(actor, profile, contentId), index: 0 }]
+        : bearerCandidates(actor, profile)
+            .map((candidate, index) => ({ ...candidate, ...getApplicationTargets(candidate.actor, profile, actor, candidate.token), index }));
+    if (tattoo && !candidates[0].targets.length) {
+        ui.notifications.warn(candidates[0].unavailable ?? localize("noValidApplicationTargets"));
+        return false;
+    }
+    const automaticTarget = tattoo && !PASSIVE_CONFIGURATION_IDS.has(contentId)
+        ? candidates.flatMap((candidate) => candidate.targets.map((target) => ({ candidate, target })))
+        : [];
+    if (automaticTarget.length === 1) {
+        const { candidate, target } = automaticTarget[0];
+        const saved = await saveApplication(actor, {
+            contentId,
+            bearerActorUuid: candidate.actor.uuid,
+            bearerTokenUuid: candidate.token?.uuid ?? null,
+            targetKind: target.kind,
+            targetUuid: target.uuid,
+            strikeId: target.strikeId,
+            options: {},
+        }, replaceId, onBeforeUpdate, applicationState, { returnResult: true });
+        if (saved?.ok) await onChanged?.(actor);
+        return saved?.ok ?? false;
+    }
     const Dialog = getDialog();
     if (!Dialog) { ui.notifications.error(game.i18n.localize("OLEGSQOL.common.dialogUnavailable")); return; }
-    let selectedBearer = null;
-    let selectedTarget = null;
+    let selectedBearer = tattoo && candidates.length === 1 ? candidates[0].index : null;
+    let selectedTarget = tattoo && candidates.length === 1 && candidates[0].targets.length === 1 ? 0 : null;
     let customSelected = false;
     let customLabel = "";
     let passiveOptions = {};
@@ -701,7 +824,7 @@ async function openRunesmithRuneApplication({ actor, contentId, onChanged, onBef
     const render = async (root) => {
         const current = readApplications(actor, applicationState);
         const usedSlots = getEtchedRunesUsedSlots(current);
-        const maximum = tracing ? null : getEtchedRunesMaximum(actor) ?? 0;
+        const maximum = tracing ? null : tattoo ? 1 : getEtchedRunesMaximum(actor) ?? 0;
         const bearer = candidates[selectedBearer];
         const standardTarget = bearer?.targets?.[selectedTarget];
         const target = customSelected ? { kind: "custom", name: customLabel || localize("custom") } : standardTarget;
@@ -711,13 +834,15 @@ async function openRunesmithRuneApplication({ actor, contentId, onChanged, onBef
         const oldest = current.filter(validApplication).sort((left, right) => left.sequence - right.sequence)[0];
         const rows = candidates.map((candidate) => `<label class="olegs-qol-etch__choice ${candidate.targets.length ? "" : "is-disabled"}"><input type="radio" name="bearer" value="${candidate.index}" ${candidate.targets.length ? "" : "disabled"} ${selectedBearer === candidate.index ? "checked" : ""}><img src="${escapeHtml(candidate.actor.img)}" alt=""><span><strong>${escapeHtml(candidate.actor.name)}</strong><small>${escapeHtml(localize(candidate.source))} — ${escapeHtml(candidate.targets.length ? `${candidate.targets.length} ${localize("validTargets")}` : candidate.unavailable ?? localize("noValidApplicationTargets"))}</small></span></label>`).join("");
         const standardTargets = bearer?.targets?.map((entry, index) => `<label class="olegs-qol-etch__choice"><input type="radio" name="target" value="${index}" ${!customSelected && selectedTarget === index ? "checked" : ""}><img src="${escapeHtml(entry.img)}" alt=""><span><strong>${escapeHtml(entry.name)}</strong><small>${escapeHtml(entry.reason)}</small></span></label>`).join("") ?? "";
-        const customTarget = `<section class="olegs-qol-etch__custom"><label class="olegs-qol-etch__choice olegs-qol-etch__choice--custom"><input type="radio" name="target" value="custom" ${customSelected ? "checked" : ""}><span class="olegs-qol-etch__choice-text"><strong>${escapeHtml(localize("custom"))}</strong><small>${escapeHtml(localize("customTargetHint"))}</small></span></label>${customSelected ? `<label class="olegs-qol-etch__custom-label"><span>${escapeHtml(localize("customTargetLabel"))}</span><input type="text" data-olegs-qol-custom-target maxlength="${CUSTOM_TARGET_MAX_LENGTH}" value="${escapeHtml(customLabel)}" placeholder="${escapeHtml(localize("customTargetPlaceholder"))}"></label>` : ""}</section>`;
+        const customTarget = tattoo ? "" : `<section class="olegs-qol-etch__custom"><label class="olegs-qol-etch__choice olegs-qol-etch__choice--custom"><input type="radio" name="target" value="custom" ${customSelected ? "checked" : ""}><span class="olegs-qol-etch__choice-text"><strong>${escapeHtml(localize("custom"))}</strong><small>${escapeHtml(localize("customTargetHint"))}</small></span></label>${customSelected ? `<label class="olegs-qol-etch__custom-label"><span>${escapeHtml(localize("customTargetLabel"))}</span><input type="text" data-olegs-qol-custom-target maxlength="${CUSTOM_TARGET_MAX_LENGTH}" value="${escapeHtml(customLabel)}" placeholder="${escapeHtml(localize("customTargetPlaceholder"))}"></label>` : ""}</section>`;
         const summary = `<p>${escapeHtml(localize("bearer"))}: ${escapeHtml(bearer?.actor.name ?? "—")}<br>${escapeHtml(localize("target"))}: ${escapeHtml(target?.name ?? "—")}${tracing ? "" : `<br>${escapeHtml(localize("etchedRunesCount", { current: usedSlots, maximum }))}`}</p>`;
-        const etchDetails = !tracing && usedSlots === maximum && oldest ? `<p class="olegs-qol-etch__warning">${escapeHtml(localize("oldestRuneWillFade"))}</p>` : "";
-        const etchReminder = tracing ? "" : `<p><small>${escapeHtml(localize("etchingTimeReminder"))}</small></p>`;
-        const submitDisabled = !target || !configurationComplete || (!tracing && usedSlots > maximum);
-        const submitLabel = tracing ? localize("trace") : usedSlots === maximum ? localize("replaceOldestAndEtch") : localize("etch");
-        root.innerHTML = `<div class="olegs-qol-etch"><p><strong>${escapeHtml(record.name)}</strong></p><div class="olegs-qol-etch__columns"><section><h3>${escapeHtml(localize("chooseBearer"))}</h3><div class="olegs-qol-etch__choices">${rows}</div></section><section><h3>${escapeHtml(localize("chooseApplicationTarget"))}</h3><div class="olegs-qol-etch__choices">${standardTargets || `<p>${escapeHtml(localize("noValidApplicationTargets"))}</p>`}</div></section></div>${customTarget}${configurationVisible ? passiveConfigurationHtml(contentId, actor, bearer?.actor ?? null, passiveOptions) : ""}${summary}${etchDetails}${etchReminder}<button type="button" class="olegs-qol-etch__submit" data-olegs-qol-etch-save ${submitDisabled ? "disabled" : ""}>${escapeHtml(submitLabel)}</button></div>`;
+        const etchDetails = !tracing && !tattoo && usedSlots === maximum && oldest ? `<p class="olegs-qol-etch__warning">${escapeHtml(localize("oldestRuneWillFade"))}</p>` : "";
+        const etchReminder = tracing || tattoo ? "" : `<p><small>${escapeHtml(localize("etchingTimeReminder"))}</small></p>`;
+        const submitDisabled = !target || !configurationComplete || (!tracing && !tattoo && usedSlots > maximum);
+        const submitLabel = tracing ? localize("trace") : tattoo && replaceId ? localize("replace") : tattoo ? localize("etch") : usedSlots === maximum ? localize("replaceOldestAndEtch") : localize("etch");
+        const bearerColumn = tattoo ? "" : `<section><h3>${escapeHtml(localize("chooseBearer"))}</h3><div class="olegs-qol-etch__choices">${rows}</div></section>`;
+        const targetColumn = tattoo && bearer?.targets?.length === 1 ? "" : `<section><h3>${escapeHtml(localize("chooseApplicationTarget"))}</h3><div class="olegs-qol-etch__choices">${standardTargets || `<p>${escapeHtml(localize("noValidApplicationTargets"))}</p>`}</div></section>`;
+        root.innerHTML = `<div class="olegs-qol-etch"><p><strong>${escapeHtml(record.name)}</strong></p>${bearerColumn || targetColumn ? `<div class="olegs-qol-etch__columns">${bearerColumn}${targetColumn}</div>` : ""}${customTarget}${configurationVisible ? passiveConfigurationHtml(contentId, actor, bearer?.actor ?? null, passiveOptions) : ""}${summary}${etchDetails}${etchReminder}<button type="button" class="olegs-qol-etch__submit" data-olegs-qol-etch-save ${submitDisabled ? "disabled" : ""}>${escapeHtml(submitLabel)}</button></div>`;
         if (customSelected && !isValidCustomTargetLabel(customLabel)) root.querySelector("[data-olegs-qol-etch-save]").disabled = true;
         root.querySelectorAll('input[name="bearer"]').forEach((input) => input.addEventListener("change", () => { selectedBearer = Number(input.value); selectedTarget = null; customSelected = false; if (PASSIVE_CONFIGURATION_IDS.has(contentId)) passiveOptions = { passive: { ...(configuration ?? {}), loreTargets: normalizeLoreTargets(configuration?.loreTargets, candidates[selectedBearer]?.actor ?? null) } }; void render(root); }));
         root.querySelectorAll('input[name="target"]').forEach((input) => input.addEventListener("change", () => { if (input.value === "custom") { customSelected = true; selectedTarget = null; } else { customSelected = false; selectedTarget = Number(input.value); } void render(root); }));
@@ -736,7 +861,7 @@ async function openRunesmithRuneApplication({ actor, contentId, onChanged, onBef
             const detail = customSelected
                 ? { contentId, bearerActorUuid: null, bearerTokenUuid: null, targetKind: "custom", targetUuid: null, strikeId: null, targetLabel: customLabel, options: passiveOptions }
                 : { contentId, bearerActorUuid: bearer.actor.uuid, bearerTokenUuid: bearer.token?.uuid ?? null, targetKind: target.kind, targetUuid: target.uuid, strikeId: target.strikeId, options: passiveOptions };
-            if (await saveApplication(actor, detail, !tracing && usedSlots === maximum ? oldest?.applicationId : null, onBeforeUpdate, applicationState)) { await onChanged?.(actor); await dialog.close(); }
+            if (await saveApplication(actor, detail, tattoo ? replaceId : !tracing && usedSlots === maximum ? oldest?.applicationId : null, onBeforeUpdate, applicationState)) { await onChanged?.(actor); await dialog.close(); }
             else { selectedTarget = null; await render(root); }
         });
         fitRunesmithApplicationDialog(dialog, root);
@@ -761,9 +886,12 @@ function getSelectedTraceTarget() {
 
 function measureTraceDistance(sourceActor, targetToken) {
     const sourceTokens = (sourceActor?.getActiveTokens?.() ?? [])
-        .map((token) => token?.object ?? token)
+        .map((token) => {
+            const document = token?.document ?? token;
+            return token?.object ?? document?.object ?? (canvas?.tokens?.placeables ?? []).find((entry) => entry?.document?.uuid === document?.uuid) ?? token;
+        })
         .filter((token) => typeof token?.distanceTo === "function");
-    const targetTokenObject = targetToken?.object ?? null;
+    const targetTokenObject = targetToken?.object ?? (canvas?.tokens?.placeables ?? []).find((token) => token?.document?.uuid === targetToken?.uuid) ?? null;
     if (sourceTokens.length !== 1 || !targetTokenObject) return Number.NaN;
     try {
         const distance = Number(sourceTokens[0].distanceTo(targetTokenObject));
@@ -921,12 +1049,34 @@ function getFirstUnprocessedSourceTurnEndRound(lifecycle, combat, sourceCombatan
 function getTracedRunePresentation(application) {
     const rune = runeRegistry.get(application?.contentId);
     if (!rune) return null;
-    const diacritic = validAttachedDiacritic(application?.diacritic) ? runeRegistry.get(application.diacritic.contentId) : null;
+    const diacritic = validAttachedDiacritic(application?.diacritic) ? getDiacriticRecord(application.diacritic.contentId) : null;
     return {
         name: diacritic ? getCompositeRuneName(rune, diacritic) ?? rune.name : rune.name,
         img: getRunesmithApplicationIcon(rune, application?.diacritic, "traced"),
         runeUuid: rune.uuid,
     };
+}
+
+function runicTattooSelectorChoices(candidates) {
+    return candidates.map((record) => `<label class="olegs-qol-etch__choice"><input type="radio" name="runic-tattoo" value="${escapeHtml(record.contentId)}"><img src="${escapeHtml(record.img)}" alt=""><span><strong>${escapeHtml(record.name)}</strong></span></label>`).join("");
+}
+
+export async function openRunicTattooSelector({ actor, replaceId = null, onChanged, onBeforeUpdate } = {}) {
+    if (!isRunesmithChangesEnabled() || !isRunesmith(actor) || !canUpdate(actor)) return false;
+    const existing = getRunicTattooApplication(actor);
+    if ((replaceId && existing?.applicationId !== replaceId) || (!replaceId && existing)) return false;
+    const level = getRunesmithCharacterLevel(actor) ?? 0;
+    const known = getKnownRunesmithContentIds(actor);
+    const candidates = [...RUNIC_TATTOO_CONTENT_IDS]
+        .map((contentId) => runeRegistry.get(contentId))
+        .filter((record) => record?.kind === "rune" && known.has(record.contentId) && record.level <= level);
+    if (!candidates.length) {
+        ui.notifications.warn(localize("noRunicTattooCandidates"));
+        return false;
+    }
+    const contentId = await choose(localize(replaceId ? "replaceRunicTattoo" : "runicTattoo"), `<div class="olegs-qol-etch"><h3>${escapeHtml(localize("chooseRunicTattoo"))}</h3><div class="olegs-qol-etch__choices">${runicTattooSelectorChoices(candidates)}</div></div>`, localize(replaceId ? "replace" : "etch"), (root) => root.querySelector('input[name="runic-tattoo"]:checked')?.value ?? null);
+    if (!contentId) return false;
+    return openRunesmithRuneApplication({ actor, contentId, onChanged, onBeforeUpdate, applicationState: RUNIC_TATTOO_APPLICATION_STATE, replaceId });
 }
 
 function getUlgatusEffectState(application) {
@@ -1404,7 +1554,7 @@ async function saveTracedRuneApplication({ sourceActor, contentId, targetActor, 
 
 function validateTraceRange(sourceActor, contentId, targetToken) {
     const distance = measureTraceDistance(sourceActor, targetToken);
-    if (Number.isFinite(distance) && distance > TRACE_MAXIMUM_DISTANCE && !hasRunesmithPerTraceOverride(sourceActor, contentId)) {
+    if (Number.isFinite(distance) && distance > getRunesmithTraceRange(sourceActor, targetToken?.actor ?? null) && !hasRunesmithPerTraceOverride(sourceActor, contentId)) {
         return { ok: false, code: "traceOutOfRange" };
     }
     return { ok: true };
@@ -1722,14 +1872,14 @@ export async function openTraceRunesmithRune({ actor, contentId, onChanged, onBe
     }
 }
 
-export async function configureEtchedRunesmithApplication({ actor, applicationId, onChanged, onBeforeUpdate }) {
+export async function configureEtchedRunesmithApplication({ actor, applicationId, onChanged, onBeforeUpdate, applicationState = "etched" }) {
     if (!isRunesmithChangesEnabled()) return false;
     if (!isRunesmith(actor) || !canUpdate(actor) || isRunesmithInActiveCombat(actor)) {
         ui.notifications.error(localize(isRunesmithInActiveCombat(actor) ? "combatUnavailable" : "error.noPermission"));
         return;
     }
-    const application = readEtched(actor).find((entry) => entry?.applicationId === applicationId);
-    if (!validApplication(application) || !PASSIVE_CONFIGURATION_IDS.has(application.contentId)) {
+    const application = readApplications(actor, applicationState).find((entry) => entry?.applicationId === applicationId);
+    if (!validApplication(application) || application?.dormant === true || !PASSIVE_CONFIGURATION_IDS.has(application.contentId)) {
         ui.notifications.error(localize("error.createFailed"));
         return;
     }
@@ -1796,7 +1946,7 @@ export async function configureEtchedRunesmithApplication({ actor, applicationId
                 ui.notifications.error(localize("configurationRequired"));
                 return;
             }
-            const current = readEtched(actor);
+            const current = readApplications(actor, applicationState);
             const index = current.findIndex((entry) => entry?.applicationId === applicationId);
             if (index < 0) {
                 ui.notifications.error(localize("error.createFailed"));
@@ -1805,12 +1955,12 @@ export async function configureEtchedRunesmithApplication({ actor, applicationId
             const flags = foundry.utils.deepClone(actor.flags?.[MODULE_ID]?.runesmith ?? {});
             flags.applications = {
                 ...(flags.applications && typeof flags.applications === "object" ? flags.applications : {}),
-                etched: current.map((entry, entryIndex) => entryIndex === index ? { ...entry, options: normalizedOptions } : entry),
+                [applicationState]: current.map((entry, entryIndex) => entryIndex === index ? { ...entry, options: normalizedOptions } : entry),
             };
             try {
                 const operationId = foundry.utils.randomID();
                 await onBeforeUpdate?.(actor, operationId);
-                await actor.update({ [`flags.${MODULE_ID}.runesmith`]: flags }, { olegsQolRunesmithEtchedUpdate: true, olegsQolOperationId: operationId });
+                await actor.update({ [`flags.${MODULE_ID}.runesmith`]: flags }, { olegsQolRunesmithApplicationUpdate: applicationState, olegsQolOperationId: operationId });
                 await onChanged?.(actor);
                 await dialog.close();
             } catch (error) {
@@ -1864,7 +2014,9 @@ function stringOrNull(value) {
 
 function getRunicDocumentData(record, document = null) {
     return {
+        contentId: stringOrNull(record?.contentId),
         uuid: stringOrNull(record?.uuid),
+        virtual: record?.virtual === true,
         slug: stringOrNull(document?.slug ?? document?.system?.slug),
         name: stringOrNull(document?.name) ?? stringOrNull(record?.name),
         img: stringOrNull(document?.img) ?? stringOrNull(record?.img),
@@ -1899,7 +2051,7 @@ function getNormalizedTracedLifecycle(application) {
 async function normalizeRunicTarget(application, placement) {
     const target = createUnknownRunicTarget();
     if (application.targetKind === "custom") {
-        if (placement !== "etched" || !isValidCustomTargetLabel(application.targetLabel)) {
+        if (!["etched", RUNIC_TATTOO_APPLICATION_STATE].includes(placement) || !isValidCustomTargetLabel(application.targetLabel)) {
             return { target, reason: "unsupported-target" };
         }
         target.kind = "custom";
@@ -1990,8 +2142,8 @@ async function normalizeRunicApplication(sourceActor, application, placement, so
         if (!validAttachedDiacritic(application.diacritic)) {
             addReason("invalid-application");
         } else {
-            const diacriticRecord = runeRegistry.get(application.diacritic.contentId);
-            const diacriticDocument = diacriticRecord?.kind === "diacritic"
+            const diacriticRecord = getDiacriticRecord(application.diacritic.contentId);
+            const diacriticDocument = diacriticRecord?.kind === "diacritic" && diacriticRecord.uuid
                 ? await resolveUuid(diacriticRecord.uuid)
                 : null;
             entry.diacritic = getRunicDocumentData(diacriticRecord, diacriticDocument);
@@ -2013,6 +2165,7 @@ export async function buildNormalizedRunicApplications(sourceActor, options = {}
     const applications = [
         ...readEtched(sourceActor).map((application, sourceIndex) => ({ application, placement: "etched", sourceIndex })),
         ...readTraced(sourceActor).map((application, sourceIndex) => ({ application, placement: "traced", sourceIndex })),
+        ...readTattoo(sourceActor).map((application, sourceIndex) => ({ application, placement: RUNIC_TATTOO_APPLICATION_STATE, sourceIndex })),
     ];
     const normalized = [];
     for (const { application, placement, sourceIndex } of applications) {
@@ -2046,7 +2199,7 @@ export async function getAvailableRunicApplications(sourceActor, options = {}) {
 }
 
 function getDiacriticCompatibilityApplications(actor, { applicationState, replacingApplicationId = null } = {}) {
-    return ["etched", "traced"].flatMap((placement) => readApplications(actor, placement).map((application) =>
+    return ["etched", "traced", RUNIC_TATTOO_APPLICATION_STATE, ORBITING_RUNESTONE_APPLICATION_STATE].flatMap((placement) => readApplications(actor, placement).map((application) =>
         placement === applicationState && application?.applicationId === replacingApplicationId
             ? { ...application, diacritic: null }
             : application
@@ -2103,9 +2256,11 @@ async function updateAttachedDiacritic({ actor, baseApplicationId, diacriticCont
     changingDiacritics.add(operationKey);
     try {
         if (!isRunesmith(actor) || !canUpdate(actor) || (applicationState === "etched" && isRunesmithInActiveCombat(actor))) return false;
-        const diacritic = runeRegistry.get(diacriticContentId);
+        const diacritic = getDiacriticRecord(diacriticContentId);
         if (!diacritic || diacritic.kind !== "diacritic" || !isDiacriticContentId(diacriticContentId) ||
-            !getKnownRunesmithContentIds(actor).has(diacriticContentId) || diacritic.level > (getRunesmithCharacterLevel(actor) ?? 0)) {
+            (diacriticContentId !== BY_YOUR_NAME_DIACRITIC_CONTENT_ID && !getKnownRunesmithContentIds(actor).has(diacriticContentId)) ||
+            (diacriticContentId === BY_YOUR_NAME_DIACRITIC_CONTENT_ID && !hasByYourName(actor)) ||
+            diacritic.level > (getRunesmithCharacterLevel(actor) ?? 0)) {
             ui.notifications.error(localize("error.createFailed"));
             return false;
         }
@@ -2117,6 +2272,7 @@ async function updateAttachedDiacritic({ actor, baseApplicationId, diacriticCont
         const index = current.findIndex((application) => application?.applicationId === baseApplicationId);
         const application = current[index];
         if (!validApplication(application)) { ui.notifications.error(localize("error.createFailed")); return false; }
+        if (applicationState === RUNIC_TATTOO_APPLICATION_STATE && application.dormant === true) return false;
         const baseRune = runeRegistry.get(application.contentId);
         if (!baseRune) { ui.notifications.warn(localize("missingRuneData")); return false; }
         if (replacing ? !validAttachedDiacritic(application.diacritic) : validAttachedDiacritic(application.diacritic)) {
@@ -2178,8 +2334,8 @@ async function chooseTracedRunesmithDiacritic({ actor, baseApplicationId, onChan
     const known = getKnownRunesmithContentIds(actor);
     const level = getRunesmithCharacterLevel(actor) ?? 0;
     const currentId = replacing ? application.diacritic.contentId : null;
-    const candidates = (await Promise.all(runeRegistry.getByKind("diacritic")
-        .filter((record) => record.contentId !== currentId && known.has(record.contentId) && record.level <= level)
+    const candidates = (await Promise.all(getAvailableDiacriticRecords(actor)
+        .filter((record) => record.contentId !== currentId)
         .map(async (record) => ({ record, candidates: await getEtchedBaseCandidates(actor, record, replacing ? baseApplicationId : null, "traced") }))))
         .filter((entry) => entry.candidates.some((candidate) => candidate.application.applicationId === baseApplicationId))
         .map((entry) => entry.record);
@@ -2229,10 +2385,10 @@ export async function removeTracedRunesmithDiacritic({ actor, baseApplicationId,
     } finally { changingDiacritics.delete(operationKey); }
 }
 
-async function chooseEtchedRunesmithDiacritic({ actor, baseApplicationId, onChanged, onBeforeUpdate, replacing = false }) {
+async function chooseEtchedRunesmithDiacritic({ actor, baseApplicationId, onChanged, onBeforeUpdate, replacing = false, applicationState = "etched" }) {
     if (!isRunesmith(actor) || !canUpdate(actor)) { ui.notifications.error(localize("error.noPermission")); return; }
-    const application = readEtched(actor).find((entry) => entry?.applicationId === baseApplicationId);
-    if (!validApplication(application) || (replacing ? !validAttachedDiacritic(application.diacritic) : validAttachedDiacritic(application.diacritic))) {
+    const application = readApplications(actor, applicationState).find((entry) => entry?.applicationId === baseApplicationId);
+    if (!validApplication(application) || application?.dormant === true || (replacing ? !validAttachedDiacritic(application.diacritic) : validAttachedDiacritic(application.diacritic))) {
         ui.notifications.error(localize("error.createFailed"));
         return;
     }
@@ -2240,9 +2396,9 @@ async function chooseEtchedRunesmithDiacritic({ actor, baseApplicationId, onChan
     const known = getKnownRunesmithContentIds(actor);
     const level = getRunesmithCharacterLevel(actor) ?? 0;
     const currentId = replacing ? application.diacritic.contentId : null;
-    const candidates = (await Promise.all(runeRegistry.getByKind("diacritic")
-        .filter((record) => record.contentId !== currentId && known.has(record.contentId) && record.level <= level)
-        .map(async (record) => ({ record, candidates: await getEtchedBaseCandidates(actor, record, replacing ? baseApplicationId : null) }))))
+    const candidates = (await Promise.all(getAvailableDiacriticRecords(actor)
+        .filter((record) => record.contentId !== currentId)
+        .map(async (record) => ({ record, candidates: await getEtchedBaseCandidates(actor, record, replacing ? baseApplicationId : null, applicationState) }))))
         .filter((entry) => entry.candidates.some((candidate) => candidate.application.applicationId === baseApplicationId))
         .map((entry) => entry.record);
     if (!candidates.length) { ui.notifications.warn(localize("noCompatibleKnownDiacritics")); return; }
@@ -2250,7 +2406,7 @@ async function chooseEtchedRunesmithDiacritic({ actor, baseApplicationId, onChan
     const content = `<div class="olegs-qol-etch"><h3>${escapeHtml(localize(actionKey))}</h3><div class="olegs-qol-etch__choices">${diacriticSelectorChoices(actor, candidates)}</div></div>`;
     const contentId = await choose(localize(actionKey), content, localize(actionKey), (root) => root.querySelector('input[name="diacritic"]:checked')?.value ?? null);
     if (!contentId) return;
-    await updateAttachedDiacritic({ actor, baseApplicationId, diacriticContentId: contentId, replacing, onChanged, onBeforeUpdate });
+    await updateAttachedDiacritic({ actor, baseApplicationId, diacriticContentId: contentId, replacing, onChanged, onBeforeUpdate, applicationState });
 }
 
 export async function attachEtchedRunesmithDiacritic(options) {
@@ -2261,6 +2417,26 @@ export async function attachEtchedRunesmithDiacritic(options) {
 export async function replaceEtchedRunesmithDiacritic(options) {
     if (!isRunesmithChangesEnabled()) return false;
     return chooseEtchedRunesmithDiacritic({ ...options, replacing: true });
+}
+
+export async function attachRunicTattooDiacritic(options) {
+    if (!isRunesmithChangesEnabled()) return false;
+    return chooseEtchedRunesmithDiacritic({ ...options, replacing: false, applicationState: RUNIC_TATTOO_APPLICATION_STATE });
+}
+
+export async function replaceRunicTattooDiacritic(options) {
+    if (!isRunesmithChangesEnabled()) return false;
+    return chooseEtchedRunesmithDiacritic({ ...options, replacing: true, applicationState: RUNIC_TATTOO_APPLICATION_STATE });
+}
+
+export async function attachOrbitingRunestoneDiacritic(options) {
+    if (!isRunesmithChangesEnabled()) return false;
+    return chooseEtchedRunesmithDiacritic({ ...options, replacing: false, applicationState: ORBITING_RUNESTONE_APPLICATION_STATE });
+}
+
+export async function replaceOrbitingRunestoneDiacritic(options) {
+    if (!isRunesmithChangesEnabled()) return false;
+    return chooseEtchedRunesmithDiacritic({ ...options, replacing: true, applicationState: ORBITING_RUNESTONE_APPLICATION_STATE });
 }
 
 export async function removeEtchedRunesmithDiacritic({ actor, baseApplicationId, onChanged, onBeforeUpdate }) {
@@ -2288,10 +2464,43 @@ export async function removeEtchedRunesmithDiacritic({ actor, baseApplicationId,
     }
 }
 
-export async function getEtchedRunesmithEntries(actor) {
+export async function removeRunicTattooDiacritic({ actor, baseApplicationId, onChanged, onBeforeUpdate, applicationState = RUNIC_TATTOO_APPLICATION_STATE }) {
+    if (!isRunesmithChangesEnabled()) return false;
+    const operationKey = `${actor?.uuid}:${applicationState}:${baseApplicationId}`;
+    if (changingDiacritics.has(operationKey)) return false;
+    changingDiacritics.add(operationKey);
+    try {
+        if (!isRunesmith(actor) || !canUpdate(actor)) { ui.notifications.error(localize("error.noPermission")); return false; }
+        const current = readApplications(actor, applicationState);
+        const index = current.findIndex((entry) => entry?.applicationId === baseApplicationId);
+        if (index < 0 || (applicationState === RUNIC_TATTOO_APPLICATION_STATE && current[index]?.dormant === true) || !validAttachedDiacritic(current[index]?.diacritic)) { ui.notifications.error(localize("error.removeFailed")); return false; }
+        const flags = foundry.utils.deepClone(actor.flags?.[MODULE_ID]?.runesmith ?? {});
+        flags.applications = { ...(flags.applications ?? {}), [applicationState]: current.map((entry, entryIndex) => {
+            if (entryIndex !== index) return entry;
+            const copy = { ...entry };
+            delete copy.diacritic;
+            return copy;
+        }) };
+        const operationId = foundry.utils.randomID();
+        await onBeforeUpdate?.(actor, operationId);
+        await actor.update({ [`flags.${MODULE_ID}.runesmith`]: flags }, { olegsQolRunesmithApplicationUpdate: applicationState, olegsQolOperationId: operationId });
+        await onChanged?.(actor);
+        return true;
+    } catch (error) {
+        console.error("Oleg's QoL | Failed to remove Runic Tattoo diacritic.", error);
+        ui.notifications.error(localize("error.removeFailed"));
+        return false;
+    } finally { changingDiacritics.delete(operationKey); }
+}
+
+export async function removeOrbitingRunestoneDiacritic(options) {
+    return removeRunicTattooDiacritic({ ...options, applicationState: ORBITING_RUNESTONE_APPLICATION_STATE });
+}
+
+async function getEtchedLikeRunesmithEntries(actor, applicationState = "etched") {
     const known = getKnownRunesmithContentIds(actor);
     const entries = [];
-    for (const application of readEtched(actor).slice().sort((left, right) => (left?.sequence ?? 0) - (right?.sequence ?? 0))) {
+    for (const application of readApplications(actor, applicationState).slice().sort((left, right) => (left?.sequence ?? 0) - (right?.sequence ?? 0))) {
         if (!validApplication(application)) { warnOnce("Invalid", application?.applicationId ?? "unknown", { actorUuid: actor?.uuid, application }); entries.push({ applicationId: application?.applicationId ?? foundry.utils.randomID(), unknown: true, name: localize("unknownEtchedRune"), bearer: localize("missingBearer"), target: localize("missingTarget") }); continue; }
         const record = runeRegistry.get(application.contentId);
         const isCustomTarget = application.targetKind === "custom";
@@ -2314,7 +2523,7 @@ export async function getEtchedRunesmithEntries(actor) {
         if (!isCustomTarget && target === localize("missingTarget")) {
             warnOnce("Missing target", application.applicationId, { actorUuid: actor?.uuid, applicationId: application.applicationId });
         }
-        const attached = validAttachedDiacritic(application.diacritic) ? runeRegistry.get(application.diacritic.contentId) : null;
+        const attached = validAttachedDiacritic(application.diacritic) ? getDiacriticRecord(application.diacritic.contentId) : null;
         if (application.diacritic && !attached) {
             warnOnce("Missing diacritic", application.applicationId, { actorUuid: actor?.uuid, applicationId: application.applicationId, diacritic: application.diacritic });
         }
@@ -2341,10 +2550,18 @@ export async function getEtchedRunesmithEntries(actor) {
             canConfigure: Boolean(record && PASSIVE_CONFIGURATION_IDS.has(application.contentId)),
             requiresConfiguration: Boolean(record && PASSIVE_CONFIGURATION_IDS.has(application.contentId) && !isPassiveConfigurationComplete(application.contentId, application.options, bearerActor)),
             noLongerKnown: record && !known.has(application.contentId),
-            descriptionId: `olegs-qol-etched-description-${application.applicationId}`,
+            descriptionId: `olegs-qol-${applicationState}-description-${application.applicationId}`,
         });
     }
     return entries;
+}
+
+export async function getEtchedRunesmithEntries(actor) {
+    return getEtchedLikeRunesmithEntries(actor, "etched");
+}
+
+export async function getRunicTattooEntries(actor) {
+    return getEtchedLikeRunesmithEntries(actor, RUNIC_TATTOO_APPLICATION_STATE);
 }
 
 export async function getTracedRunesmithEntries(actor) {
@@ -2367,7 +2584,7 @@ export async function getTracedRunesmithEntries(actor) {
                 : localize("tracedBodyNamed", { name: bearerToken?.name ?? bearerActor?.name ?? application.targetDisplayName ?? localize("missingTarget") });
         }
         else target = await getTracedItemTargetLabel(application, bearerActor);
-        const attached = validAttachedDiacritic(application.diacritic) ? runeRegistry.get(application.diacritic.contentId) : null;
+        const attached = validAttachedDiacritic(application.diacritic) ? getDiacriticRecord(application.diacritic.contentId) : null;
         if (application.diacritic && !attached) warnOnce("Missing diacritic", application.applicationId, { actorUuid: actor?.uuid, applicationId: application.applicationId, diacritic: application.diacritic });
         entries.push({
             ...application,
@@ -2424,18 +2641,22 @@ export async function removeTracedRunesmithApplication({ actor, applicationId, o
     } finally { removingApplications.delete(applicationId); }
 }
 
-export async function removeEtchedRunesmithApplication({ actor, applicationId, onChanged, onBeforeUpdate, updateOptions = {} }) {
+export async function removeEtchedRunesmithApplication({ actor, applicationId, onChanged, onBeforeUpdate, updateOptions = {}, applicationState = "etched" }) {
     if (!isRunesmithChangesEnabled()) return false;
     if (removingApplications.has(applicationId)) return false;
     if (actor?.type !== "character" || !isRunesmith(actor) || !canUpdate(actor)) { ui.notifications.error(localize("error.noPermission")); return false; }
-    const application = readEtched(actor).find((entry) => entry?.applicationId === applicationId);
+    const application = readApplications(actor, applicationState).find((entry) => entry?.applicationId === applicationId);
     if (!application) { console.warn("Oleg's QoL | Etched rune removal target is missing.", { actorUuid: actor?.uuid, applicationId }); ui.notifications.error(localize("error.removeFailed")); return false; }
     removingApplications.add(applicationId);
-    const latest = readEtched(actor);
+    const latest = readApplications(actor, applicationState);
     if (!latest.some((candidate) => candidate?.applicationId === applicationId)) { removingApplications.delete(applicationId); ui.notifications.error(localize("error.removeFailed")); return false; }
     const flags = foundry.utils.deepClone(actor.flags?.[MODULE_ID]?.runesmith ?? {});
-    flags.applications = { ...(flags.applications && typeof flags.applications === "object" ? flags.applications : {}), etched: latest.filter((candidate) => candidate?.applicationId !== applicationId) };
-    try { const operationId = foundry.utils.randomID(); await onBeforeUpdate?.(actor, operationId); await actor.update({ [`flags.${MODULE_ID}.runesmith`]: flags }, { olegsQolRunesmithEtchedUpdate: true, olegsQolOperationId: operationId, ...updateOptions }); if (isXinsalaApplication(application)) await cleanupXinsalaApplication({ sourceActor: actor, application }); await onChanged?.(actor); return true; }
+    flags.applications = { ...(flags.applications && typeof flags.applications === "object" ? flags.applications : {}), [applicationState]: latest.filter((candidate) => candidate?.applicationId !== applicationId) };
+    try { const operationId = foundry.utils.randomID(); await onBeforeUpdate?.(actor, operationId); await actor.update({ [`flags.${MODULE_ID}.runesmith`]: flags }, { olegsQolRunesmithApplicationUpdate: applicationState, olegsQolOperationId: operationId, ...updateOptions }); if (isXinsalaApplication(application)) await cleanupXinsalaApplication({ sourceActor: actor, application }); await onChanged?.(actor); return true; }
     catch (error) { console.error("Oleg's QoL | Failed to remove etched rune.", error); ui.notifications.error(localize("error.removeFailed")); return false; }
     finally { removingApplications.delete(applicationId); }
+}
+
+export async function removeRunicTattooApplication(options) {
+    return removeEtchedRunesmithApplication({ ...options, applicationState: RUNIC_TATTOO_APPLICATION_STATE });
 }
