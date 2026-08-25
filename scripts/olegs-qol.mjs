@@ -118,6 +118,14 @@ import {
     hasByYourName,
 } from "./runesmith/by-your-name.mjs";
 import {
+    createOwnedCheckId,
+    createOwnedCheckIdentifier,
+    getOwnedCheckResultRecord,
+    parseOwnedCheckIdentifier,
+    withOwnedCheckResultRegistryLock,
+    writeOwnedCheckResultRecord,
+} from "./runesmith/owned-check-results.mjs";
+import {
     createXinsalaInvocationMessage,
     getXinsalaRegionFlags,
     invokeXinsalaAuthority,
@@ -1433,6 +1441,7 @@ initializeSocketLibAuthority({
         ["synchronizeDrawnInVitalInkTargetMarker", (payload) => guardRunesmithAuthority(synchronizeDrawnInVitalInkTargetMarkerAuthority, payload)],
         ["removeDrawnInVitalInkTargetMarker", (payload) => guardRunesmithAuthority(removeDrawnInVitalInkTargetMarkerAuthority, payload)],
         ["applyByYourNameResult", (payload) => guardRunesmithAuthority(applyByYourNameResultAuthority, payload)],
+        ["reconcileOwnedCheckResult", (payload) => guardRunesmithAuthority(reconcileOwnedCheckResultAuthority, payload)],
         ["createOrbitingRunestone", (payload) => guardRunesmithAuthority(createOrbitingRunestoneAuthority, payload)],
         ["removeOrbitingRunestone", (payload) => guardRunesmithAuthority(removeOrbitingRunestoneAuthority, payload)],
         ["claimOrbitingRunestoneStrike", (payload) => guardRunesmithAuthority(claimOrbitingRunestoneStrikeAuthority, payload)],
@@ -11892,7 +11901,14 @@ function getByYourNameStatistic(actor) {
     return modifier(performance) > modifier(crafting) ? performance : crafting;
 }
 
-function byYourNameEffectSource({ sourceActor, targetActor, role, result = null }) {
+const BY_YOUR_NAME_OWNED_CHECK_FEATURE = "by-your-name";
+const BY_YOUR_NAME_OWNED_CHECK_SCHEMA_VERSION = 1;
+
+function isByYourNameOutcome(result) {
+    return ["success", "criticalSuccess", "failure", "criticalFailure"].includes(result);
+}
+
+function byYourNameEffectSource({ sourceActor, targetActor, role, result = null, checkId = null }) {
     const isImmunity = role === "immunity";
     const descriptionKey = isImmunity
         ? "immunityDescription"
@@ -11910,21 +11926,207 @@ function byYourNameEffectSource({ sourceActor, targetActor, role, result = null 
             tokenIcon: { show: true }, unidentified: false, fromSpell: false, badge: null,
             context: { origin: { actor: targetActor.uuid, token: null, item: null, spellcasting: null, rollOptions: [] } },
         },
-        flags: { [MODULE_ID]: { [BY_YOUR_NAME_EFFECT_FLAG]: { feature: BY_YOUR_NAME_FEAT_SLUG, role, sourceActorUuid: sourceActor.uuid, result } } },
+        flags: { [MODULE_ID]: { [BY_YOUR_NAME_EFFECT_FLAG]: { feature: BY_YOUR_NAME_FEAT_SLUG, role, sourceActorUuid: sourceActor.uuid, result, checkId } } },
     };
 }
 
-async function applyByYourNameResultAuthority({ sourceActorUuid, targetActorUuid, result }) {
-    if (!isRunesmithChangesEnabled() || !["success", "criticalSuccess", "failure", "criticalFailure"].includes(result) ||
-        ![sourceActorUuid, targetActorUuid].every((value) => typeof value === "string" && value)) return { ok: false, code: "invalid-by-your-name" };
-    const [sourceActor, targetActor] = await Promise.all([fromUuid(sourceActorUuid).catch(() => null), fromUuid(targetActorUuid).catch(() => null)]);
-    if (!getRunesmithPrimaryClass(sourceActor) || !hasByYourName(sourceActor) || targetActor?.documentName !== "Actor" || getByYourNameImmunity(targetActor, sourceActor.uuid)) {
+function getByYourNameOwnedCheckMessage({
+    sourceActor,
+    messageId,
+    identifier,
+    statisticSlug,
+    dc,
+    outcome,
+    reroll = false,
+    rollerUserId,
+}) {
+    const message = game.messages?.get(messageId) ?? null;
+    const context = message?.flags?.pf2e?.context ?? null;
+    const actualOutcome = normalizeDegreeOfSuccess(context?.outcome);
+    const rollOutcome = degreeOfSuccessStringFromRoll(message?.rolls?.[0]);
+    const options = Array.isArray(context?.options) ? context.options : [];
+    const sourceMatches = context?.origin?.actor === sourceActor?.uuid &&
+        (message?.speakerActor?.uuid === sourceActor?.uuid || message?.speaker?.actor === sourceActor?.id);
+    const valid = Boolean(
+        message?.isRoll && message?.isCheckRoll &&
+        message?.author?.id === rollerUserId &&
+        context?.type === "skill-check" &&
+        context?.identifier === identifier &&
+        sourceMatches &&
+        Number(context?.dc?.value) === Number(dc) &&
+        options.includes(`check:statistic:${statisticSlug}`) &&
+        Boolean(context?.isReroll) === reroll &&
+        actualOutcome === outcome && rollOutcome === outcome &&
+        (!reroll || options.includes("check:reroll"))
+    );
+    return valid ? { message, context } : null;
+}
+
+function byYourNameOutcomeLedger(created) {
+    return {
+        documents: created
+            .filter((effect) => effect?.type === "effect" && effect.system?.slug === BY_YOUR_NAME_ACTIVE_EFFECT_SLUG)
+            .map((effect) => ({ uuid: effect.uuid, type: "effect", role: "outcome-effect" })),
+    };
+}
+
+function getByYourNameOwnedCheckImmunity(targetActor, sourceActorUuid, checkId) {
+    return [...(targetActor?.items ?? [])].find((effect) => {
+        const data = effect?.flags?.[MODULE_ID]?.[BY_YOUR_NAME_EFFECT_FLAG] ?? null;
+        return effect?.type === "effect" && effect.system?.slug === BY_YOUR_NAME_IMMUNITY_EFFECT_SLUG &&
+            !effect.system?.expired && data?.feature === BY_YOUR_NAME_FEAT_SLUG &&
+            data?.role === "immunity" && data?.sourceActorUuid === sourceActorUuid && data?.checkId === checkId;
+    }) ?? null;
+}
+
+async function getByYourNameOutcomeLedgerEffects({ targetActor, sourceActorUuid, checkId, ledger }) {
+    const documents = Array.isArray(ledger?.documents) ? ledger.documents : [];
+    const effects = [];
+    for (const entry of documents) {
+        const effect = await fromUuid(entry?.uuid ?? "").catch(() => null);
+        const data = effect?.flags?.[MODULE_ID]?.[BY_YOUR_NAME_EFFECT_FLAG] ?? null;
+        if (effect?.parent !== targetActor || effect.type !== "effect" || effect.system?.slug !== BY_YOUR_NAME_ACTIVE_EFFECT_SLUG ||
+            data?.feature !== BY_YOUR_NAME_FEAT_SLUG || data?.role !== "active" || data?.sourceActorUuid !== sourceActorUuid || data?.checkId !== checkId) {
+            return false;
+        }
+        effects.push(effect);
+    }
+    return effects;
+}
+
+async function applyByYourNameResultAuthority({
+    sourceActorUuid,
+    targetActorUuid,
+    checkId,
+    messageId,
+    identifier,
+    statisticSlug,
+    dc,
+    result,
+    requestingUserId,
+}) {
+    if (!isRunesmithChangesEnabled() || !isByYourNameOutcome(result) ||
+        ![sourceActorUuid, targetActorUuid, checkId, messageId, identifier, statisticSlug, requestingUserId].every((value) => typeof value === "string" && value) ||
+        !Number.isFinite(Number(dc)) || createOwnedCheckIdentifier(BY_YOUR_NAME_OWNED_CHECK_FEATURE, checkId) !== identifier) {
         return { ok: false, code: "invalid-by-your-name" };
     }
-    const sources = [byYourNameEffectSource({ sourceActor, targetActor, role: "immunity" })];
-    if (["success", "criticalSuccess"].includes(result)) sources.push(byYourNameEffectSource({ sourceActor, targetActor, role: "active", result }));
-    const created = await targetActor.createEmbeddedDocuments("Item", sources);
-    return created.length === sources.length ? { ok: true } : { ok: false, code: "effect-create-failed" };
+    const [sourceActor, targetActor] = await Promise.all([fromUuid(sourceActorUuid).catch(() => null), fromUuid(targetActorUuid).catch(() => null)]);
+    const checked = getByYourNameOwnedCheckMessage({
+        sourceActor, messageId, identifier, statisticSlug, dc, outcome: result,
+        rollerUserId: requestingUserId,
+    });
+    if (!getRunesmithPrimaryClass(sourceActor) || !hasByYourName(sourceActor) || targetActor?.documentName !== "Actor" || !checked) {
+        return { ok: false, code: "invalid-by-your-name" };
+    }
+    return withOwnedCheckResultRegistryLock(sourceActor.uuid, async () => {
+        const existing = getOwnedCheckResultRecord(sourceActor, checkId);
+        if (existing) {
+            return existing.currentMessageId === messageId && existing.outcome === result
+                ? { ok: true, alreadyProcessed: true }
+                : { ok: false, code: "owned-check-conflict" };
+        }
+        if (getByYourNameImmunity(targetActor, sourceActor.uuid)) return { ok: false, code: "invalid-by-your-name" };
+        const sources = [byYourNameEffectSource({ sourceActor, targetActor, role: "immunity", checkId })];
+        if (["success", "criticalSuccess"].includes(result)) {
+            sources.push(byYourNameEffectSource({ sourceActor, targetActor, role: "active", result, checkId }));
+        }
+        const created = await targetActor.createEmbeddedDocuments("Item", sources);
+        if (created.length !== sources.length) {
+            for (const effect of created) {
+                const data = effect?.flags?.[MODULE_ID]?.[BY_YOUR_NAME_EFFECT_FLAG] ?? null;
+                if (data?.checkId === checkId) await effect.delete();
+            }
+            return { ok: false, code: "effect-create-failed" };
+        }
+        const record = await writeOwnedCheckResultRecord(sourceActor, {
+            checkId,
+            feature: BY_YOUR_NAME_OWNED_CHECK_FEATURE,
+            schemaVersion: BY_YOUR_NAME_OWNED_CHECK_SCHEMA_VERSION,
+            sourceActorUuid: sourceActor.uuid,
+            rollerUserId: requestingUserId,
+            targetActorUuid: targetActor.uuid,
+            originalMessageId: messageId,
+            currentMessageId: messageId,
+            identifier,
+            statisticSlug,
+            dc: Number(dc),
+            initialContext: checked.context,
+            currentContext: checked.context,
+            originalOutcome: result,
+            outcome: result,
+            revision: 0,
+            ledger: byYourNameOutcomeLedger(created),
+        });
+        if (!record) {
+            for (const effect of created) {
+                const data = effect?.flags?.[MODULE_ID]?.[BY_YOUR_NAME_EFFECT_FLAG] ?? null;
+                if (data?.checkId === checkId) await effect.delete();
+            }
+            return { ok: false, code: "owned-check-record-failed" };
+        }
+        return { ok: true, checkId, revision: record.revision };
+    });
+}
+
+async function reconcileOwnedCheckResultAuthority({ sourceActorUuid, checkId, messageId, expectedRevision, requestingUserId }) {
+    if (!isRunesmithChangesEnabled() || ![sourceActorUuid, checkId, messageId, requestingUserId].every((value) => typeof value === "string" && value) ||
+        !Number.isInteger(expectedRevision) || expectedRevision < 0) {
+        return { ok: false, code: "invalid-owned-check-reroll" };
+    }
+    const sourceActor = await fromUuid(sourceActorUuid).catch(() => null);
+    if (!getRunesmithPrimaryClass(sourceActor) || !hasByYourName(sourceActor)) return { ok: false, code: "invalid-owned-check-reroll" };
+    return withOwnedCheckResultRegistryLock(sourceActor.uuid, async () => {
+        const record = getOwnedCheckResultRecord(sourceActor, checkId);
+        const requester = game.users?.get(requestingUserId) ?? null;
+        const requesterCanReconcile = record?.rollerUserId === requestingUserId || requester?.isGM;
+        if (!record || record.feature !== BY_YOUR_NAME_OWNED_CHECK_FEATURE || record.schemaVersion !== BY_YOUR_NAME_OWNED_CHECK_SCHEMA_VERSION ||
+            record.sourceActorUuid !== sourceActor.uuid || !requesterCanReconcile || record.currentMessageId === messageId) {
+            return record?.currentMessageId === messageId ? { ok: true, alreadyProcessed: true } : { ok: false, code: "invalid-owned-check-reroll" };
+        }
+        if (record.revision !== expectedRevision) return { ok: false, code: "owned-check-stale-revision" };
+        const targetActor = await fromUuid(record.targetActorUuid).catch(() => null);
+        const message = game.messages?.get(messageId) ?? null;
+        const outcome = normalizeDegreeOfSuccess(message?.flags?.pf2e?.context?.outcome);
+        const checked = getByYourNameOwnedCheckMessage({
+            sourceActor, messageId, identifier: record.identifier, statisticSlug: record.statisticSlug,
+            dc: record.dc, outcome, reroll: true, rollerUserId: message?.author?.id ?? null,
+        });
+        if (targetActor?.documentName !== "Actor" || !getByYourNameOwnedCheckImmunity(targetActor, sourceActor.uuid, checkId) ||
+            !isByYourNameOutcome(outcome) || !checked ||
+            parseOwnedCheckIdentifier(record.identifier)?.checkId !== checkId ||
+            game.messages?.get(record.currentMessageId)) {
+            return { ok: false, code: "invalid-owned-check-reroll" };
+        }
+        const oldEffects = await getByYourNameOutcomeLedgerEffects({
+            targetActor, sourceActorUuid: sourceActor.uuid, checkId, ledger: record.ledger,
+        });
+        if (!oldEffects) return { ok: false, code: "owned-check-cleanup-failed" };
+        const newEffects = ["success", "criticalSuccess"].includes(outcome)
+            ? await targetActor.createEmbeddedDocuments("Item", [byYourNameEffectSource({ sourceActor, targetActor, role: "active", result: outcome, checkId })])
+            : [];
+        if (["success", "criticalSuccess"].includes(outcome) && newEffects.length !== 1) return { ok: false, code: "effect-create-failed" };
+        const updated = await writeOwnedCheckResultRecord(sourceActor, {
+            ...record,
+            currentMessageId: messageId,
+            currentContext: checked.context,
+            outcome,
+            revision: record.revision + 1,
+            ledger: byYourNameOutcomeLedger(newEffects),
+        });
+        if (!updated) {
+            for (const effect of newEffects) await effect.delete();
+            return { ok: false, code: "owned-check-record-failed" };
+        }
+        try {
+            for (const effect of oldEffects) await effect.delete();
+        } catch (error) {
+            await writeOwnedCheckResultRecord(sourceActor, record);
+            for (const effect of newEffects) await effect.delete();
+            console.error("Oleg's QoL | Owned check reroll cleanup failed.", { checkId, messageId, error });
+            return { ok: false, code: "owned-check-cleanup-failed" };
+        }
+        return { ok: true, checkId, revision: updated.revision, outcome };
+    });
 }
 
 function getByYourNameUseContext(actor) {
@@ -11934,20 +12136,60 @@ function getByYourNameUseContext(actor) {
     if (getByYourNameImmunity(target.actor, actor.uuid)) { ui.notifications.warn(localizeModule("Runesmith.byYourName.error.immune")); return null; }
     const dc = getByYourNameStandardDC(target.actor);
     const statistic = getByYourNameStatistic(actor);
-    if (!dc || !statistic?.roll) { ui.notifications.warn(localizeModule("Runesmith.byYourName.error.invalidLevel")); return null; }
-    return { targetActorUuid: target.actor.uuid, dc, statistic };
+    const statisticSlug = statistic?.slug ?? null;
+    if (!dc || !statistic?.roll || typeof statisticSlug !== "string" || !statisticSlug) { ui.notifications.warn(localizeModule("Runesmith.byYourName.error.invalidLevel")); return null; }
+    return { targetActorUuid: target.actor.uuid, dc, statistic, statisticSlug };
 }
 
 async function rollByYourName(actor, context) {
     if (!context) return null;
-    const { targetActorUuid, dc, statistic } = context;
+    const { targetActorUuid, dc, statistic, statisticSlug } = context;
     const label = localizeModule("Runesmith.byYourName.dcLabel", { dc });
+    const checkId = createOwnedCheckId();
+    const identifier = createOwnedCheckIdentifier(BY_YOUR_NAME_OWNED_CHECK_FEATURE, checkId);
+    if (!identifier) return null;
     const existingMessageIds = new Set(game.messages?.keys?.() ?? []);
-    const roll = await statistic.roll({ dc: { value: dc, label }, origin: actor, skipDialog: false });
+    const roll = await statistic.roll({ dc: { value: dc, label }, origin: actor, identifier, skipDialog: false });
     const fallbackMessage = [...(game.messages?.contents ?? [])].reverse().find((message) => !existingMessageIds.has(message.id) &&
-        message?.speaker?.actor === actor.id && message?.flavor?.includes(label));
-    const result = degreeOfSuccessStringFromRoll(roll?.rolls?.[0] ?? roll) ?? degreeOfSuccessStringFromRoll(fallbackMessage?.rolls?.[0]);
-    return result ? { targetActorUuid, result } : null;
+        message?.flags?.pf2e?.context?.identifier === identifier && message?.speaker?.actor === actor.id);
+    const result = normalizeDegreeOfSuccess(fallbackMessage?.flags?.pf2e?.context?.outcome) ??
+        degreeOfSuccessStringFromRoll(roll?.rolls?.[0] ?? roll) ?? degreeOfSuccessStringFromRoll(fallbackMessage?.rolls?.[0]);
+    return result && fallbackMessage?.id
+        ? { targetActorUuid, checkId, messageId: fallbackMessage.id, identifier, statisticSlug, dc, result }
+        : null;
+}
+
+async function handleOwnedCheckResultRerollMessage(message, _options, eventUserId) {
+    const context = message?.flags?.pf2e?.context ?? null;
+    const parsed = parseOwnedCheckIdentifier(context?.identifier);
+    if (!message?.id || !context?.isReroll || parsed?.feature !== BY_YOUR_NAME_OWNED_CHECK_FEATURE ||
+        message?.author?.id !== game.user?.id || eventUserId !== game.user?.id) return;
+    const sourceActorUuid = context?.origin?.actor ?? null;
+    if (typeof sourceActorUuid !== "string" || !sourceActorUuid) return;
+    try {
+        const sourceActor = await fromUuid(sourceActorUuid).catch(() => null);
+        const record = getOwnedCheckResultRecord(sourceActor, parsed.checkId);
+        if (!record || record.identifier !== context.identifier) return;
+        const reconciled = await executeAuthorityAsGM("reconcileOwnedCheckResult", {
+            sourceActorUuid,
+            checkId: parsed.checkId,
+            messageId: message.id,
+            expectedRevision: record.revision,
+        }, { notify: false });
+        if (!reconciled?.ok) {
+            console.warn("Oleg's QoL | Owned check reroll reconciliation was rejected.", {
+                checkId: parsed.checkId,
+                messageId: message.id,
+                code: reconciled?.code ?? null,
+            });
+        }
+    } catch (error) {
+        console.error("Oleg's QoL | Owned check reroll reconciliation failed.", {
+            checkId: parsed.checkId,
+            messageId: message.id,
+            error,
+        });
+    }
 }
 
 function getByYourNameNativeUseItem(sheet, button) {
@@ -14862,6 +15104,7 @@ Hooks.once("init", () => {
         "createChatMessage",
         handleStrategicAssessmentAttackMessage
     );
+    Hooks.on("createChatMessage", handleOwnedCheckResultRerollMessage);
     Hooks.on("createChatMessage", handleCheckResultMessage);
     Hooks.on("createChatMessage", handleOchyghollCheckMessage);
     Hooks.on("createChatMessage", handleBloodspraySavingThrowMessage);
