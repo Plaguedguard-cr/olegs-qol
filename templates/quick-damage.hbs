@@ -7,7 +7,7 @@
     <section class="olegs-qol-quick-damage__dice" aria-label="{{i18n.dice}}">
         {{#each dice}}
         <button type="button" class="olegs-qol-quick-damage__die {{#if selected}}is-selected{{/if}}" data-quick-damage-die="{{die}}" aria-label="d{{die}}">
-            <span class="olegs-qol-quick-damage__die-count">{{count}}</span><span>d{{die}}</span>
+            <span class="olegs-qol-quick-damage__die-count">{{count}}</span><span class="olegs-qol-quick-damage__die-icon" aria-hidden="true"><i class="fa-solid {{icon}}"></i></span><span class="olegs-qol-quick-damage__die-label">d{{die}}</span>
         </button>
         {{/each}}
     </section>
@@ -21,7 +21,7 @@
             <h3>{{label}}</h3>
             <div class="olegs-qol-quick-damage__type-buttons">
                 {{#each types}}
-                <button type="button" class="olegs-qol-quick-damage__type {{#if selected}}is-selected{{/if}}" data-quick-damage-type="{{slug}}">{{label}}</button>
+                <button type="button" class="olegs-qol-quick-damage__type {{#if selected}}is-selected{{/if}}" data-quick-damage-type="{{slug}}"><span class="olegs-qol-quick-damage__type-icon" aria-hidden="true"><i class="fa-solid {{icon}}"></i></span><span>{{label}}</span></button>
                 {{/each}}
             </div>
         </section>

@@ -6,6 +6,31 @@ const TEMPLATE = `modules/${MODULE_ID}/templates/quick-damage.hbs`;
 const DICE = Object.freeze([4, 6, 8, 10, 12, 20]);
 const PHYSICAL_DAMAGE_TYPES = Object.freeze(["bludgeoning", "piercing", "slashing"]);
 const ELEMENTAL_DAMAGE_TYPES = Object.freeze(["acid", "cold", "electricity", "fire"]);
+const DICE_ICON_CLASSES = Object.freeze({
+    4: "fa-dice-d4",
+    6: "fa-dice-d6",
+    8: "fa-dice-d8",
+    10: "fa-dice-d10",
+    12: "fa-dice-d12",
+    20: "fa-dice-d20",
+});
+const DAMAGE_TYPE_ICON_CLASSES = Object.freeze({
+    acid: "fa-flask",
+    bleed: "fa-droplet",
+    bludgeoning: "fa-hammer",
+    cold: "fa-snowflake",
+    electricity: "fa-bolt",
+    fire: "fa-fire",
+    force: "fa-bullseye",
+    mental: "fa-brain",
+    piercing: "fa-crosshairs",
+    poison: "fa-skull-crossbones",
+    slashing: "fa-sword",
+    sonic: "fa-volume-high",
+    spirit: "fa-ghost",
+    vitality: "fa-heart-pulse",
+    void: "fa-circle",
+});
 
 let application = null;
 
@@ -35,6 +60,7 @@ function getDamageTypes() {
         .map(([slug, label]) => ({
             slug: String(slug),
             label: getDamageTypeLabel(typeof label === "string" ? label : label?.label ?? slug),
+            icon: DAMAGE_TYPE_ICON_CLASSES[String(slug)] ?? "fa-circle",
         }))
         .filter(({ slug }) => /^[a-z-]+$/.test(slug));
     return types.sort((left, right) => left.label.localeCompare(right.label, game.i18n.lang));
@@ -96,7 +122,12 @@ class QuickDamageApplication extends foundry.applications.api.HandlebarsApplicat
                 label: localize("component", { number: index + 1 }),
                 active: index === this.activeIndex,
             })),
-            dice: DICE.map((die) => ({ die, count: component.die === die ? component.dice : 0, selected: component.die === die && component.dice > 0 })),
+            dice: DICE.map((die) => ({
+                die,
+                icon: DICE_ICON_CLASSES[die],
+                count: component.die === die ? component.dice : 0,
+                selected: component.die === die && component.dice > 0,
+            })),
             groups: Object.entries(groups).map(([key, types]) => ({
                 label: localize(`category.${key}`),
                 types: types.map((type) => ({ ...type, selected: component.damageType === type.slug })),
