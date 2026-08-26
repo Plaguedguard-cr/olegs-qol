@@ -43,6 +43,7 @@ import {
     hasByYourName,
 } from "./by-your-name.mjs";
 import { ORBITING_RUNESTONE_APPLICATION_STATE } from "./orbiting-runestone.mjs";
+import { playRunesmithTokenVfx } from "../vfx/runesmith-token-vfx.mjs";
 
 const MODULE_ID = "olegs-qol";
 const I18N_PREFIX = "OLEGSQOL.Runesmith";
@@ -861,7 +862,11 @@ async function openRunesmithRuneApplication({ actor, contentId, onChanged, onBef
             const detail = customSelected
                 ? { contentId, bearerActorUuid: null, bearerTokenUuid: null, targetKind: "custom", targetUuid: null, strikeId: null, targetLabel: customLabel, options: passiveOptions }
                 : { contentId, bearerActorUuid: bearer.actor.uuid, bearerTokenUuid: bearer.token?.uuid ?? null, targetKind: target.kind, targetUuid: target.uuid, strikeId: target.strikeId, options: passiveOptions };
-            if (await saveApplication(actor, detail, tattoo ? replaceId : !tracing && usedSlots === maximum ? oldest?.applicationId : null, onBeforeUpdate, applicationState)) { await onChanged?.(actor); await dialog.close(); }
+            if (await saveApplication(actor, detail, tattoo ? replaceId : !tracing && usedSlots === maximum ? oldest?.applicationId : null, onBeforeUpdate, applicationState)) {
+                if (applicationState === "etched" && !customSelected) playRunesmithTokenVfx(bearer?.actor, "assets/vfx/runesmith/etch.webm");
+                await onChanged?.(actor);
+                await dialog.close();
+            }
             else { selectedTarget = null; await render(root); }
         });
         fitRunesmithApplicationDialog(dialog, root);
@@ -1547,6 +1552,7 @@ async function saveTracedRuneApplication({ sourceActor, contentId, targetActor, 
         if (consumesPerTraceOverride && !await consumeRunesmithPerTraceOverride(sourceActor, contentId)) {
             console.error("Oleg's QoL | Failed to consume Per- Trace permission after a successful Trace.", { sourceActorUuid: sourceActor.uuid, contentId, applicationId });
         }
+        playRunesmithTokenVfx(targetActor, "assets/vfx/runesmith/trace-dark-purple.webm");
         await onChanged?.(sourceActor);
     }
     return saved;

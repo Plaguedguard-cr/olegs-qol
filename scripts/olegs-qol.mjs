@@ -768,6 +768,7 @@ const RUNIC_ENTRY_DEBUG_PREFIX = "[Oleg's QoL][Runic Entry Debug]";
 const RUNESMITH_HIDE_EMPTY_LEVELS_SETTING = "hideEmptyRunicLevels";
 const RUNESMITH_CHANGES_ENABLED_SETTING = "runesmithChangesEnabled";
 const RUNESMITH_HIDE_CONTENT_FROM_COMPENDIUM_BROWSER_SETTING = "hideRunesmithContentFromCompendiumBrowser";
+const ENABLE_VFX_SETTING = "enableVfx";
 const RUNESMITH_CONTENT_PACK_ID = `${MODULE_ID}.content`;
 const PF2E_COMPENDIUM_BROWSER_PACKS_SETTING = "compendiumBrowserPacks";
 const RUNESMITH_LEVELS = Object.freeze([1, 5, 9, 13, 17]);
@@ -12296,6 +12297,17 @@ function filterDevModeMenuVisibility(app, html) {
             headerClass:
                 "olegs-qol-strategic-assessment-setting-header",
         },
+        {
+            key: RUNESMITH_HIDE_CONTENT_FROM_COMPENDIUM_BROWSER_SETTING,
+            rowClass: "olegs-qol-runesmith-compendium-browser-setting",
+            headerClass:
+                "olegs-qol-runesmith-compendium-browser-setting-header",
+        },
+        {
+            key: ENABLE_VFX_SETTING,
+            rowClass: "olegs-qol-vfx-setting",
+            headerClass: "olegs-qol-vfx-setting-header",
+        },
     ];
     for (const { key, rowClass, headerClass } of alignedSettings) {
         const input = root?.querySelector(`[name="${MODULE_ID}.${key}"]`);
@@ -15006,6 +15018,16 @@ Hooks.once("init", () => {
         type: Boolean,
         default: true,
         onChange: () => { void synchronizeRunesmithCompendiumBrowserPacks(); },
+    });
+
+    game.settings.register(MODULE_ID, ENABLE_VFX_SETTING, {
+        name: localizeModule("settings.enableVfx.name"),
+        hint: localizeModule("settings.enableVfx.hint"),
+        scope: "world",
+        config: true,
+        restricted: true,
+        type: Boolean,
+        default: true,
     });
 
     game.settings.register(MODULE_ID, RUNESMITH_HIDE_EMPTY_LEVELS_SETTING, {

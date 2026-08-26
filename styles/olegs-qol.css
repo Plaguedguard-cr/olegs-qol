@@ -273,12 +273,16 @@
 
 
 .olegs-qol-shared-stratagem-setting,
-.olegs-qol-strategic-assessment-setting {
+.olegs-qol-strategic-assessment-setting,
+.olegs-qol-runesmith-compendium-browser-setting,
+.olegs-qol-vfx-setting {
     display: block;
 }
 
 .olegs-qol-shared-stratagem-setting-header,
-.olegs-qol-strategic-assessment-setting-header {
+.olegs-qol-strategic-assessment-setting-header,
+.olegs-qol-runesmith-compendium-browser-setting-header,
+.olegs-qol-vfx-setting-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -287,7 +291,9 @@
 }
 
 .olegs-qol-shared-stratagem-setting-header > label,
-.olegs-qol-strategic-assessment-setting-header > label {
+.olegs-qol-strategic-assessment-setting-header > label,
+.olegs-qol-runesmith-compendium-browser-setting-header > label,
+.olegs-qol-vfx-setting-header > label {
     flex: 1 1 auto;
     min-width: 0;
     margin: 0;
@@ -297,13 +303,17 @@
 }
 
 .olegs-qol-shared-stratagem-setting-header > input[type="checkbox"],
-.olegs-qol-strategic-assessment-setting-header > input[type="checkbox"] {
+.olegs-qol-strategic-assessment-setting-header > input[type="checkbox"],
+.olegs-qol-runesmith-compendium-browser-setting-header > input[type="checkbox"],
+.olegs-qol-vfx-setting-header > input[type="checkbox"] {
     flex: 0 0 auto;
     margin: 0;
 }
 
 .olegs-qol-shared-stratagem-setting > .hint,
-.olegs-qol-strategic-assessment-setting > .hint {
+.olegs-qol-strategic-assessment-setting > .hint,
+.olegs-qol-runesmith-compendium-browser-setting > .hint,
+.olegs-qol-vfx-setting > .hint {
     width: 100%;
     margin-top: 0.25rem;
 }

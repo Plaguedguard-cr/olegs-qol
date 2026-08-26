@@ -10,8 +10,12 @@
       "hint": "(GM) Enables passive Strategic Assessment automation after a successful Strike using Devising a Stratagem."
     },
     "runesmithCompendiumBrowser": {
-      "name": "Hide Runesmith Content from PF2e Compendium Browser",
+      "name": "Hide Runesmith Content",
       "hint": "Hides Runesmith runes and diacritics only from the PF2e Compendium Browser. The documents remain available to Runesmith interfaces."
+    },
+    "enableVfx": {
+      "name": "Enable VFX",
+      "hint": "Enables visual effects used by Oleg's QoL abilities and automations."
     },
     "devMode": {
       "menuLabel": "Dev Mode Settings",

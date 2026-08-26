@@ -10,8 +10,12 @@
       "hint": "(GM) Включает пассивную автоматизацию фиты Strategic Assessment после успешной атаки с Devising a Stratagem."
     },
     "runesmithCompendiumBrowser": {
-      "name": "Скрывать контент Runesmith из PF2e Compendium Browser",
+      "name": "Скрывать контент Runesmith",
       "hint": "Скрывает руны и диакритики Runesmith только из PF2e Compendium Browser. Сами документы остаются доступны интерфейсам Runesmith."
+    },
+    "enableVfx": {
+      "name": "Включить VFX",
+      "hint": "Включает визуальные эффекты способностей и автоматизаций Oleg’s QoL."
     },
     "devMode": {
       "menuLabel": "Dev mode настройки",
