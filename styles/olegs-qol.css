@@ -2625,3 +2625,28 @@
         justify-content: flex-end;
     }
 }
+
+/* Afterimage management controls use PF2e's native action-button structure.
+   Keep these colors scoped to the three module-owned controls only. */
+.actor.sheet section.window-content form.crb-style .sheet-body .sheet-content .tab.actions ol.actions-list li.action button.use-action[data-olegs-qol-afterimage-action="create"]:not(:disabled) {
+    background: #2f6d3a !important;
+    color: #fff;
+}
+
+.actor.sheet section.window-content form.crb-style .sheet-body .sheet-content .tab.actions ol.actions-list li.action button.use-action[data-olegs-qol-afterimage-action="destroy"]:not(:disabled) {
+    background: #631c1c !important;
+    color: #fff;
+}
+
+.actor.sheet section.window-content form.crb-style .sheet-body .sheet-content .tab.actions ol.actions-list li.action button.use-action[data-olegs-qol-afterimage-action="destroy-all"]:not(:disabled) {
+    background: #aa2929 !important;
+    color: #fff;
+}
+
+.actor.sheet section.window-content form.crb-style .sheet-body .sheet-content .tab.actions ol.actions-list li.action button.use-action[data-olegs-qol-afterimage-action]:not(:disabled):hover {
+    filter: brightness(1.15);
+}
+
+.olegs-qol-afterimage-control-icon {
+    line-height: 1;
+}

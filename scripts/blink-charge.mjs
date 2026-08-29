@@ -230,9 +230,13 @@ function rectanglesTouch(left, right) {
     return horizontalGap <= epsilon && verticalGap <= epsilon;
 }
 
+function isAfterimageToken(token) {
+    return Boolean(token?.document?.flags?.["olegs-qol"]?.afterimage?.id);
+}
+
 function hasCreatureOccupying(destination, sourceToken) {
     return canvas.tokens.placeables.some((token) => {
-        if (token === sourceToken || token?.actor?.isOfType?.("creature") === false) return false;
+        if (token === sourceToken || isAfterimageToken(token) || token?.actor?.isOfType?.("creature") === false) return false;
         const occupied = getTokenRect(token);
         return occupied && rectanglesOverlap(destination, occupied);
     });

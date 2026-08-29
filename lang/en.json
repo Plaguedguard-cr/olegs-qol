@@ -60,6 +60,58 @@
   "checkResult": {
     "publicText": "Well, sir, you are quite the fool!"
   },
+  "veilDancer": {
+    "warpPath": {
+      "selectionHint": "Warp Path — Range: {range} ft. Left-click a green space to teleport; Escape cancels.",
+      "tokenMissing": "Warp Path requires one visible token for this character on the current scene.",
+      "selectionUnavailable": "Warp Path destination selection is unavailable.",
+      "destinationRejected": "That Warp Path destination is no longer valid.",
+      "partTheVeilRequired": "You must be under the effects of Part the Veil to use Warp Path."
+    },
+    "dartBetween": {
+      "selectionHint": "Dart Between — Range: {range} ft. Left-click a green space to teleport; Escape cancels.",
+      "tokenMissing": "Dart Between requires one visible token for this character on the current scene.",
+      "selectionUnavailable": "Dart Between destination selection is unavailable.",
+      "destinationRejected": "That Dart Between destination is no longer valid."
+    },
+    "interstitialEscape": {
+      "selectionHint": "Interstitial Escape — Range: {range} ft. Left-click a green space to teleport; Escape cancels.",
+      "tokenMissing": "Interstitial Escape requires one visible token for this character on the current scene.",
+      "selectionUnavailable": "Interstitial Escape destination selection is unavailable.",
+      "destinationRejected": "That Interstitial Escape destination is no longer valid.",
+      "effectName": "Interstitial Escape Resistance ({resistance})",
+      "effectDescription": "<p>You have resistance {resistance} to all damage from the next damage application.</p>"
+    },
+    "gossamerBlade": {
+      "title": "Gossamer Blade",
+      "selectWeapon": "Choose the weapon used for the triggering Strike.",
+      "cancel": "Cancel",
+      "noWeapon": "Gossamer Blade requires a weapon with an available Strike.",
+      "dialogUnavailable": "The Gossamer Blade weapon selector is unavailable."
+    },
+    "partTheVeil": {
+      "effectName": "Part the Veil",
+      "effectDescription": "<p><strong>Requirements</strong> You aren't observed by any enemies.</p><p><strong>Effect</strong> You phase yourself into the spaces between physical reality and become concealed. You can use this concealment to Hide or Sneak, as you are difficult to focus on.</p><p>If you use a hostile action, Part the Veil ends after that action is complete. Otherwise, it lasts for 1 minute.</p>"
+    },
+    "afterimage": {
+      "autoCreate": "Create Afterimages automatically",
+      "tokenName": "Afterimage",
+      "effectName": "Afterimage",
+      "effectDescription": "This afterimage expires after 1 minute.",
+      "use": "Use 1",
+      "create": "Create",
+      "destroy": "Destroy",
+      "destroyAll": "Destroy All",
+      "destroyAllConfirm": "Destroy all your Afterimages on the current scene?",
+      "confirm": "Confirm",
+      "cancel": "Cancel",
+      "oneTarget": "Target exactly one of your Afterimages.",
+      "ownTarget": "The target must be your Afterimage.",
+      "tokenMissing": "Afterimage requires one visible token for this character on the current scene.",
+      "destinationOccupied": "That Afterimage space is occupied.",
+      "teleportFailed": "The Afterimage teleport could not be completed."
+    }
+  },
   "Runesmith": {
     "addRunicEntry": "Add Runic Entry",
     "title": "Runic Repertoire",

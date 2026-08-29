@@ -60,6 +60,58 @@
   "checkResult": {
     "publicText": "Экий, вы, сударь, простофиля!"
   },
+  "veilDancer": {
+    "warpPath": {
+      "selectionHint": "Warp Path — Дистанция: {range} фт. ЛКМ по зелёной клетке телепортирует; Escape отменяет.",
+      "tokenMissing": "Для Warp Path нужен один видимый токен этого персонажа на текущей сцене.",
+      "selectionUnavailable": "Выбор точки назначения Warp Path недоступен.",
+      "destinationRejected": "Эта точка Warp Path больше недопустима.",
+      "partTheVeilRequired": "Для использования Warp Path необходимо находиться под действием Part the Veil."
+    },
+    "dartBetween": {
+      "selectionHint": "Dart Between — Дистанция: {range} фт. ЛКМ по зелёной клетке телепортирует; Escape отменяет.",
+      "tokenMissing": "Для Dart Between нужен один видимый токен этого персонажа на текущей сцене.",
+      "selectionUnavailable": "Выбор точки назначения Dart Between недоступен.",
+      "destinationRejected": "Эта точка Dart Between больше недопустима."
+    },
+    "interstitialEscape": {
+      "selectionHint": "Interstitial Escape — Дистанция: {range} фт. ЛКМ по зелёной клетке телепортирует; Escape отменяет.",
+      "tokenMissing": "Для Interstitial Escape нужен один видимый токен этого персонажа на текущей сцене.",
+      "selectionUnavailable": "Выбор точки назначения Interstitial Escape недоступен.",
+      "destinationRejected": "Эта точка Interstitial Escape больше недопустима.",
+      "effectName": "Сопротивление Interstitial Escape ({resistance})",
+      "effectDescription": "<p>Вы получаете сопротивление {resistance} ко всему урону от следующего применения урона.</p>"
+    },
+    "gossamerBlade": {
+      "title": "Клинок паутинки",
+      "selectWeapon": "Выберите оружие, использованное для вызвавшей срабатывание Атаки.",
+      "cancel": "Отмена",
+      "noWeapon": "Для «Клинка паутинки» требуется оружие с доступной Атакой.",
+      "dialogUnavailable": "Выбор оружия для «Клинка паутинки» недоступен."
+    },
+    "partTheVeil": {
+      "effectName": "Part the Veil",
+      "effectDescription": "<p><strong>Требования</strong> Ни один враг не наблюдает за вами.</p><p><strong>Эффект</strong> Вы переходите в промежутки между слоями физической реальности и получаете состояние «Скрыт». Вы можете использовать это сокрытие, чтобы Спрятаться или Красться: на вас трудно сосредоточиться.</p><p>Если вы совершаете враждебное действие, Part the Veil заканчивается после завершения этого действия. В противном случае эффект длится 1 минуту.</p>"
+    },
+    "afterimage": {
+      "autoCreate": "Автоматически создавать остаточные образы",
+      "tokenName": "Остаточный образ",
+      "effectName": "Остаточный образ",
+      "effectDescription": "Этот образ исчезает через 1 минуту.",
+      "use": "Использовать 1",
+      "create": "Создать",
+      "destroy": "Уничтожить",
+      "destroyAll": "Уничтожить все",
+      "destroyAllConfirm": "Удалить все ваши образы на текущей сцене?",
+      "confirm": "Подтвердить",
+      "cancel": "Отмена",
+      "oneTarget": "Выберите ровно один свой образ.",
+      "ownTarget": "Целью должен быть ваш образ.",
+      "tokenMissing": "Для Afterimage нужен видимый токен на текущей сцене.",
+      "destinationOccupied": "Пространство образа занято.",
+      "teleportFailed": "Не удалось завершить телепортацию."
+    }
+  },
   "Runesmith": {
     "addRunicEntry": "Добавить руническую запись",
     "title": "Рунический репертуар",

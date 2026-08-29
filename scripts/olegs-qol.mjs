@@ -167,6 +167,31 @@ import {
     validateBlinkChargeDestination,
     validateBlinkChargeTarget,
 } from "./blink-charge.mjs";
+import {
+    DART_BETWEEN_RANGE,
+    startWarpPathSelection,
+    validateWarpPathDestination,
+    WARP_PATH_RANGE,
+} from "./warp-path.mjs";
+
+import {
+    bindAfterimageControls,
+    cleanupAfterimagesAfterCombatAuthority,
+    createAfterimageAuthority,
+    createAfterimageFromTokenAuthority,
+    destroyAfterimageAuthority,
+    destroyAfterimageOnPositiveDamage,
+    destroyAllAfterimagesAuthority,
+    ensureAfterimageNativeToggle,
+    ensureAfterimageNativeUse,
+    handleAfterimageLifecycleEffectDeleted,
+    handleAfterimageOriginalStatusCreated,
+    handleAfterimageTeleportMessage,
+    handleAfterimageTokenDeleted,
+    isAfterimageAutoCreateEnabled,
+    reconcileAfterimages,
+    useAfterimageAuthority,
+} from "./afterimage.mjs";
 
 const MODULE_ID = "olegs-qol";
 const MODULE_TITLE = "Oleg's QoL";
@@ -184,6 +209,7 @@ const ORBITING_RUNESTONE_EFFECT_SLUG = "olegs-qol-orbiting-runestone";
 const ORBITING_RUNESTONE_EFFECT_FLAG = "orbitingRunestoneEffect";
 const PF2E_ONE_ACTION_ICON = "systems/pf2e/icons/actions/OneAction.webp";
 const PF2E_FREE_ACTION_ICON = "systems/pf2e/icons/actions/FreeAction.webp";
+const PF2E_REACTION_ICON = "systems/pf2e/icons/actions/Reaction.webp";
 // PF2e's standard DC by creature level. PF2e 8.4 does not expose this table
 // through a public runtime helper, so retain the system's published values
 // rather than deriving a DC from an unrelated defense or a formula.
@@ -192,6 +218,25 @@ const byYourNameLegacyActionCleanups = new Map();
 const BY_YOUR_NAME_NATIVE_USE_BOUND = "olegsQolByYourNameUseBound";
 const DRAWN_IN_VITAL_INK_NATIVE_USE_BOUND = "olegsQolDrawnInVitalInkUseBound";
 const ORBITING_RUNESTONE_NATIVE_USE_BOUND = "olegsQolOrbitingRunestoneUseBound";
+const PART_THE_VEIL_NATIVE_USE_BOUND = "olegsQolPartTheVeilUseBound";
+const DART_BETWEEN_NATIVE_USE_BOUND = "olegsQolDartBetweenUseBound";
+const GOSSAMER_BLADE_NATIVE_USE_BOUND = "olegsQolGossamerBladeUseBound";
+const WARP_PATH_NATIVE_USE_BOUND = "olegsQolWarpPathUseBound";
+const INTERSTITIAL_ESCAPE_NATIVE_USE_BOUND = "olegsQolInterstitialEscapeUseBound";
+const VEIL_DANCER_DEDICATION_FEAT_SLUG = "veil-dancer-dedication";
+const VEIL_OF_ETERNITY_FEAT_SLUG = "veil-of-eternity";
+const PART_THE_VEIL_ACTION_SLUG = "part-the-veil";
+const AVOID_NOTICE_ACTION_SLUG = "avoid-notice";
+const GOSSAMER_BLADE_FEAT_SLUG = "gossamer-blade";
+const WARP_PATH_FEAT_SLUG = "warp-path";
+const DART_BETWEEN_FEAT_SLUG = "dart-between";
+const INTERSTITIAL_ESCAPE_FEAT_SLUG = "interstitial-escape";
+const INTERSTITIAL_ESCAPE_EFFECT_SLUG = "olegs-qol-interstitial-escape-resistance";
+const INTERSTITIAL_ESCAPE_EFFECT_FLAG = "interstitialEscape";
+const INTERSTITIAL_ESCAPE_EFFECT_ICON = `modules/${MODULE_ID}/assets/interstitial-escape.png`;
+const PART_THE_VEIL_EFFECT_SLUG = "olegs-qol-part-the-veil";
+const PART_THE_VEIL_EFFECT_FLAG = "partTheVeil";
+const PART_THE_VEIL_EFFECT_ICON = `modules/${MODULE_ID}/assets/part-the-veil.png`;
 const RUNESMITH_BASE_INVOCATION_RANGE = 30;
 const ASTILLU_CONTENT_ID = "runesmith.rune.astillu";
 const FEIKRIS_CONTENT_ID = "runesmith.rune.feikris";
@@ -760,6 +805,10 @@ const pendingPiteregrinEmanations = new Set();
 const pendingAiuenInvocations = new Set();
 const pendingBlinkChargeMessages = new Set();
 const pendingBlinkChargeTeleports = new Set();
+const pendingWarpPathTeleports = new Set();
+const pendingInterstitialEscapeDamageEffects = new Set();
+const pendingPartTheVeilApplications = new Set();
+const partTheVeilExplorationSnapshots = new Map();
 const pendingTrolistriInvocations = new Set();
 const pendingTrolistriSaveResolutionRequests = new Set();
 const pendingTrolistriSaveResolutions = new Set();
@@ -1471,6 +1520,75 @@ async function teleportBlinkChargeAuthority({
     }
 }
 
+async function teleportWarpPathAuthority({
+    sourceActorUuid,
+    sourceTokenUuid,
+    sceneUuid,
+    actionItemId,
+    destination,
+    requestingUserId,
+    language,
+}) {
+    if (!game.user?.isGM || game.users?.activeGM !== game.user ||
+        ![sourceActorUuid, sourceTokenUuid, sceneUuid, actionItemId, requestingUserId].every((value) => typeof value === "string" && value) ||
+        !destination || !Number.isFinite(destination.x) || !Number.isFinite(destination.y)) {
+        return { ok: false, code: "invalid-warp-path-teleport" };
+    }
+    if (pendingWarpPathTeleports.has(sourceTokenUuid)) return { ok: false, code: "warp-path-busy" };
+    pendingWarpPathTeleports.add(sourceTokenUuid);
+    try {
+        const [sourceActor, sourceToken, scene] = await Promise.all([
+            fromUuid(sourceActorUuid), fromUuid(sourceTokenUuid), fromUuid(sceneUuid),
+        ]);
+        const requester = game.users?.get(requestingUserId) ?? null;
+        const sourceTokenObject = sourceToken?.object ?? null;
+        const action = sourceActor?.items?.get(actionItemId) ?? null;
+        const actionSlug = getItemSlug(action);
+        const isDartBetween = actionSlug === DART_BETWEEN_FEAT_SLUG;
+        const isInterstitialEscape = actionSlug === INTERSTITIAL_ESCAPE_FEAT_SLUG;
+        const frequency = action?.system?.frequency ?? null;
+        if (sourceActor?.documentName !== "Actor" || sourceToken?.documentName !== "Token" ||
+            scene?.documentName !== "Scene" || !requester ||
+            !sourceActor.testUserPermission?.(requester, CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER) ||
+            !hasVeilDancerDedication(sourceActor) || action?.type !== "feat" ||
+            ![WARP_PATH_FEAT_SLUG, DART_BETWEEN_FEAT_SLUG, INTERSTITIAL_ESCAPE_FEAT_SLUG].includes(actionSlug) ||
+            ((isDartBetween || isInterstitialEscape) && (!Number.isFinite(frequency?.value) || !Number.isFinite(frequency?.max) ||
+                frequency.value < 0 || frequency.value >= frequency.max)) ||
+            sourceToken.actor?.uuid !== sourceActorUuid || sourceToken.parent?.uuid !== sceneUuid ||
+            canvas?.scene?.uuid !== sceneUuid || !sourceTokenObject) {
+            return { ok: false, code: "warp-path-unavailable" };
+        }
+        const range = isDartBetween ? DART_BETWEEN_RANGE : WARP_PATH_RANGE;
+        const validation = validateWarpPathDestination({ sourceToken: sourceTokenObject, position: destination, range });
+        if (!validation.ok) return { ok: false, code: "warp-path-destination-invalid" };
+        if (isAfterimageAutoCreateEnabled(sourceActor)) {
+            const afterimage = await createAfterimageFromTokenAuthority({ sourceActor, sourceToken, scene, language });
+            if (!afterimage.ok) console.warn("Oleg's QoL | Warp Path Afterimage creation failed.", afterimage);
+        }
+        await sourceToken.update({ x: destination.x, y: destination.y }, {
+            animation: { duration: 0 },
+            teleport: true,
+            olegsQolWarpPath: true,
+        });
+
+        if (isInterstitialEscape) {
+            const resistanceEffect = await applyInterstitialEscapeResistance({ actor: sourceActor, action, language });
+            if (!resistanceEffect.ok) {
+                console.error("Oleg's QoL | Interstitial Escape resistance Effect application failed.", {
+                    sourceActorUuid,
+                    code: resistanceEffect.code,
+                });
+            }
+        }
+        return { ok: true };
+    } catch (error) {
+        console.error("Oleg's QoL | Warp Path teleport failed.", error);
+        return { ok: false, code: "warp-path-teleport-failed" };
+    } finally {
+        pendingWarpPathTeleports.delete(sourceTokenUuid);
+    }
+}
+
 initializeSocketLibAuthority({
     moduleId: MODULE_ID,
     handlers: [
@@ -1479,7 +1597,14 @@ initializeSocketLibAuthority({
         ["applyOracularWarning", applyOracularWarningApplication],
         ["applyTelekineticManeuverOutcome", applyTelekineticManeuverOutcome],
         ["applyDirtyTrickOutcome", applyDirtyTrickOutcome],
+        ["applyPartTheVeil", applyPartTheVeilAuthority],
         ["teleportBlinkCharge", teleportBlinkChargeAuthority],
+        ["teleportWarpPath", teleportWarpPathAuthority],
+        ["createAfterimage", createAfterimageAuthority],
+        ["destroyAfterimage", destroyAfterimageAuthority],
+        ["destroyAllAfterimages", destroyAllAfterimagesAuthority],
+        ["useAfterimage", useAfterimageAuthority],
+        ["cleanupAfterimagesAfterCombat", cleanupAfterimagesAfterCombatAuthority],
         ["applyGuidingShot", applyGuidingShotEffect],
         ["consumeGuidingShot", consumeGuidingShotEffects],
         ["applySharedStratagem", applySharedStratagemEffect],
@@ -6833,6 +6958,7 @@ async function handleTracedRuneCombatUpdate(combat, changes) {
     await handleRunesmithTurnStartReminders(combat);
     if (changes?.active === false || changes?.started === false) {
         presentTracedRuneCombatEndDialogs(combat?.id);
+        cleanupAfterimagesAfterCombat(combat);
     }
 }
 
@@ -11856,6 +11982,689 @@ async function useDrawnInVitalInk(actor) {
     }
 }
 
+function hasVeilDancerDedication(actor) {
+    return actor?.items?.some((item) =>
+        item?.type === "feat" && getItemSlug(item) === VEIL_DANCER_DEDICATION_FEAT_SLUG
+    ) ?? false;
+}
+
+function hasVeilOfEternity(actor) {
+    return actor?.items?.some((item) =>
+        item?.type === "feat" && getItemSlug(item) === VEIL_OF_ETERNITY_FEAT_SLUG
+    ) ?? false;
+}
+
+function getPartTheVeilAction(actor) {
+    return actor?.itemTypes?.action?.find((item) =>
+        item?.type === "action" && getItemSlug(item) === PART_THE_VEIL_ACTION_SLUG
+    ) ?? null;
+}
+
+function getPartTheVeilDuration(actor) {
+    return hasVeilOfEternity(actor)
+        ? { value: 1, unit: "hours" }
+        : { value: 1, unit: "minutes" };
+}
+
+function getPartTheVeilEffects(actor) {
+    return [...(actor?.itemTypes?.effect ?? [])].filter((effect) =>
+        getItemSlug(effect) === PART_THE_VEIL_EFFECT_SLUG &&
+        effect.flags?.[MODULE_ID]?.[PART_THE_VEIL_EFFECT_FLAG]?.actorUuid === actor?.uuid
+    );
+}
+
+function getPartTheVeilConcealed(effect) {
+    const actor = effect?.actor;
+    return [...(actor?.items ?? [])].find((item) =>
+        item?.type === "condition" &&
+        getItemSlug(item) === "concealed" &&
+        item.flags?.pf2e?.grantedBy?.id === effect.id
+    ) ?? null;
+}
+
+function getPartTheVeilStartInitiative(actor) {
+    const combatant = [...(game.combat?.combatants ?? [])].find((entry) =>
+        entry?.actor?.uuid === actor?.uuid
+    ) ?? null;
+    return Number.isFinite(combatant?.initiative) ? combatant.initiative : null;
+}
+
+function partTheVeilEffectSource({ actor, concealedUuid, language }) {
+    const duration = getPartTheVeilDuration(actor);
+    return {
+        name: localizeModule("veilDancer.partTheVeil.effectName", {}, language),
+        type: "effect",
+        img: PART_THE_VEIL_EFFECT_ICON,
+        system: {
+            description: {
+                value: localizeModule("veilDancer.partTheVeil.effectDescription", {}, language),
+                gm: "",
+            },
+            rules: [{
+                key: "GrantItem",
+                uuid: concealedUuid,
+                flag: "partTheVeilConcealed",
+                allowDuplicate: true,
+                // The container owns its Concealed condition. Deleting the
+                // condition itself is harmless and does not delete the
+                // container Effect.
+                onDeleteActions: { granter: "cascade" },
+            }],
+            slug: PART_THE_VEIL_EFFECT_SLUG,
+            level: { value: 1 },
+            traits: { value: [], otherTags: [] },
+            duration: { ...duration, expiry: null, sustained: false },
+            tokenIcon: { show: true },
+            unidentified: false,
+            fromSpell: false,
+            badge: null,
+            context: {
+                origin: {
+                    actor: actor.uuid,
+                    token: null,
+                    item: null,
+                    spellcasting: null,
+                    rollOptions: [],
+                },
+            },
+        },
+        flags: {
+            [MODULE_ID]: {
+                [PART_THE_VEIL_EFFECT_FLAG]: {
+                    actorUuid: actor.uuid,
+                },
+            },
+        },
+    };
+}
+
+async function applyPartTheVeil({ actor, language }) {
+    if (actor?.documentName !== "Actor" || !hasVeilDancerDedication(actor)) {
+        return { ok: false, code: "part-the-veil-unavailable" };
+    }
+
+    const lockKey = actor.uuid;
+    if (pendingPartTheVeilApplications.has(lockKey)) return { ok: true, pending: true };
+    pendingPartTheVeilApplications.add(lockKey);
+    try {
+        const effects = getPartTheVeilEffects(actor);
+        const effect = effects.find((candidate) => getPartTheVeilConcealed(candidate)) ?? null;
+        const duplicateIds = effect
+            ? effects.filter((candidate) => candidate.id !== effect.id).map((candidate) => candidate.id)
+            : effects.map((candidate) => candidate.id);
+
+        if (duplicateIds.length) await actor.deleteEmbeddedDocuments("Item", duplicateIds);
+
+        const duration = getPartTheVeilDuration(actor);
+        if (effect) {
+            await effect.update({
+                "system.start.value": game.time.worldTime,
+                "system.start.initiative": getPartTheVeilStartInitiative(actor),
+                "system.duration.value": duration.value,
+                "system.duration.unit": duration.unit,
+                "system.duration.expiry": null,
+            });
+            return { ok: true, effectId: effect.id, refreshed: true };
+        }
+
+        const concealed = await findPf2eSystemItem({
+            cacheKey: "condition-concealed",
+            preferredCollections: ["pf2e.conditionitems"],
+            names: ["Concealed"],
+            slugs: ["concealed"],
+            types: ["condition"],
+        });
+        if (!concealed?.uuid) return { ok: false, code: "concealed-not-found" };
+
+        const [created] = await actor.createEmbeddedDocuments("Item", [
+            partTheVeilEffectSource({ actor, concealedUuid: concealed.uuid, language }),
+        ]);
+        return created
+            ? { ok: true, effectId: created.id, refreshed: false }
+            : { ok: false, code: "part-the-veil-create-failed" };
+    } catch (error) {
+        console.error("Oleg's QoL | Part the Veil application failed.", {
+            sourceActorUuid: actor.uuid,
+            error,
+        });
+        return { ok: false, code: "part-the-veil-create-failed" };
+    } finally {
+        pendingPartTheVeilApplications.delete(lockKey);
+    }
+}
+
+async function applyPartTheVeilAuthority({ sourceActorUuid, actionItemId, requestingUserId, language }) {
+    if (!game.user?.isGM || game.users?.activeGM !== game.user ||
+        ![sourceActorUuid, actionItemId, requestingUserId].every((value) => typeof value === "string" && value)) {
+        return { ok: false, code: "invalid-part-the-veil-request" };
+    }
+
+    const actor = await fromUuid(sourceActorUuid).catch(() => null);
+    const requester = game.users?.get(requestingUserId) ?? null;
+    const action = actor?.documentName === "Actor" ? actor.items.get(actionItemId) : null;
+    if (actor?.documentName !== "Actor" || !requester ||
+        !actor.testUserPermission?.(requester, CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER) ||
+        !hasVeilDancerDedication(actor) || action?.type !== "action" ||
+        getItemSlug(action) !== PART_THE_VEIL_ACTION_SLUG) {
+        return { ok: false, code: "invalid-part-the-veil-request" };
+    }
+
+    return applyPartTheVeil({ actor, language });
+}
+
+function getPartTheVeilNativeUseItem(sheet, button) {
+    if (button?.dataset.action !== "use-action") return null;
+    const itemId = button.closest("[data-item-id]")?.dataset.itemId;
+    const item = itemId ? sheet?.actor?.items?.get(itemId) : null;
+    return item?.type === "action" && getItemSlug(item) === PART_THE_VEIL_ACTION_SLUG
+        ? item
+        : null;
+}
+
+function ensurePartTheVeilNativeUse(actor) {
+    const action = getPartTheVeilAction(actor);
+    if (!action || !hasVeilDancerDedication(actor) || action.system?.selfEffect) return false;
+
+    // PF2e shows the native Use control only for usable actions. This is an
+    // ephemeral presentation marker; the capture handler below owns the
+    // actual Effect and never lets PF2e apply this action as its own effect.
+    action.system.selfEffect = { uuid: action.uuid, name: action.name };
+    return true;
+}
+
+function bindPartTheVeilNativeUse(sheet, html) {
+    const root = getApplicationElement(html);
+    const actor = sheet?.actor ?? null;
+    if (!root || !hasVeilDancerDedication(actor)) return;
+
+    for (const button of root.querySelectorAll("button[data-action='use-action']")) {
+        const action = getPartTheVeilNativeUseItem(sheet, button);
+        if (!action || button.dataset[PART_THE_VEIL_NATIVE_USE_BOUND] === "true") continue;
+        button.dataset[PART_THE_VEIL_NATIVE_USE_BOUND] = "true";
+        button.addEventListener("click", (event) => {
+            // Keep PF2e's native Use control while preventing its presentation
+            // marker from trying to apply the action document as an Effect.
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            void executeAuthorityAsGM("applyPartTheVeil", {
+                sourceActorUuid: actor.uuid,
+                actionItemId: action.id,
+            }, { notify: false }).then((result) => {
+                if (!result?.ok) {
+                    console.error("Oleg's QoL | Part the Veil native Use application was rejected.", result);
+                }
+            }).catch((error) => {
+                console.error("Oleg's QoL | Part the Veil native Use application failed.", error);
+            });
+        }, { capture: true });
+    }
+}
+
+function isAvoidNoticeExplorationActivity(actor, itemId) {
+    const activity = typeof itemId === "string" ? actor?.items?.get(itemId) : null;
+    return activity?.type === "action" && getItemSlug(activity) === AVOID_NOTICE_ACTION_SLUG;
+}
+
+function capturePartTheVeilExplorationSnapshot(actor, changes) {
+    if (!foundry.utils.hasProperty(changes, "system.exploration")) return;
+    partTheVeilExplorationSnapshots.set(actor.uuid, new Set(actor.system?.exploration ?? []));
+}
+
+function handlePartTheVeilExplorationUpdate(actor, changes, _options, userId) {
+    if (!foundry.utils.hasProperty(changes, "system.exploration")) return;
+    const before = partTheVeilExplorationSnapshots.get(actor.uuid);
+    partTheVeilExplorationSnapshots.delete(actor.uuid);
+    if (userId !== game.user?.id || !before || !hasVeilOfEternity(actor)) return;
+
+    const startedAvoidNotice = (actor.system?.exploration ?? []).some((itemId) =>
+        !before.has(itemId) && isAvoidNoticeExplorationActivity(actor, itemId)
+    );
+    const partTheVeil = getPartTheVeilAction(actor);
+    if (!startedAvoidNotice || !partTheVeil) return;
+
+    void executeAuthorityAsGM("applyPartTheVeil", {
+        sourceActorUuid: actor.uuid,
+        actionItemId: partTheVeil.id,
+    }, { notify: false }).then((result) => {
+        if (!result?.ok) {
+            console.error("Oleg's QoL | Avoid Notice Part the Veil application was rejected.", result);
+        }
+    }).catch((error) => {
+        console.error("Oleg's QoL | Avoid Notice Part the Veil application failed.", error);
+    });
+}
+
+function getWarpPathFeat(actor) {
+    return actor?.itemTypes?.feat?.find((item) =>
+        item?.type === "feat" && getItemSlug(item) === WARP_PATH_FEAT_SLUG
+    ) ?? null;
+}
+
+function ensureWarpPathNativeUse(actor) {
+    const feat = getWarpPathFeat(actor);
+    if (!feat || !hasVeilDancerDedication(actor) || feat.system?.selfEffect) return false;
+
+    // PF2e 8.4 renders its native Use control from selfEffect. This ephemeral
+    // marker does not modify the feat source or its existing icon.
+    feat.system.selfEffect = { uuid: feat.uuid, name: feat.name };
+    return true;
+}
+
+function getWarpPathSourceToken(actor) {
+    const controlled = [...(canvas?.tokens?.controlled ?? [])].find((token) => token?.actor?.uuid === actor?.uuid) ?? null;
+    if (controlled) return controlled;
+    const candidates = [...(canvas?.tokens?.placeables ?? [])].filter((token) =>
+        token?.actor?.uuid === actor?.uuid && token.document?.hidden !== true
+    );
+    return candidates.length === 1 ? candidates[0] : null;
+}
+
+function bindWarpPathNativeUse(sheet, html) {
+    const root = getApplicationElement(html);
+    const actor = sheet?.actor ?? null;
+    if (!root || !hasVeilDancerDedication(actor)) return;
+    for (const button of root.querySelectorAll("button[data-action='use-action']")) {
+        const itemId = button.closest("[data-item-id]")?.dataset.itemId;
+        const feat = itemId ? actor?.items?.get(itemId) : null;
+        if (feat?.type !== "feat" || getItemSlug(feat) !== WARP_PATH_FEAT_SLUG ||
+            button.dataset[WARP_PATH_NATIVE_USE_BOUND] === "true") continue;
+        const actionRow = button.closest("[data-item-id]");
+        const actionIcon = actionRow?.closest("[data-group='actions-tabs']")
+            ? actionRow.querySelector("a.icon.item-image > img")
+            : null;
+        // The Actions tab reads the glyph from item.img. Change only this
+        // rendered icon, preserving Warp Path's source image everywhere else.
+        actionIcon?.setAttribute("src", PF2E_ONE_ACTION_ICON);
+        button.dataset[WARP_PATH_NATIVE_USE_BOUND] = "true";
+        button.addEventListener("click", (event) => {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            // Warp Path requires the module-owned Part the Veil Effect itself,
+            // not a localized name or the separately granted Concealed item.
+            if (!getPartTheVeilEffects(actor).length) {
+                ui.notifications.warn(localizeModule("veilDancer.warpPath.partTheVeilRequired"));
+                return;
+            }
+            const sourceToken = getWarpPathSourceToken(actor);
+            if (!sourceToken) {
+                ui.notifications.warn(localizeModule("veilDancer.warpPath.tokenMissing"));
+                return;
+            }
+            void startWarpPathSelection({ sourceToken, actionItemId: feat.id, localize: localizeModule });
+        }, { capture: true });
+    }
+}
+
+function getDartBetweenFeat(actor) {
+    return actor?.itemTypes?.feat?.find((item) =>
+        item?.type === "feat" && getItemSlug(item) === DART_BETWEEN_FEAT_SLUG
+    ) ?? null;
+}
+
+function bindDartBetweenNativeUse(sheet, html) {
+    const root = getApplicationElement(html);
+    const actor = sheet?.actor ?? null;
+    const feat = getDartBetweenFeat(actor);
+    if (!root || !feat || !hasVeilDancerDedication(actor)) return;
+
+    for (const button of root.querySelectorAll("button[data-action='use-action']")) {
+        const itemId = button.closest("[data-item-id]")?.dataset.itemId;
+        if (itemId !== feat.id || button.dataset[DART_BETWEEN_NATIVE_USE_BOUND] === "true") continue;
+        button.dataset[DART_BETWEEN_NATIVE_USE_BOUND] = "true";
+        button.addEventListener("click", (event) => {
+            // Keep PF2e's native Use control, but suppress its automatic chat
+            // card. Its own frequency field remains the sole cooldown state.
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            void (async () => {
+                const frequency = Number(feat.system?.frequency?.value);
+                if (!Number.isFinite(frequency) || frequency <= 0) return;
+                button.disabled = true;
+                try {
+                    await feat.update({ "system.frequency.value": frequency - 1 });
+                } catch (error) {
+                    button.disabled = false;
+                    console.error("Oleg's QoL | Dart Between native frequency use failed.", error);
+                    return;
+                }
+                // The native frequency update can force a sheet rerender. Let
+                // it finish before the selector owns minimization/restoration.
+                await new Promise((resolve) => setTimeout(resolve, 150));
+                const sourceToken = getWarpPathSourceToken(actor);
+                if (!sourceToken) {
+                    ui.notifications.warn(localizeModule("veilDancer.dartBetween.tokenMissing"));
+                    return;
+                }
+                void startWarpPathSelection({
+                    sourceToken,
+                    actionItemId: feat.id,
+                    localize: localizeModule,
+                    range: DART_BETWEEN_RANGE,
+                    localizationPrefix: "veilDancer.dartBetween",
+                });
+            })();
+        }, { capture: true });
+    }
+}
+
+function getInterstitialEscapeFeat(actor) {
+    return actor?.itemTypes?.feat?.find((item) =>
+        item?.type === "feat" && getItemSlug(item) === INTERSTITIAL_ESCAPE_FEAT_SLUG
+    ) ?? null;
+}
+
+function ensureInterstitialEscapeNativeUse(actor) {
+    const feat = getInterstitialEscapeFeat(actor);
+    if (!feat || !hasVeilDancerDedication(actor) || feat.system?.selfEffect) return false;
+
+    // PF2e renders the existing reaction's native Use control from selfEffect.
+    // Keep its source action type, frequency, and image untouched.
+    feat.system.selfEffect = { uuid: feat.uuid, name: feat.name };
+    return true;
+}
+
+function getInterstitialEscapeResistance(actor) {
+    const level = Number(actor?.level);
+    return Number.isInteger(level) && level >= 0 ? 5 + level : null;
+}
+
+function getInterstitialEscapeEffects(actor) {
+    return [...(actor?.itemTypes?.effect ?? [])].filter((effect) => {
+        const data = effect?.flags?.[MODULE_ID]?.[INTERSTITIAL_ESCAPE_EFFECT_FLAG];
+        return effect?.system?.slug === INTERSTITIAL_ESCAPE_EFFECT_SLUG &&
+            data?.feature === INTERSTITIAL_ESCAPE_FEAT_SLUG && data?.actorUuid === actor?.uuid;
+    });
+}
+
+function interstitialEscapeEffectSource({ actor, action, language, applicationId = foundry.utils.randomID() }) {
+    const resistance = getInterstitialEscapeResistance(actor);
+    if (!Number.isInteger(resistance) || typeof applicationId !== "string" || !applicationId) return null;
+    return {
+        name: localizeModule("veilDancer.interstitialEscape.effectName", { resistance }, language),
+        type: "effect",
+        img: INTERSTITIAL_ESCAPE_EFFECT_ICON,
+        system: {
+            description: {
+                value: localizeModule("veilDancer.interstitialEscape.effectDescription", { resistance }, language),
+                gm: "",
+            },
+            rules: [{
+                key: "Resistance",
+                type: ["all-damage"],
+                value: resistance,
+            }],
+            slug: INTERSTITIAL_ESCAPE_EFFECT_SLUG,
+            level: { value: 1 },
+            traits: { value: [], otherTags: [] },
+            duration: { value: -1, unit: "unlimited", expiry: null, sustained: false },
+            tokenIcon: { show: true },
+            unidentified: false,
+            fromSpell: false,
+            badge: null,
+            context: {
+                origin: {
+                    actor: actor.uuid, token: null, item: action?.uuid ?? null,
+                    spellcasting: null, rollOptions: [],
+                },
+            },
+        },
+        flags: {
+            [MODULE_ID]: {
+                [INTERSTITIAL_ESCAPE_EFFECT_FLAG]: {
+                    feature: INTERSTITIAL_ESCAPE_FEAT_SLUG,
+                    actorUuid: actor.uuid,
+                    applicationId,
+                    resistance,
+                },
+            },
+        },
+    };
+}
+
+async function applyInterstitialEscapeResistance({ actor, action, language }) {
+    if (actor?.documentName !== "Actor" || action?.type !== "feat" ||
+        getItemSlug(action) !== INTERSTITIAL_ESCAPE_FEAT_SLUG || !hasVeilDancerDedication(actor)) {
+        return { ok: false, code: "interstitial-escape-unavailable" };
+    }
+    const current = getInterstitialEscapeEffects(actor);
+    const primary = current[0] ?? null;
+    const applicationId = primary?.flags?.[MODULE_ID]?.[INTERSTITIAL_ESCAPE_EFFECT_FLAG]?.applicationId;
+    const source = interstitialEscapeEffectSource({
+        actor,
+        action,
+        language,
+        applicationId: typeof applicationId === "string" && applicationId ? applicationId : foundry.utils.randomID(),
+    });
+    if (!source) return { ok: false, code: "interstitial-escape-level-invalid" };
+
+    try {
+        let effect = primary;
+        if (effect) {
+            await effect.update(source);
+        } else {
+            [effect] = await actor.createEmbeddedDocuments("Item", [source]);
+        }
+        if (!effect) return { ok: false, code: "interstitial-escape-effect-create-failed" };
+        const duplicateIds = getInterstitialEscapeEffects(actor)
+            .filter((candidate) => candidate.id !== effect.id)
+            .map((candidate) => candidate.id);
+        if (duplicateIds.length) await actor.deleteEmbeddedDocuments("Item", duplicateIds);
+        return { ok: true, effectId: effect.id, resistance: source.flags[MODULE_ID][INTERSTITIAL_ESCAPE_EFFECT_FLAG].resistance };
+    } catch (error) {
+        console.error("Oleg's QoL | Interstitial Escape resistance Effect application failed.", {
+            sourceActorUuid: actor.uuid,
+            error,
+        });
+        return { ok: false, code: "interstitial-escape-effect-create-failed" };
+    }
+}
+
+function bindInterstitialEscapeNativeUse(sheet, html) {
+    const root = getApplicationElement(html);
+    const actor = sheet?.actor ?? null;
+    const feat = getInterstitialEscapeFeat(actor);
+    if (!root || !feat || !hasVeilDancerDedication(actor)) return;
+
+    for (const button of root.querySelectorAll("button[data-action='use-action']")) {
+        const itemId = button.closest("[data-item-id]")?.dataset.itemId;
+        if (itemId !== feat.id || button.dataset[INTERSTITIAL_ESCAPE_NATIVE_USE_BOUND] === "true") continue;
+        const actionRow = button.closest("[data-item-id]");
+        const actionIcon = actionRow?.closest("[data-group='actions-tabs']")
+            ? actionRow.querySelector("a.icon.item-image > img")
+            : null;
+        // PF2e gets this row's glyph from item.img. Change the rendered
+        // Reaction-row image only; the feat source stays unchanged elsewhere.
+        actionIcon?.setAttribute("src", PF2E_REACTION_ICON);
+        button.dataset[INTERSTITIAL_ESCAPE_NATIVE_USE_BOUND] = "true";
+        button.addEventListener("click", (event) => {
+            // Preserve PF2e's existing reaction control and its 1/hour field.
+            // We only suppress its automatic card so this selector owns the flow.
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            void (async () => {
+                const frequency = Number(feat.system?.frequency?.value);
+                if (!Number.isFinite(frequency) || frequency <= 0) return;
+                button.disabled = true;
+                try {
+                    await feat.update({ "system.frequency.value": frequency - 1 });
+                } catch (error) {
+                    button.disabled = false;
+                    console.error("Oleg's QoL | Interstitial Escape native frequency use failed.", error);
+                    return;
+                }
+                // The native frequency update can rerender the sheet before
+                // the shared selector takes over minimizing and restoration.
+                await new Promise((resolve) => setTimeout(resolve, 150));
+                const sourceToken = getWarpPathSourceToken(actor);
+                if (!sourceToken) {
+                    ui.notifications.warn(localizeModule("veilDancer.interstitialEscape.tokenMissing"));
+                    return;
+                }
+                void startWarpPathSelection({
+                    sourceToken,
+                    actionItemId: feat.id,
+                    localize: localizeModule,
+                    range: WARP_PATH_RANGE,
+                    localizationPrefix: "veilDancer.interstitialEscape",
+                });
+            })();
+        }, { capture: true });
+    }
+}
+
+function getGossamerBladeFeat(actor) {
+    return actor?.itemTypes?.feat?.find((item) =>
+        item?.type === "feat" && getItemSlug(item) === GOSSAMER_BLADE_FEAT_SLUG
+    ) ?? null;
+}
+
+function getGossamerBladeNativeUseItem(sheet, button) {
+    if (button?.dataset.action !== "use-action") return null;
+    const itemId = button.closest("[data-item-id]")?.dataset.itemId;
+    const item = itemId ? sheet?.actor?.items?.get(itemId) : null;
+    return item?.type === "feat" && getItemSlug(item) === GOSSAMER_BLADE_FEAT_SLUG
+        ? item
+        : null;
+}
+
+function ensureGossamerBladeNativeUse(actor) {
+    const feat = getGossamerBladeFeat(actor);
+    if (!feat) return false;
+
+    // PF2e renders the native Use control for feat actions with a selfEffect.
+    // This marker is ephemeral: the capture handler below prevents PF2e from
+    // applying the feat document and starts Gossamer Blade's weapon selector.
+    let changed = false;
+    if (!feat.system?.selfEffect) {
+        feat.system.selfEffect = { uuid: feat.uuid, name: feat.name };
+        changed = true;
+    }
+    return changed;
+}
+
+function getGossamerBladeWeaponStrikes(actor) {
+    const strikesByItemId = new Map();
+    for (const strike of actor?.system?.actions ?? []) {
+        const weapon = strike?.type === "strike" ? strike.item : null;
+        const dice = Number(weapon?.baseDamage?.dice);
+        if (weapon?.type !== "weapon" || actor?.items?.get(weapon.id) !== weapon ||
+            !Number.isInteger(dice) || dice < 1 || strikesByItemId.has(weapon.id)) continue;
+        strikesByItemId.set(weapon.id, {
+            weapon,
+            dice,
+            die: weapon.baseDamage?.die ?? null,
+        });
+    }
+    return [...strikesByItemId.values()];
+}
+
+async function postGossamerBladeDamageRoll({ sourceActor, root, dice }) {
+    if (!(root instanceof HTMLElement) || !Number.isInteger(dice) || dice < 1) {
+        throw new Error("Gossamer Blade damage roll is unavailable.");
+    }
+    const formula = `${dice}d6[persistent,force]`;
+    const enriched = await TextEditor.enrichHTML(`@Damage[${formula}|baseFormula:${formula}|immutable:true]`, {
+        relativeTo: sourceActor,
+        rollData: sourceActor.getRollData?.() ?? {},
+    });
+    const container = document.createElement("div");
+    container.innerHTML = enriched;
+    const link = container.querySelector("a[data-damage-roll]");
+    if (!(link instanceof HTMLElement)) throw new Error("PF2e Gossamer Blade damage link is unavailable.");
+    link.classList.add("olegs-qol-esvadir-hidden-roll");
+    root.append(link);
+    try {
+        // This produces one native PF2e Damage Roll immediately after weapon
+        // selection, regardless of the user's damage-dialog preference.
+        await TextEditor._onClickInlineRoll({
+            target: link,
+            ctrlKey: false,
+            metaKey: false,
+            shiftKey: Boolean(game.user?.settings?.showDamageDialogs),
+        });
+    } finally {
+        link.remove();
+    }
+}
+
+async function openGossamerBladeWeaponSelector({ actor, root }) {
+    const strikes = getGossamerBladeWeaponStrikes(actor);
+    if (strikes.length === 0) {
+        ui.notifications.warn(localizeModule("veilDancer.gossamerBlade.noWeapon"));
+        return;
+    }
+
+    const DialogV2 = foundry.applications?.api?.DialogV2;
+    if (!DialogV2) {
+        ui.notifications.error(localizeModule("veilDancer.gossamerBlade.dialogUnavailable"));
+        return;
+    }
+
+    const content = `<div class="olegs-qol-gossamer-blade-selector"><p>${escapeHtml(localizeModule("veilDancer.gossamerBlade.selectWeapon"))}</p><div class="form-group stacked">${strikes.map(({ weapon, dice, die }) => {
+        const detail = die ? ` (${dice}${die})` : ` (${dice}d6)`;
+        return `<button type="button" data-olegs-qol-gossamer-blade-weapon-id="${escapeHtml(weapon.id)}">${escapeHtml(`${weapon.name}${detail}`)}</button>`;
+    }).join("")}</div></div>`;
+    const dialog = new DialogV2({
+        window: {
+            title: localizeModule("veilDancer.gossamerBlade.title"),
+            resizable: false,
+        },
+        position: { width: 360, height: "auto" },
+        content,
+        buttons: [{
+            action: "cancel",
+            label: localizeModule("veilDancer.gossamerBlade.cancel"),
+            icon: "fa-solid fa-xmark",
+        }],
+    });
+    await dialog.render({ force: true });
+    const dialogRoot = dialog.element?.querySelector?.(".olegs-qol-gossamer-blade-selector");
+    if (!(dialogRoot instanceof HTMLElement)) {
+        await dialog.close();
+        ui.notifications.error(localizeModule("veilDancer.gossamerBlade.dialogUnavailable"));
+        return;
+    }
+    for (const button of dialogRoot.querySelectorAll("button[data-olegs-qol-gossamer-blade-weapon-id]")) {
+        button.addEventListener("click", async (event) => {
+            event.preventDefault();
+            const weaponId = button.dataset.olegsQolGossamerBladeWeaponId;
+            const selected = strikes.find(({ weapon }) => weapon.id === weaponId) ?? null;
+            if (!selected) return;
+            button.disabled = true;
+            try {
+                await dialog.close();
+                await postGossamerBladeDamageRoll({ sourceActor: actor, root, dice: selected.dice });
+            } catch (error) {
+                console.error("Oleg's QoL | Gossamer Blade damage roll failed.", error);
+            }
+        });
+    }
+}
+
+function bindGossamerBladeNativeUse(sheet, html) {
+    const root = getApplicationElement(html);
+    const actor = sheet?.actor ?? null;
+    if (!root) return;
+    for (const button of root.querySelectorAll("button[data-action='use-action']")) {
+        const feat = getGossamerBladeNativeUseItem(sheet, button);
+        if (!feat || button.dataset[GOSSAMER_BLADE_NATIVE_USE_BOUND] === "true") continue;
+        const actionRow = button.closest("[data-item-id]");
+        const actionIcon = actionRow?.closest("[data-group='actions-tabs']")
+            ? actionRow.querySelector("a.icon.item-image > img")
+            : null;
+        // The Actions tab needs the familiar action glyph, but the same Item
+        // is also rendered in Feats. Touch only this Actions-tab DOM image;
+        // do not change feat.img or its source.
+        actionIcon?.setAttribute("src", PF2E_ONE_ACTION_ICON);
+        button.dataset[GOSSAMER_BLADE_NATIVE_USE_BOUND] = "true";
+        button.addEventListener("click", (event) => {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            void openGossamerBladeWeaponSelector({ actor, root });
+        }, { capture: true });
+    }
+}
+
 function getDrawnInVitalInkFeat(actor) {
     return actor?.itemTypes?.feat?.find((item) => item?.type === "feat" &&
         (item.slug ?? item.system?.slug) === DRAWN_IN_VITAL_INK_FEAT_SLUG) ?? null;
@@ -12337,15 +13146,24 @@ function bindByYourNameNativeUse(sheet, html) {
     }
 }
 
+
+function cleanupAfterimagesAfterCombat(combat) {
+    const sceneUuid = combat?.scene?.uuid;
+    if (!sceneUuid) return;
+    void executeAuthorityAsGM("cleanupAfterimagesAfterCombat", { sceneUuid }, { notify: false });
+}
+
 function registerRunicEntrySheetHook() {
     const hookName = "renderCharacterSheetPF2e";
     debugRunicEntry("Registering Runic Entry sheet hook.", { hookName });
     Hooks.on(hookName, (sheet, html) => {
         const actor = sheet?.actor;
+        const afterimagePresentationChanged = ensureAfterimageNativeToggle(actor) || ensureAfterimageNativeUse(actor);
+        bindAfterimageControls(sheet, html);
         void cleanupLegacyByYourNameActions(actor).then((removed) => {
             if (removed) sheet.render(false);
         }).catch((error) => console.error("Oleg's QoL | By Your Name legacy action cleanup failed.", error));
-        if (ensureDrawnInVitalInkNativeUse(actor)) {
+        if (afterimagePresentationChanged || ensurePartTheVeilNativeUse(actor) || ensureWarpPathNativeUse(actor) || ensureInterstitialEscapeNativeUse(actor) || ensureGossamerBladeNativeUse(actor) || ensureDrawnInVitalInkNativeUse(actor)) {
             setTimeout(() => sheet.render({ force: true }), 0);
         } else if (ensureOrbitingRunestoneNativeUse(actor)) {
             setTimeout(() => sheet.render({ force: true }), 0);
@@ -12353,6 +13171,11 @@ function registerRunicEntrySheetHook() {
             bindDrawnInVitalInkNativeUse(sheet, html);
             bindOrbitingRunestoneNativeUse(sheet, html);
         }
+        bindPartTheVeilNativeUse(sheet, html);
+        bindWarpPathNativeUse(sheet, html);
+        bindDartBetweenNativeUse(sheet, html);
+        bindInterstitialEscapeNativeUse(sheet, html);
+        bindGossamerBladeNativeUse(sheet, html);
         bindByYourNameNativeUse(sheet, html);
         return injectRunicEntry(sheet, html, hookName).catch((error) => {
             debugRunicEntryError("Runic Entry render callback failed.", error, {
@@ -15210,6 +16033,10 @@ Hooks.once("init", () => {
     });
 
     Hooks.on("renderSettingsConfig", filterDevModeMenuVisibility);
+    Hooks.on("createChatMessage", handleAfterimageTeleportMessage);
+    Hooks.on("createItem", handleAfterimageOriginalStatusCreated);
+    Hooks.on("deleteItem", (item) => { void handleAfterimageLifecycleEffectDeleted(item); });
+    Hooks.on("deleteToken", (token) => { void handleAfterimageTokenDeleted(token); });
     Hooks.on("updateSetting", handlePF2eCompendiumBrowserPacksUpdate);
     debugRunicEntry("Runic Entry sheet-hook registration invoked from init.");
     installRunesmithPreparedResistanceAdjustments();
@@ -15219,6 +16046,7 @@ Hooks.once("init", () => {
     Hooks.on("preCreateChatMessage", stampOlegsQolChatLanguage);
     Hooks.on("renderChatMessageHTML", bindEsvadirChatActions);
     Hooks.on("preUpdateActor", captureAppliedDamage);
+    Hooks.on("preUpdateActor", capturePartTheVeilExplorationSnapshot);
     Hooks.on("preUpdateItem", replaceBaruielFrightenedReduction);
     Hooks.on("preCreateItem", interceptUlgatusConditionCreate);
     Hooks.on("preUpdateItem", interceptUlgatusConditionUpdate);
@@ -15299,6 +16127,7 @@ Hooks.once("init", () => {
     Hooks.on("deleteCombat", () => { void reconcileNextStrikeEffects(null); });
     Hooks.on("deleteCombat", clearAtrylDazzledAfterCombat);
     Hooks.on("deleteCombat", clearCamonicaStupefiedAfterCombat);
+    Hooks.on("deleteCombat", cleanupAfterimagesAfterCombat);
     Hooks.on("createCombatant", handleTracedRuneCombatantUpdate);
     Hooks.on("updateCombatant", handleTracedRuneCombatantUpdate);
     Hooks.on("deleteCombatant", handleTracedRuneCombatantUpdate);
@@ -15318,6 +16147,7 @@ Hooks.once("init", () => {
         handleSkillNotebookAutomatedActorUpdate
     );
     Hooks.on("updateActor", handlePassiveRuneEffectsActorUpdate);
+    Hooks.on("updateActor", handlePartTheVeilExplorationUpdate);
     Hooks.on("pf2e.restForTheNight", (actor) => {
         void restoreRunicTattooAfterRest(actor).catch((error) => {
             console.error(`${MODULE_TITLE} | Failed to restore Runic Tattoo after Rest for the Night.`, error);
@@ -15346,6 +16176,8 @@ Hooks.once("ready", async () => {
         console.error(`${MODULE_TITLE} | Модуль поддерживает только PF2e.`);
         return;
     }
+
+    void reconcileAfterimages().catch((error) => console.error("Oleg's QoL | Afterimage reconciliation failed.", error));
 
     await synchronizeRunesmithCompendiumBrowserPacks();
 
@@ -25655,6 +26487,50 @@ async function processCruonignLeeching({ targetActor, params, context }) {
     }
 }
 
+function isInterstitialEscapeDamageApplication(params) {
+    const total = Number(params?.damage?.total ?? params?.damage?._total ?? params?.damage);
+    // DamageRolls reach ActorPF2e#applyDamage already evaluated. Requiring a
+    // positive incoming total keeps healing and unrelated updates from
+    // consuming the one-hit Effect, while fully resisted damage still has a
+    // positive total at this boundary.
+    return Number.isFinite(total) && total > 0;
+}
+
+function reserveInterstitialEscapeDamageEffect(actor, params) {
+    if (!isInterstitialEscapeDamageApplication(params)) return null;
+    const effect = getInterstitialEscapeEffects(actor).find((candidate) => {
+        const applicationId = candidate?.flags?.[MODULE_ID]?.[INTERSTITIAL_ESCAPE_EFFECT_FLAG]?.applicationId;
+        return typeof applicationId === "string" && applicationId && !pendingInterstitialEscapeDamageEffects.has(applicationId);
+    }) ?? null;
+    const data = effect?.flags?.[MODULE_ID]?.[INTERSTITIAL_ESCAPE_EFFECT_FLAG] ?? null;
+    if (!effect || typeof data.applicationId !== "string" || !data.applicationId) return null;
+    pendingInterstitialEscapeDamageEffects.add(data.applicationId);
+    return { actor, effectId: effect.id, applicationId: data.applicationId };
+}
+
+function releaseInterstitialEscapeDamageEffect(context) {
+    if (context?.applicationId) pendingInterstitialEscapeDamageEffects.delete(context.applicationId);
+}
+
+async function consumeInterstitialEscapeDamageEffect(context) {
+    if (!context) return;
+    try {
+        const effect = context.actor?.items?.get(context.effectId) ?? null;
+        const data = effect?.flags?.[MODULE_ID]?.[INTERSTITIAL_ESCAPE_EFFECT_FLAG] ?? null;
+        if (data?.applicationId === context.applicationId) {
+            await context.actor.deleteEmbeddedDocuments("Item", [effect.id]);
+        }
+    } catch (error) {
+        console.error("Oleg's QoL | Interstitial Escape resistance Effect consumption failed.", {
+            actorUuid: context.actor?.uuid,
+            effectId: context.effectId,
+            error,
+        });
+    } finally {
+        releaseInterstitialEscapeDamageEffect(context);
+    }
+}
+
 const activeGermantriaDamageContexts = [];
 let germantriaHealthDeltaVersionWarningShown = false;
 
@@ -25964,6 +26840,8 @@ function installApplyDamageWrapper() {
 
     const wrappedApplyDamage = async function (params = {}) {
         const authoritativeActor = resolveAuthoritativeActor(this, params.token);
+        const damageToken = resolveTokenDocument(this, params.token);
+        if (await destroyAfterimageOnPositiveDamage({ actor: authoritativeActor, token: damageToken, params })) return undefined;
         const orbitingTransform = await getOrbitingRunestoneDamageTransform(authoritativeActor, params);
         if (orbitingTransform && orbitingTransform.consumed.allocation.every((value) => Number(value) <= 0)) {
             // PF2e clamps an evaluated zero-damage roll to one point. When the
@@ -25972,7 +26850,11 @@ function installApplyDamageWrapper() {
             await finalizeOrbitingRunestoneDamage(orbitingTransform);
             return undefined;
         }
-        const effectiveParams = orbitingTransform?.params ?? params;
+        const baseEffectiveParams = orbitingTransform?.params ?? params;
+        // Reserve before applying damage so the shared wrapper consumes this
+        // native all-damage Resistance exactly once after resolution.
+        const interstitialEscapeContext = reserveInterstitialEscapeDamageEffect(authoritativeActor, baseEffectiveParams);
+        const effectiveParams = baseEffectiveParams;
         const oljinexContext = await getOljinexShieldBlockContext(authoritativeActor, effectiveParams);
         const damageActor = oljinexContext ? getOljinexDamageContextClone(this, oljinexContext) : this;
         const cruonignContext = await getCruonignStrikeContext(authoritativeActor, effectiveParams);
@@ -25989,13 +26871,17 @@ function installApplyDamageWrapper() {
                 });
             }
             if (germantriaContext) activeGermantriaDamageContexts.push(germantriaContext);
+            let damageResolved = false;
             try {
                 const result = await originalApplyDamage.call(damageActor, effectiveParams);
+                damageResolved = true;
                 await finalizeOrbitingRunestoneDamage(orbitingTransform);
+                await consumeInterstitialEscapeDamageEffect(interstitialEscapeContext);
                 await processCruonignLeeching({ targetActor: authoritativeActor, params: effectiveParams, context: cruonignContext });
                 await processGermantriaDamage(germantriaContext);
                 return result;
             } finally {
+                if (!damageResolved) releaseInterstitialEscapeDamageEffect(interstitialEscapeContext);
                 const index = activeGermantriaDamageContexts.indexOf(germantriaContext);
                 if (index >= 0) activeGermantriaDamageContexts.splice(index, 1);
             }
@@ -26010,10 +26896,14 @@ function installApplyDamageWrapper() {
         if (germantriaContext) activeGermantriaDamageContexts.push(germantriaContext);
 
         let result;
+        let damageResolved = false;
         try {
             result = await originalApplyDamage.call(damageActor, effectiveParams);
+            damageResolved = true;
             await finalizeOrbitingRunestoneDamage(orbitingTransform);
+            await consumeInterstitialEscapeDamageEffect(interstitialEscapeContext);
         } finally {
+            if (!damageResolved) releaseInterstitialEscapeDamageEffect(interstitialEscapeContext);
             const index = activeDamageApplications.indexOf(application);
             if (index >= 0) activeDamageApplications.splice(index, 1);
             const germantriaIndex = activeGermantriaDamageContexts.indexOf(germantriaContext);
