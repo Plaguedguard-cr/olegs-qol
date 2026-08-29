@@ -25663,7 +25663,7 @@ function isGermantriaTransferDamage(params) {
 }
 
 function isGermantriaInstrumentationSupported() {
-    return game.system?.id === "pf2e" && game.system?.version === "8.4.0";
+    return game.system?.id === "pf2e" && ["8.4.0", "8.4.1"].includes(game.system?.version);
 }
 
 function getGermantriaEffectFlags(effect) {
@@ -25748,7 +25748,7 @@ async function getGermantriaDamageContext(targetActor, params) {
         if (!isGermantriaInstrumentationSupported()) {
             if (!germantriaHealthDeltaVersionWarningShown) {
                 germantriaHealthDeltaVersionWarningShown = true;
-                console.warn("Oleg's QoL | Germantria damage sharing is disabled: it supports only PF2e 8.4.0.");
+                console.warn("Oleg's QoL | Germantria damage sharing is disabled: it supports only PF2e 8.4.0 and 8.4.1.");
             }
             return null;
         }
@@ -25773,7 +25773,7 @@ function installGermantriaHealthDeltaInstrumentation() {
     if (!isGermantriaInstrumentationSupported()) {
         if (!germantriaHealthDeltaVersionWarningShown) {
             germantriaHealthDeltaVersionWarningShown = true;
-            console.warn("Oleg's QoL | Germantria damage sharing is disabled: it supports only PF2e 8.4.0.");
+            console.warn("Oleg's QoL | Germantria damage sharing is disabled: it supports only PF2e 8.4.0 and 8.4.1.");
         }
         return;
     }

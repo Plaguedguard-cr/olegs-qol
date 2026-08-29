@@ -1,5 +1,5 @@
-/** PF2e 8.4.0 compatibility adapter for a complete void DamageInstance. */
-export const CRUONIGN_IWR_PF2E_VERSION = "8.4.0";
+/** PF2e 8.4.0-8.4.1 compatibility adapter for a complete void DamageInstance. */
+export const CRUONIGN_IWR_PF2E_VERSIONS = new Set(["8.4.0", "8.4.1"]);
 
 function amount(value) {
     const number = Number(value);
@@ -7,7 +7,7 @@ function amount(value) {
 }
 
 function supported() {
-    return game.system?.id === "pf2e" && game.system?.version === CRUONIGN_IWR_PF2E_VERSION;
+    return game.system?.id === "pf2e" && CRUONIGN_IWR_PF2E_VERSIONS.has(game.system?.version);
 }
 
 function test(entry, options) {
