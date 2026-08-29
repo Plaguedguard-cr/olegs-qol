@@ -642,6 +642,18 @@
     "success": "Success",
     "failure": "Failure"
   },
+  "blinkCharge": {
+    "genericError": "Blink Charge could not start. See the F12 console for details.",
+    "casterMissing": "The token that cast Blink Charge could not be determined.",
+    "rankUnavailable": "The cast rank for Blink Charge could not be determined.",
+    "targetOne": "Target exactly one creature to use Blink Charge.",
+    "target-out-of-range": "The Blink Charge target is out of range.",
+    "target-not-visible": "The Blink Charge target must be visible to the caster.",
+    "target-no-line-of-effect": "A physical barrier blocks line of effect to the Blink Charge target.",
+    "invalid-context": "Blink Charge needs a valid caster token and target.",
+    "selectionHint": "Blink Charge — Range: {range} ft. Left-click a green space to confirm; Escape cancels.",
+    "destinationRejected": "That Blink Charge destination is no longer valid."
+  },
   "telekinetic": {
     "genericError": "Telekinetic Maneuver could not be completed. See the F12 console for details.",
     "casterMissing": "The character that cast Telekinetic Maneuver could not be determined.",

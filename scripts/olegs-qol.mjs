@@ -157,6 +157,16 @@ import {
 import { mountRunicEntryController } from "./runesmith/runic-entry-controller.mjs";
 import { buildRunicEntryViewModel } from "./runesmith/runic-entry-view-model.mjs";
 import { openQuickDamage } from "./quick-damage/quick-damage-app.mjs";
+import { playRunesmithTokenVfx } from "./vfx/runesmith-token-vfx.mjs";
+import {
+    BLINK_CHARGE_EFFECT_UUID,
+    getBlinkChargeCastRank,
+    getBlinkChargeRange,
+    isBlinkChargeSpell,
+    startBlinkChargeSelection,
+    validateBlinkChargeDestination,
+    validateBlinkChargeTarget,
+} from "./blink-charge.mjs";
 
 const MODULE_ID = "olegs-qol";
 const MODULE_TITLE = "Oleg's QoL";
@@ -748,6 +758,8 @@ const pendingLyskelTurnReminders = new Set();
 const pendingPiteregrinInvocations = new Set();
 const pendingPiteregrinEmanations = new Set();
 const pendingAiuenInvocations = new Set();
+const pendingBlinkChargeMessages = new Set();
+const pendingBlinkChargeTeleports = new Set();
 const pendingTrolistriInvocations = new Set();
 const pendingTrolistriSaveResolutionRequests = new Set();
 const pendingTrolistriSaveResolutions = new Set();
@@ -1080,6 +1092,7 @@ const WHISPERS_IMMUNITY_SLUG = "whispers-of-weakness-immunity";
 const WHISPERS_ICON = `modules/${MODULE_ID}/assets/whispers-of-weakness.svg`;
 const WHISPERS_MACRO_ICON =
     `modules/${MODULE_ID}/assets/whispers-of-weakness.png`;
+const WHISPERS_VFX_PATH = "assets/vfx/whispers-of-weakness/wow-marker.webm";
 const EFFECT_PACK_NAME = "effects";
 const EFFECT_PACK_ID = `${MODULE_ID}.${EFFECT_PACK_NAME}`;
 const PITEREGRIN_TRANSPOSITION_ACTION_ID = "PitrTransAct0001";
@@ -1365,6 +1378,99 @@ async function executeAuthorityAsGM(operation, payload, options = {}) {
         : executeAuthorityAsGMImpl(operation, payload, options);
 }
 
+async function teleportBlinkChargeAuthority({
+    sourceActorUuid,
+    sourceTokenUuid,
+    targetTokenUuid,
+    sceneUuid,
+    castMessageId,
+    spellUuid,
+    rank,
+    destination,
+    vfxRestoreAlpha,
+    requestingUserId,
+}) {
+    if (!game.user?.isGM || game.users?.activeGM !== game.user ||
+        ![sourceActorUuid, sourceTokenUuid, targetTokenUuid, sceneUuid, castMessageId, spellUuid].every((value) => typeof value === "string" && value) ||
+        !Number.isInteger(rank) || !destination || !Number.isFinite(destination.x) || !Number.isFinite(destination.y) ||
+        (vfxRestoreAlpha !== undefined && (!Number.isFinite(vfxRestoreAlpha) || vfxRestoreAlpha < 0 || vfxRestoreAlpha > 1))) {
+        return { ok: false, code: "invalid-blink-charge-teleport" };
+    }
+    if (pendingBlinkChargeTeleports.has(castMessageId)) return { ok: false, code: "blink-charge-busy" };
+    pendingBlinkChargeTeleports.add(castMessageId);
+    try {
+        const [sourceActor, sourceToken, targetToken, scene] = await Promise.all([
+            fromUuid(sourceActorUuid), fromUuid(sourceTokenUuid), fromUuid(targetTokenUuid), fromUuid(sceneUuid),
+        ]);
+        const message = game.messages.get(castMessageId) ?? null;
+        const sourceTokenObject = sourceToken?.object ?? null;
+        const targetTokenObject = targetToken?.object ?? null;
+        const spell = message?.item ?? null;
+        const castRank = getBlinkChargeCastRank(message, spell);
+        const range = getBlinkChargeRange(castRank);
+        if (message?.flags?.[MODULE_ID]?.blinkCharge?.teleported ||
+            message?.author?.id !== requestingUserId ||
+            message?.flags?.pf2e?.origin?.type !== "spell" ||
+            message?.speakerActor?.uuid !== sourceActorUuid ||
+            message?.token?.uuid !== sourceTokenUuid ||
+            !isBlinkChargeSpell(spell) || spell?.uuid !== spellUuid ||
+            castRank !== rank || !range ||
+            sourceActor?.documentName !== "Actor" || sourceToken?.documentName !== "Token" ||
+            targetToken?.documentName !== "Token" || scene?.documentName !== "Scene" ||
+            sourceToken.actor?.uuid !== sourceActorUuid || sourceToken.parent?.uuid !== sceneUuid ||
+            targetToken.parent?.uuid !== sceneUuid || canvas?.scene?.uuid !== sceneUuid ||
+            !sourceTokenObject || !targetTokenObject) {
+            return { ok: false, code: "blink-charge-unavailable" };
+        }
+        const targetValidation = validateBlinkChargeTarget({
+            sourceToken: sourceTokenObject,
+            targetToken: targetTokenObject,
+            range,
+        });
+        const destinationValidation = targetValidation.ok && validateBlinkChargeDestination({
+            sourceToken: sourceTokenObject,
+            targetToken: targetTokenObject,
+            position: destination,
+        });
+        if (!targetValidation.ok || !destinationValidation?.ok) return { ok: false, code: "blink-charge-destination-invalid" };
+        const template = await fromUuid(BLINK_CHARGE_EFFECT_UUID);
+        if (template?.documentName !== "Item" || template.type !== "effect") {
+            return { ok: false, code: "blink-charge-effect-unavailable" };
+        }
+        const effectSource = template.toObject();
+        delete effectSource._id;
+        effectSource.system.level = { ...(effectSource.system.level ?? {}), value: rank };
+        const originalPosition = { x: sourceToken.x, y: sourceToken.y };
+        await sourceToken.update({
+            x: destination.x,
+            y: destination.y,
+            ...(vfxRestoreAlpha === undefined ? {} : { alpha: vfxRestoreAlpha }),
+        }, {
+            animation: { duration: 0 },
+            teleport: true,
+            olegsQolBlinkCharge: true,
+        });
+        try {
+            const [effect] = await sourceActor.createEmbeddedDocuments("Item", [effectSource]);
+            if (!effect) throw new Error("Blink Charge effect creation returned no document.");
+        } catch (error) {
+            await sourceToken.update(originalPosition, {
+                animation: { duration: 0 },
+                teleport: true,
+                olegsQolBlinkChargeRollback: true,
+            });
+            throw error;
+        }
+        await message.update({ [`flags.${MODULE_ID}.blinkCharge`]: { teleported: true, sourceTokenUuid, targetTokenUuid, rank } });
+        return { ok: true };
+    } catch (error) {
+        console.error("Oleg's QoL | Blink Charge teleport failed.", error);
+        return { ok: false, code: "blink-charge-teleport-failed" };
+    } finally {
+        pendingBlinkChargeTeleports.delete(castMessageId);
+    }
+}
+
 initializeSocketLibAuthority({
     moduleId: MODULE_ID,
     handlers: [
@@ -1373,6 +1479,7 @@ initializeSocketLibAuthority({
         ["applyOracularWarning", applyOracularWarningApplication],
         ["applyTelekineticManeuverOutcome", applyTelekineticManeuverOutcome],
         ["applyDirtyTrickOutcome", applyDirtyTrickOutcome],
+        ["teleportBlinkCharge", teleportBlinkChargeAuthority],
         ["applyGuidingShot", applyGuidingShotEffect],
         ["consumeGuidingShot", consumeGuidingShotEffects],
         ["applySharedStratagem", applySharedStratagemEffect],
@@ -15116,6 +15223,7 @@ Hooks.once("init", () => {
     Hooks.on("preCreateItem", interceptUlgatusConditionCreate);
     Hooks.on("preUpdateItem", interceptUlgatusConditionUpdate);
     Hooks.on("createItem", handleBloodsprayTemplateCreated);
+    Hooks.on("createChatMessage", handleBlinkChargeMessage);
     Hooks.on("createChatMessage", handleTelekineticManeuverMessage);
     Hooks.on("createChatMessage", handleNextStrikeEffectAttackMessage);
     Hooks.on("createChatMessage", handleOrbitingRunestoneStrikeMessage);
@@ -19940,6 +20048,49 @@ function cleanupSharedStratagemCaches(now = Date.now()) {
  * Hook создания документа срабатывает на всех клиентах, поэтому окно
  * открывается только у пользователя, который создал сообщение.
  */
+function handleBlinkChargeMessage(message, _options, userId) {
+    if (userId !== game.user.id || message?.author?.id !== game.user.id ||
+        message?.flags?.pf2e?.origin?.type !== "spell" ||
+        message?.flags?.[MODULE_ID]?.blinkCharge?.teleported || pendingBlinkChargeMessages.has(message?.id)) return;
+    const spell = message?.item ?? null;
+    if (!isBlinkChargeSpell(spell)) return;
+    pendingBlinkChargeMessages.add(message.id);
+    void processBlinkChargeCastMessage(message, spell);
+}
+
+async function processBlinkChargeCastMessage(message, spell) {
+    try {
+        const actor = message.speakerActor ?? spell.actor ?? null;
+        const sourceToken = message.token?.object ?? null;
+        const targets = [...(game.user.targets ?? [])];
+        const rank = getBlinkChargeCastRank(message, spell);
+        if (actor?.documentName !== "Actor" || sourceToken?.actor?.uuid !== actor.uuid) {
+            ui.notifications.warn(localizeModule("blinkCharge.casterMissing"));
+            return;
+        }
+        if (!rank || !getBlinkChargeRange(rank)) {
+            ui.notifications.warn(localizeModule("blinkCharge.rankUnavailable"));
+            return;
+        }
+        if (targets.length !== 1) {
+            ui.notifications.warn(localizeModule("blinkCharge.targetOne"));
+            return;
+        }
+        await startBlinkChargeSelection({
+            message,
+            spell,
+            sourceToken,
+            targetToken: targets[0],
+            localize: localizeModule,
+        });
+    } catch (error) {
+        console.error("Oleg's QoL | Blink Charge selection failed.", error);
+        ui.notifications.error(localizeModule("blinkCharge.genericError"));
+    } finally {
+        pendingBlinkChargeMessages.delete(message.id);
+    }
+}
+
 function handleTelekineticManeuverMessage(message, _options, userId) {
     if (userId !== game.user.id) return;
     if (message?.author?.id && message.author.id !== game.user.id) return;
@@ -22152,6 +22303,13 @@ async function useWhispersOfWeakness() {
             lowestSave: targetPreparation.lowestSave,
             language: getModuleLanguage(),
         });
+
+        playRunesmithTokenVfx(
+            targetActor,
+            WHISPERS_VFX_PATH,
+            targetTokenObject,
+            1.15
+        );
 
     } catch (error) {
         console.error(`${MODULE_TITLE} | Ошибка Whispers of Weakness.`, error);

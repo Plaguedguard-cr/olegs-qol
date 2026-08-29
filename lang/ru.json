@@ -642,6 +642,18 @@
     "success": "Успех",
     "failure": "Провал"
   },
+  "blinkCharge": {
+    "genericError": "Не удалось начать Blink Charge. Подробности находятся в консоли F12.",
+    "casterMissing": "Не удалось определить токен, сотворивший Blink Charge.",
+    "rankUnavailable": "Не удалось определить фактический ранг Blink Charge.",
+    "targetOne": "Для Blink Charge необходимо выбрать ровно одну цель.",
+    "target-out-of-range": "Цель Blink Charge находится вне дистанции.",
+    "target-not-visible": "Цель Blink Charge должна быть видна заклинателю.",
+    "target-no-line-of-effect": "Физическая преграда блокирует линию эффекта к цели Blink Charge.",
+    "invalid-context": "Для Blink Charge нужен корректный токен заклинателя и цель.",
+    "selectionHint": "Blink Charge — Дистанция: {range} фт. ЛКМ по зелёной клетке подтверждает; Escape отменяет.",
+    "destinationRejected": "Эта точка Blink Charge больше недопустима."
+  },
   "telekinetic": {
     "genericError": "Не удалось выполнить Telekinetic Maneuver. Подробности находятся в консоли F12.",
     "casterMissing": "Не удалось определить персонажа, сотворившего Telekinetic Maneuver.",

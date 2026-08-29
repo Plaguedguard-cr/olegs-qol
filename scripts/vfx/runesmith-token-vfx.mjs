@@ -19,9 +19,14 @@ export function getRunesmithVfxToken(targetActor) {
 }
 
 /** Starts a one-shot Sequencer effect without affecting the completed game action. */
-export function playRunesmithTokenVfx(targetActor, assetPath) {
+export function playRunesmithTokenVfx(targetActor, assetPath, targetToken = null, scale = 1) {
     if (!isVfxEnabled()) return;
-    const token = getRunesmithVfxToken(targetActor);
+    const token = targetToken === null
+        ? getRunesmithVfxToken(targetActor)
+        : targetToken?.document?.parent === canvas?.scene &&
+          targetToken?.actor?.uuid === targetActor?.uuid
+            ? targetToken
+            : null;
     if (!token || typeof globalThis.Sequence !== "function") return;
 
     try {
@@ -30,6 +35,7 @@ export function playRunesmithTokenVfx(targetActor, assetPath) {
             .file(`modules/${MODULE_ID}/${assetPath}`)
             .atLocation(token)
             .scaleToObject(1);
+        if (scale !== 1) effect.scale(scale);
         const playback = effect.play();
         void Promise.resolve(playback).catch((error) => {
             console.warn("Oleg's QoL | Failed to play Runesmith VFX.", error);
