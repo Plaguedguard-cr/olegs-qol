@@ -96,6 +96,17 @@ function nextPresentationRevision(token) {
     return revision;
 }
 
+/** Sequencer may finish registering a persistent effect after the Token delete
+ * request has resolved. Sweep by the stable name only after the Token is gone. */
+function queueAfterimagePresentationSweep(token, revision) {
+    const key = presentationKey(token);
+    for (const delay of [0, 250, 1500]) {
+        setTimeout(() => {
+            if (presentationRevisions.get(key) !== revision || afterimageStillExists(token)) return;
+            void endAfterimagePresentation(token);
+        }, delay);
+    }
+}
 function afterimageStillExists(token) {
     const existing = token?.parent?.tokens?.get?.(token.id) ?? null;
     return isAfterimageToken(existing);
@@ -123,8 +134,9 @@ async function endAfterimagePresentation(token) {
 }
 
 export async function clearAfterimagePresentation(token) {
-    nextPresentationRevision(token);
+    const revision = nextPresentationRevision(token);
     await endAfterimagePresentation(token);
+    queueAfterimagePresentationSweep(token, revision);
 }
 
 async function clearOrphanedAfterimagePresentations() {
@@ -152,6 +164,8 @@ async function createAfterimagePresentation(token) {
             .effect()
             .copySprite(object)
             .attachTo(object, { bindAlpha: false, bindVisibility: false })
+            .belowTokens()
+            .scaleToObject(1, { considerTokenScale: true })
             .filter("Blur", { blurX: 3, blurY: 3, quality: 2 })
             .filter("ColorMatrix", { saturate: -0.6, hue: 190, brightness: 0.9, contrast: 0.9 })
             .opacity(0.7)
@@ -211,6 +225,21 @@ function lifecycleEffects(actor, afterimageId) {
     );
 }
 
+/** Build the complete initial Token ActorDelta. Tombstones prevent the
+ * unlinked Actor from ever rendering inherited Effects or Conditions before
+ * its lifecycle Effect is ready. */
+function initialAfterimageDelta({ sourceActor, ownerActorUuid, afterimageId, img, baseHpMax }) {
+    const tombstones = [...(sourceActor?.items ?? [])]
+        .filter((item) => item?.type === "effect" || item?.type === "condition")
+        .map((item) => ({ _id: item.id, _tombstone: true }));
+    return {
+        system: { attributes: { hp: { max: 1, value: 1, temp: 0 } } },
+        items: [
+            ...tombstones,
+            lifecycleSource({ ownerActorUuid, afterimageId, img, baseHpMax }),
+        ],
+    };
+}
 async function refreshLifecycle(token, ownerActorUuid, afterimageId, img, baseHpMax) {
     const actor = token?.actor;
     if (!actor) return false;
@@ -300,21 +329,21 @@ export async function createAfterimageFromTokenAuthority({ sourceActor, sourceTo
             return { ok: true, tokenUuid: existing.uuid, refreshed: true, id: getAfterimageData(existing).id };
         }
         const id = foundry.utils.randomID();
+        const delta = initialAfterimageDelta({
+            sourceActor,
+            ownerActorUuid: sourceActor.uuid,
+            afterimageId: id,
+            img: sourceToken.texture?.src ?? sourceActor.img,
+            baseHpMax: sourceActor.system.attributes.hp.max,
+        });
         const [created] = await scene.createEmbeddedDocuments("Token", [{
             name: localize("tokenName"), actorId: sourceActor.id, actorLink: false,
             ...state, sort: beneathSourceSort(sourceToken), alpha: ALPHA, hidden: false, disposition: sourceToken.disposition,
             sight: { enabled: false },
+            delta,
             flags: { [MODULE_ID]: { [AFTERIMAGE_FLAG]: { id, ownerActorUuid: sourceActor.uuid } } },
         }]);
         if (!created) return { ok: false, code: "afterimage-create-failed" };
-        try {
-            await removeInheritedStatusItems(created);
-            await setOneHp(created);
-            if (!await refreshLifecycle(created, sourceActor.uuid, id, sourceToken.texture?.src ?? sourceActor.img, sourceActor.system.attributes.hp.max)) throw new Error("lifecycle-effect-create-failed");
-        } catch (error) {
-            await scene.deleteEmbeddedDocuments("Token", [created.id]);
-            throw error;
-        }
         void createAfterimagePresentation(created);
         return { ok: true, tokenUuid: created.uuid, refreshed: false, id };
     } catch (error) {

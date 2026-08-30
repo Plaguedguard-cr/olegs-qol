@@ -68,6 +68,12 @@
       "destinationRejected": "That Warp Path destination is no longer valid.",
       "partTheVeilRequired": "You must be under the effects of Part the Veil to use Warp Path."
     },
+    "contingencyLeap": {
+      "selectionHint": "Contingency Leap — Range: {range} ft. Left-click a green space to teleport; Escape cancels.",
+      "tokenMissing": "Contingency Leap requires one visible token for this character on the current scene.",
+      "selectionUnavailable": "Contingency Leap destination selection is unavailable.",
+      "destinationRejected": "That Contingency Leap destination is no longer valid."
+    },
     "dartBetween": {
       "selectionHint": "Dart Between — Range: {range} ft. Left-click a green space to teleport; Escape cancels.",
       "tokenMissing": "Dart Between requires one visible token for this character on the current scene.",
@@ -89,9 +95,58 @@
       "noWeapon": "Gossamer Blade requires a weapon with an available Strike.",
       "dialogUnavailable": "The Gossamer Blade weapon selector is unavailable."
     },
+    "aerialFlash": {
+      "title": "Aerial Flash",
+      "selectStrike": "Choose the melee Strike and its current Multiple Attack Penalty.",
+      "weapon": "Melee Strike",
+      "map": "MPA",
+      "confirm": "Choose destination",
+      "noMeleeStrike": "Aerial Flash requires an available melee Strike.",
+      "targetOne": "Target exactly one creature to use Aerial Flash.",
+      "invalidTarget": "The Aerial Flash target must be a creature token.",
+      "tokenMissing": "Aerial Flash requires one visible token for this character on the current scene.",
+      "dialogUnavailable": "The Aerial Flash Strike selector is unavailable.",
+      "selectionHint": "Aerial Flash — Range: {range} ft. Choose a green space within the selected Strike's reach; Escape cancels.",
+      "selectionUnavailable": "Aerial Flash destination selection is unavailable.",
+      "destinationRejected": "That Aerial Flash destination is no longer valid.",
+      "strikeFailed": "The Aerial Flash Strike could not be completed.",
+      "returnUnavailable": "Aerial Flash could not return because the original space is no longer valid."
+    },
     "partTheVeil": {
       "effectName": "Part the Veil",
       "effectDescription": "<p><strong>Requirements</strong> You aren't observed by any enemies.</p><p><strong>Effect</strong> You phase yourself into the spaces between physical reality and become concealed. You can use this concealment to Hide or Sneak, as you are difficult to focus on.</p><p>If you use a hostile action, Part the Veil ends after that action is complete. Otherwise, it lasts for 1 minute.</p>"
+    },
+    "hush": {
+      "title": "Hush",
+      "selectStrike": "Choose the Strike and its current multiple attack penalty.",
+      "strike": "Strike",
+      "map": "MAP",
+      "confirm": "Choose destination",
+      "cancel": "Cancel",
+      "noStrike": "Hush requires an available Strike.",
+      "dialogUnavailable": "The Hush Strike selector is unavailable.",
+      "targetOne": "Target exactly one creature to use Hush.",
+      "invalidTarget": "The Hush target must be a creature token.",
+      "tokenMissing": "Hush requires one visible token for this character on the current scene.",
+      "immune": "That target is already immune to this character's Hush.",
+      "partTheVeilRequired": "You must be under the effects of Part the Veil to use Hush.",
+      "selectionHint": "Hush — Range: {range} ft. Choose a green space from which the selected Strike can reach the target; Escape cancels.",
+      "selectionUnavailable": "Hush destination selection is unavailable.",
+      "destinationRejected": "That Hush destination is no longer valid.",
+      "strikeFailed": "The Hush Strike could not be completed.",
+
+      "fortitudeDc": "Fortitude DC {dc}",
+      "fortitudeSave": "Fortitude Save DC {dc}",
+      "success": "Success",
+      "successDescription": "No additional effect.",
+      "failure": "Failure",
+      "failureDescription": "10d6 force damage and 2nd-rank Silence for 1 round.",
+      "criticalFailure": "Critical Failure",
+      "criticalFailureDescription": "15d6 force damage and 2nd-rank Silence for 1 minute.",
+      "dcUnavailable": "Hush could not find a current class or spell DC.",
+      "saveUnavailable": "This Hush save is no longer available.",
+      "immunityName": "Hush Immunity",
+      "immunityDescription": "You are immune to this source's Hush for 24 hours."
     },
     "afterimage": {
       "autoCreate": "Create Afterimages automatically",

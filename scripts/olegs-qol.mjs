@@ -169,7 +169,10 @@ import {
 } from "./blink-charge.mjs";
 import {
     DART_BETWEEN_RANGE,
+    runWarpPathDirectTeleport,
     startWarpPathSelection,
+    validateAerialFlashDestination,
+    validateDirectTeleportDestination,
     validateWarpPathDestination,
     WARP_PATH_RANGE,
 } from "./warp-path.mjs";
@@ -192,6 +195,17 @@ import {
     reconcileAfterimages,
     useAfterimageAuthority,
 } from "./afterimage.mjs";
+import {
+    bindHushChatActions,
+    bindHushNativeUse,
+    clearHushTrackersForCombat,
+    ensureHushNativeUse,
+    handleHushChatMessage,
+    handleHushCombatUpdate,
+    resolveHushSaveAuthority,
+    teleportHushAuthority,
+} from "./hush.mjs";
+import { getPartTheVeilEffects } from "./veil-dancer-part-the-veil.mjs";
 
 const MODULE_ID = "olegs-qol";
 const MODULE_TITLE = "Oleg's QoL";
@@ -208,6 +222,7 @@ const ORBITING_RUNESTONE_EFFECT_ICON = `modules/${MODULE_ID}/assets/orbiting-run
 const ORBITING_RUNESTONE_EFFECT_SLUG = "olegs-qol-orbiting-runestone";
 const ORBITING_RUNESTONE_EFFECT_FLAG = "orbitingRunestoneEffect";
 const PF2E_ONE_ACTION_ICON = "systems/pf2e/icons/actions/OneAction.webp";
+const PF2E_THREE_ACTIONS_ICON = "systems/pf2e/icons/actions/ThreeActions.webp";
 const PF2E_FREE_ACTION_ICON = "systems/pf2e/icons/actions/FreeAction.webp";
 const PF2E_REACTION_ICON = "systems/pf2e/icons/actions/Reaction.webp";
 // PF2e's standard DC by creature level. PF2e 8.4 does not expose this table
@@ -222,6 +237,8 @@ const PART_THE_VEIL_NATIVE_USE_BOUND = "olegsQolPartTheVeilUseBound";
 const DART_BETWEEN_NATIVE_USE_BOUND = "olegsQolDartBetweenUseBound";
 const GOSSAMER_BLADE_NATIVE_USE_BOUND = "olegsQolGossamerBladeUseBound";
 const WARP_PATH_NATIVE_USE_BOUND = "olegsQolWarpPathUseBound";
+const AERIAL_FLASH_NATIVE_USE_BOUND = "olegsQolAerialFlashUseBound";
+const CONTINGENCY_LEAP_NATIVE_USE_BOUND = "olegsQolContingencyLeapUseBound";
 const INTERSTITIAL_ESCAPE_NATIVE_USE_BOUND = "olegsQolInterstitialEscapeUseBound";
 const VEIL_DANCER_DEDICATION_FEAT_SLUG = "veil-dancer-dedication";
 const VEIL_OF_ETERNITY_FEAT_SLUG = "veil-of-eternity";
@@ -229,7 +246,10 @@ const PART_THE_VEIL_ACTION_SLUG = "part-the-veil";
 const AVOID_NOTICE_ACTION_SLUG = "avoid-notice";
 const GOSSAMER_BLADE_FEAT_SLUG = "gossamer-blade";
 const WARP_PATH_FEAT_SLUG = "warp-path";
+const AERIAL_FLASH_FEAT_SLUG = "aerial-flash";
+const AERIAL_FLASH_RANGE = 60;
 const DART_BETWEEN_FEAT_SLUG = "dart-between";
+const CONTINGENCY_LEAP_FEAT_SLUG = "contingency-leap";
 const INTERSTITIAL_ESCAPE_FEAT_SLUG = "interstitial-escape";
 const INTERSTITIAL_ESCAPE_EFFECT_SLUG = "olegs-qol-interstitial-escape-resistance";
 const INTERSTITIAL_ESCAPE_EFFECT_FLAG = "interstitialEscape";
@@ -806,6 +826,7 @@ const pendingAiuenInvocations = new Set();
 const pendingBlinkChargeMessages = new Set();
 const pendingBlinkChargeTeleports = new Set();
 const pendingWarpPathTeleports = new Set();
+const pendingAerialFlashTeleports = new Map();
 const pendingInterstitialEscapeDamageEffects = new Set();
 const pendingPartTheVeilApplications = new Set();
 const partTheVeilExplorationSnapshots = new Map();
@@ -1545,13 +1566,14 @@ async function teleportWarpPathAuthority({
         const action = sourceActor?.items?.get(actionItemId) ?? null;
         const actionSlug = getItemSlug(action);
         const isDartBetween = actionSlug === DART_BETWEEN_FEAT_SLUG;
+        const isContingencyLeap = actionSlug === CONTINGENCY_LEAP_FEAT_SLUG;
         const isInterstitialEscape = actionSlug === INTERSTITIAL_ESCAPE_FEAT_SLUG;
         const frequency = action?.system?.frequency ?? null;
         if (sourceActor?.documentName !== "Actor" || sourceToken?.documentName !== "Token" ||
             scene?.documentName !== "Scene" || !requester ||
             !sourceActor.testUserPermission?.(requester, CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER) ||
             !hasVeilDancerDedication(sourceActor) || action?.type !== "feat" ||
-            ![WARP_PATH_FEAT_SLUG, DART_BETWEEN_FEAT_SLUG, INTERSTITIAL_ESCAPE_FEAT_SLUG].includes(actionSlug) ||
+            ![WARP_PATH_FEAT_SLUG, DART_BETWEEN_FEAT_SLUG, CONTINGENCY_LEAP_FEAT_SLUG, INTERSTITIAL_ESCAPE_FEAT_SLUG].includes(actionSlug) ||
             ((isDartBetween || isInterstitialEscape) && (!Number.isFinite(frequency?.value) || !Number.isFinite(frequency?.max) ||
                 frequency.value < 0 || frequency.value >= frequency.max)) ||
             sourceToken.actor?.uuid !== sourceActorUuid || sourceToken.parent?.uuid !== sceneUuid ||
@@ -1561,7 +1583,10 @@ async function teleportWarpPathAuthority({
         const range = isDartBetween ? DART_BETWEEN_RANGE : WARP_PATH_RANGE;
         const validation = validateWarpPathDestination({ sourceToken: sourceTokenObject, position: destination, range });
         if (!validation.ok) return { ok: false, code: "warp-path-destination-invalid" };
-        if (isAfterimageAutoCreateEnabled(sourceActor)) {
+        // Contingency Leap automates only its direct teleport. Unlike the
+        // existing Veil Dancer teleports, it must not create an Afterimage or
+        // attempt any of the feat's manual Acrobatics/Reflex consequences.
+        if (!isContingencyLeap && isAfterimageAutoCreateEnabled(sourceActor)) {
             const afterimage = await createAfterimageFromTokenAuthority({ sourceActor, sourceToken, scene, language });
             if (!afterimage.ok) console.warn("Oleg's QoL | Warp Path Afterimage creation failed.", afterimage);
         }
@@ -1589,6 +1614,90 @@ async function teleportWarpPathAuthority({
     }
 }
 
+async function teleportAerialFlashOutboundAuthority({
+    sourceActorUuid, sourceTokenUuid, targetTokenUuid, sceneUuid, actionItemId,
+    strikeItemId, strikeSlug, mapVariant, destination, requestingUserId, language,
+}) {
+    if (!game.user?.isGM || game.users?.activeGM !== game.user ||
+        ![sourceActorUuid, sourceTokenUuid, targetTokenUuid, sceneUuid, actionItemId, strikeItemId, strikeSlug, requestingUserId].every((value) => typeof value === "string" && value) ||
+        !Number.isInteger(mapVariant) || mapVariant < 0 || mapVariant > 2 ||
+        !destination || !Number.isFinite(destination.x) || !Number.isFinite(destination.y) ||
+        pendingAerialFlashTeleports.has(sourceTokenUuid)) return { ok: false, code: "aerial-flash-unavailable" };
+    try {
+        const [sourceActor, sourceToken, targetToken, scene] = await Promise.all([
+            fromUuid(sourceActorUuid), fromUuid(sourceTokenUuid), fromUuid(targetTokenUuid), fromUuid(sceneUuid),
+        ]);
+        const requester = game.users?.get(requestingUserId) ?? null;
+        const action = sourceActor?.items?.get(actionItemId) ?? null;
+        const sourceTokenObject = sourceToken?.object ?? null;
+        const targetTokenObject = targetToken?.object ?? null;
+        const selectedTargets = [...(requester?.targets ?? [])].map((target) => target?.document?.uuid ?? target?.uuid);
+        const strike = getAerialFlashMeleeStrikes(sourceActor).find((entry) =>
+            entry.itemId === strikeItemId && entry.slug === strikeSlug && entry.variants.some(({ index }) => index === mapVariant)
+        ) ?? null;
+        if (sourceActor?.documentName !== "Actor" || sourceToken?.documentName !== "Token" ||
+            targetToken?.documentName !== "Token" || scene?.documentName !== "Scene" || !requester ||
+            !sourceActor.testUserPermission?.(requester, CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER) ||
+            !hasVeilDancerDedication(sourceActor) || action?.type !== "feat" || getItemSlug(action) !== AERIAL_FLASH_FEAT_SLUG ||
+            sourceToken.actor?.uuid !== sourceActorUuid || sourceToken.parent?.uuid !== sceneUuid ||
+            targetToken.parent?.uuid !== sceneUuid || targetToken.actor?.isOfType?.("creature") !== true ||
+            (selectedTargets.length > 0 && (selectedTargets.length !== 1 || selectedTargets[0] !== targetTokenUuid)) ||
+            canvas?.scene?.uuid !== sceneUuid || !sourceTokenObject || !targetTokenObject || !strike) {
+            return { ok: false, code: "aerial-flash-unavailable" };
+        }
+        const validation = validateAerialFlashDestination({
+            sourceToken: sourceTokenObject, targetToken: targetTokenObject, position: destination,
+            range: AERIAL_FLASH_RANGE, reach: strike.reach,
+        });
+        if (!validation.ok) return { ok: false, code: "aerial-flash-destination-invalid" };
+        pendingAerialFlashTeleports.set(sourceTokenUuid, { sourceActorUuid, sceneUuid, actionItemId, requestingUserId });
+        if (isAfterimageAutoCreateEnabled(sourceActor)) {
+            const afterimage = await createAfterimageFromTokenAuthority({ sourceActor, sourceToken, scene, language });
+            if (!afterimage.ok) console.warn("Oleg's QoL | Aerial Flash Afterimage creation failed.", afterimage);
+        }
+        await sourceToken.update({ x: destination.x, y: destination.y }, {
+            animation: { duration: 0 }, teleport: true, olegsQolAerialFlash: true,
+        });
+        return { ok: true };
+    } catch (error) {
+        console.error("Oleg's QoL | Aerial Flash outbound teleport failed.", error);
+        return { ok: false, code: "aerial-flash-teleport-failed" };
+    }
+}
+
+async function teleportAerialFlashReturnAuthority({ sourceActorUuid, sourceTokenUuid, sceneUuid, actionItemId, origin, requestingUserId }) {
+    const pending = pendingAerialFlashTeleports.get(sourceTokenUuid);
+    if (!game.user?.isGM || game.users?.activeGM !== game.user ||
+        ![sourceActorUuid, sourceTokenUuid, sceneUuid, actionItemId, requestingUserId].every((value) => typeof value === "string" && value) ||
+        !origin || !Number.isFinite(origin.x) || !Number.isFinite(origin.y) ||
+        !pending || pending.sourceActorUuid !== sourceActorUuid || pending.sceneUuid !== sceneUuid ||
+        pending.actionItemId !== actionItemId || pending.requestingUserId !== requestingUserId) return { ok: false, code: "aerial-flash-return-unavailable" };
+    try {
+        const [sourceActor, sourceToken, scene] = await Promise.all([
+            fromUuid(sourceActorUuid), fromUuid(sourceTokenUuid), fromUuid(sceneUuid),
+        ]);
+        const requester = game.users?.get(requestingUserId) ?? null;
+        const action = sourceActor?.items?.get(actionItemId) ?? null;
+        const sourceTokenObject = sourceToken?.object ?? null;
+        if (sourceActor?.documentName !== "Actor" || sourceToken?.documentName !== "Token" || scene?.documentName !== "Scene" ||
+            !requester || !sourceActor.testUserPermission?.(requester, CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER) ||
+            !hasVeilDancerDedication(sourceActor) || action?.type !== "feat" || getItemSlug(action) !== AERIAL_FLASH_FEAT_SLUG ||
+            sourceToken.actor?.uuid !== sourceActorUuid || sourceToken.parent?.uuid !== sceneUuid ||
+            canvas?.scene?.uuid !== sceneUuid || !sourceTokenObject) return { ok: false, code: "aerial-flash-return-unavailable" };
+        if (!validateDirectTeleportDestination({ sourceToken: sourceTokenObject, position: origin }).ok) {
+            return { ok: false, code: "aerial-flash-return-invalid" };
+        }
+        await sourceToken.update({ x: origin.x, y: origin.y }, {
+            animation: { duration: 0 }, teleport: true, olegsQolAerialFlash: true,
+        });
+        return { ok: true };
+    } catch (error) {
+        console.error("Oleg's QoL | Aerial Flash return teleport failed.", error);
+        return { ok: false, code: "aerial-flash-return-failed" };
+    } finally {
+        pendingAerialFlashTeleports.delete(sourceTokenUuid);
+    }
+}
 initializeSocketLibAuthority({
     moduleId: MODULE_ID,
     handlers: [
@@ -1600,6 +1709,10 @@ initializeSocketLibAuthority({
         ["applyPartTheVeil", applyPartTheVeilAuthority],
         ["teleportBlinkCharge", teleportBlinkChargeAuthority],
         ["teleportWarpPath", teleportWarpPathAuthority],
+        ["teleportAerialFlashOutbound", teleportAerialFlashOutboundAuthority],
+        ["teleportAerialFlashReturn", teleportAerialFlashReturnAuthority],
+        ["teleportHush", teleportHushAuthority],
+        ["resolveHushSave", resolveHushSaveAuthority],
         ["createAfterimage", createAfterimageAuthority],
         ["destroyAfterimage", destroyAfterimageAuthority],
         ["destroyAllAfterimages", destroyAllAfterimagesAuthority],
@@ -12006,12 +12119,6 @@ function getPartTheVeilDuration(actor) {
         : { value: 1, unit: "minutes" };
 }
 
-function getPartTheVeilEffects(actor) {
-    return [...(actor?.itemTypes?.effect ?? [])].filter((effect) =>
-        getItemSlug(effect) === PART_THE_VEIL_EFFECT_SLUG &&
-        effect.flags?.[MODULE_ID]?.[PART_THE_VEIL_EFFECT_FLAG]?.actorUuid === actor?.uuid
-    );
-}
 
 function getPartTheVeilConcealed(effect) {
     const actor = effect?.actor;
@@ -12295,6 +12402,218 @@ function bindWarpPathNativeUse(sheet, html) {
     }
 }
 
+function getAerialFlashFeat(actor) {
+    return actor?.itemTypes?.feat?.find((item) => item?.type === "feat" && getItemSlug(item) === AERIAL_FLASH_FEAT_SLUG) ?? null;
+}
+
+function ensureAerialFlashNativeUse(actor) {
+    const feat = getAerialFlashFeat(actor);
+    if (!feat || !hasVeilDancerDedication(actor) || feat.system?.selfEffect) return false;
+    // This is presentation-only: the original three-action feat remains its
+    // own PF2e Item and native Use button, without source changes or a copy.
+    feat.system.selfEffect = { uuid: feat.uuid, name: feat.name };
+    return true;
+}
+
+function getAerialFlashReach(strike, actor) {
+    const traits = strike?.traits ?? strike?.item?.traits ?? strike?.item?.system?.traits?.value ?? [];
+    const asReach = (value) => value === null || value === undefined || value === ""
+        ? null
+        : Number(value);
+    const traitReach = Array.from(traits).map((trait) => /^reach-(\d+)$/.exec(String(trait))?.[1] ?? null)
+        .map(asReach).find((value) => Number.isFinite(value) && value >= 0);
+    const reach = [
+        strike?.reach, strike?.item?.reach, strike?.item?.system?.reach, traitReach,
+        actor?.system?.attributes?.reach?.value, actor?.system?.attributes?.reach?.base,
+    ].map(asReach).find((value) => Number.isFinite(value) && value >= 0);
+    return reach ?? null;
+}
+
+function getAerialFlashMeleeStrikes(actor) {
+    return Array.from(actor?.system?.actions ?? []).flatMap((strike) => {
+        const item = strike?.item ?? null;
+        const reach = getAerialFlashReach(strike, actor);
+        const variants = Array.from(strike?.variants ?? []).map((variant, index) => ({ variant, index }))
+            .filter(({ variant }) => variant?.roll instanceof Function).slice(0, 3);
+        if (strike?.type !== "strike" || strike.ready === false || strike.canAttack === false || !item || item.isRanged === true || reach === null || variants.length === 0) return [];
+        return [{ itemId: item.id, slug: String(strike.slug ?? item.slug ?? ""), label: strike.label ?? item.name ?? strike.slug, reach, variants, strike }];
+    });
+}
+
+function aerialFlashMapOptions(strike) {
+    return strike.variants.map(({ variant, index }) => `<option value="${index}">${escapeHtml(variant.label ?? `MAP ${index}`)}</option>`).join("");
+}
+
+async function chooseAerialFlashStrike(actor) {
+    const strikes = getAerialFlashMeleeStrikes(actor);
+    if (strikes.length === 0) {
+        ui.notifications.warn(localizeModule("veilDancer.aerialFlash.noMeleeStrike"));
+        return null;
+    }
+    const DialogV2 = foundry.applications?.api?.DialogV2;
+    if (!DialogV2) {
+        ui.notifications.error(localizeModule("veilDancer.aerialFlash.dialogUnavailable"));
+        return null;
+    }
+    const weaponOptions = strikes.map((strike, index) => `<option value="${index}">${escapeHtml(strike.label)}</option>`).join("");
+    const content = `<div class="olegs-qol-aerial-flash-selector"><p>${escapeHtml(localizeModule("veilDancer.aerialFlash.selectStrike"))}</p><div class="form-group"><label>${escapeHtml(localizeModule("veilDancer.aerialFlash.weapon"))}</label><select name="aerial-flash-strike">${weaponOptions}</select></div><div class="form-group"><label>${escapeHtml(localizeModule("veilDancer.aerialFlash.map"))}</label><select name="aerial-flash-map">${aerialFlashMapOptions(strikes[0])}</select></div></div>`;
+    return new Promise(async (resolve) => {
+        let settled = false;
+        let dialog = null;
+        let strikeSelect = null;
+        let mapSelect = null;
+        const finish = async (value) => { if (!settled) { settled = true; await dialog?.close(); resolve(value); } };
+        const choose = () => {
+            const selected = strikes[Number(strikeSelect?.value)] ?? null;
+            const map = selected?.variants.find(({ index }) => index === Number(mapSelect?.value)) ?? null;
+            void finish(selected && map ? { ...selected, map } : null);
+        };
+        dialog = new DialogV2({
+            window: { title: localizeModule("veilDancer.aerialFlash.title"), resizable: false },
+            position: { width: 460, height: "auto" },
+            content,
+            buttons: [
+                { action: "choose", label: localizeModule("veilDancer.aerialFlash.confirm"), icon: "fa-solid fa-check", callback: choose },
+                { action: "cancel", label: localizeModule("common.cancel"), icon: "fa-solid fa-xmark", callback: () => void finish(null) },
+            ],
+            close: () => { if (!settled) { settled = true; resolve(null); } },
+        });
+        await dialog.render({ force: true });
+        const root = dialog.element?.querySelector?.(".olegs-qol-aerial-flash-selector");
+        if (!(root instanceof HTMLElement)) return finish(null);
+        strikeSelect = root.querySelector('[name="aerial-flash-strike"]');
+        mapSelect = root.querySelector('[name="aerial-flash-map"]');
+        const redrawMaps = () => { const selected = strikes[Number(strikeSelect?.value)] ?? strikes[0]; mapSelect.innerHTML = aerialFlashMapOptions(selected); };
+        strikeSelect?.addEventListener("change", redrawMaps);
+    });
+}
+
+function getAerialFlashTarget() {
+    const targets = [...(game.user?.targets ?? [])];
+    if (targets.length !== 1) return { target: null, code: "targetOne" };
+    const target = targets[0];
+    const actor = target?.actor ?? target?.document?.actor ?? null;
+    return actor?.isOfType?.("creature") === true ? { target, code: null } : { target: null, code: "invalidTarget" };
+}
+
+async function runAerialFlashFlow({ actor, sourceToken, targetToken, feat, event }) {
+        const targetState = getAerialFlashTarget();
+        if (!targetState.target || targetState.target !== targetToken) return ui.notifications.warn(localizeModule(`veilDancer.aerialFlash.${targetState.code ?? "invalidTarget"}`));
+        const choice = await chooseAerialFlashStrike(actor);
+        if (!choice) return;
+        const origin = { x: sourceToken.document.x, y: sourceToken.document.y };
+        await startWarpPathSelection({
+            sourceToken, actionItemId: feat.id, localize: localizeModule, range: AERIAL_FLASH_RANGE,
+            localizationPrefix: "veilDancer.aerialFlash",
+            validateDestination: ({ position }) => validateAerialFlashDestination({ sourceToken, targetToken, position, range: AERIAL_FLASH_RANGE, reach: choice.reach }),
+            onSelected: async ({ destination }) => {
+                const outbound = await runWarpPathDirectTeleport({
+                    sourceToken, destination,
+                    onTeleport: () => executeAuthorityAsGM("teleportAerialFlashOutbound", {
+                        sourceActorUuid: actor.uuid, sourceTokenUuid: sourceToken.document.uuid, targetTokenUuid: targetToken.document.uuid,
+                        sceneUuid: canvas.scene.uuid, actionItemId: feat.id, strikeItemId: choice.itemId, strikeSlug: choice.slug,
+                        mapVariant: choice.map.index, destination,
+                    }, { notify: false }),
+                });
+                if (!outbound?.ok) return ui.notifications.warn(localizeModule("veilDancer.aerialFlash.destinationRejected"));
+                try {
+                    await choice.map.variant.roll({ event: getGuidingShotRollEvent(event), target: targetToken });
+                } catch (error) {
+                    console.error("Oleg's QoL | Aerial Flash Strike failed.", error);
+                    ui.notifications.error(localizeModule("veilDancer.aerialFlash.strikeFailed"));
+                } finally {
+                    const returned = await runWarpPathDirectTeleport({
+                        sourceToken, destination: origin,
+                        onTeleport: () => executeAuthorityAsGM("teleportAerialFlashReturn", {
+                            sourceActorUuid: actor.uuid, sourceTokenUuid: sourceToken.document.uuid, sceneUuid: canvas.scene.uuid,
+                            actionItemId: feat.id, origin,
+                        }, { notify: false }),
+                    });
+                    if (!returned?.ok) ui.notifications.warn(localizeModule("veilDancer.aerialFlash.returnUnavailable"));
+                }
+            },
+        });
+}
+
+function bindAerialFlashNativeUse(sheet, html) {
+    const root = getApplicationElement(html);
+    const actor = sheet?.actor ?? null;
+    if (!root || !hasVeilDancerDedication(actor)) return;
+    for (const button of root.querySelectorAll("button[data-action='use-action']")) {
+        const itemId = button.closest("[data-item-id]")?.dataset.itemId;
+        const feat = itemId ? actor?.items?.get(itemId) : null;
+        if (feat?.type !== "feat" || getItemSlug(feat) !== AERIAL_FLASH_FEAT_SLUG || button.dataset[AERIAL_FLASH_NATIVE_USE_BOUND] === "true") continue;
+        const actionRow = button.closest("[data-item-id]");
+        const actionIcon = actionRow?.closest("[data-group='actions-tabs']")
+            ? actionRow.querySelector("a.icon.item-image > img")
+            : null;
+        actionIcon?.setAttribute("src", PF2E_THREE_ACTIONS_ICON);
+        button.dataset[AERIAL_FLASH_NATIVE_USE_BOUND] = "true";
+        button.addEventListener("click", (event) => {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            const sourceToken = getWarpPathSourceToken(actor);
+            if (!sourceToken) return ui.notifications.warn(localizeModule("veilDancer.aerialFlash.tokenMissing"));
+            const targetState = getAerialFlashTarget();
+            if (!targetState.target) return ui.notifications.warn(localizeModule(`veilDancer.aerialFlash.${targetState.code}`));
+            void runAerialFlashFlow({ actor, sourceToken, targetToken: targetState.target, feat, event });
+        }, { capture: true });
+    }
+}
+function getContingencyLeapFeat(actor) {
+    return actor?.itemTypes?.feat?.find((item) =>
+        item?.type === "feat" && getItemSlug(item) === CONTINGENCY_LEAP_FEAT_SLUG
+    ) ?? null;
+}
+
+function ensureContingencyLeapNativeUse(actor) {
+    const feat = getContingencyLeapFeat(actor);
+    if (!feat || !hasVeilDancerDedication(actor) || feat.system?.selfEffect) return false;
+
+    // PF2e 8.4 exposes the feat's existing Reaction Use control through this
+    // ephemeral presentation marker. Its source action type, frequency, and
+    // image remain untouched.
+    feat.system.selfEffect = { uuid: feat.uuid, name: feat.name };
+    return true;
+}
+
+function bindContingencyLeapNativeUse(sheet, html) {
+    const root = getApplicationElement(html);
+    const actor = sheet?.actor ?? null;
+    const feat = getContingencyLeapFeat(actor);
+    if (!root || !feat || !hasVeilDancerDedication(actor)) return;
+
+    for (const button of root.querySelectorAll("button[data-action='use-action']")) {
+        const itemId = button.closest("[data-item-id]")?.dataset.itemId;
+        if (itemId !== feat.id || button.dataset[CONTINGENCY_LEAP_NATIVE_USE_BOUND] === "true") continue;
+        const actionRow = button.closest("[data-item-id]");
+        const actionIcon = actionRow?.closest("[data-group='actions-tabs']")
+            ? actionRow.querySelector("a.icon.item-image > img")
+            : null;
+        actionIcon?.setAttribute("src", PF2E_REACTION_ICON);
+        button.dataset[CONTINGENCY_LEAP_NATIVE_USE_BOUND] = "true";
+        button.addEventListener("click", (event) => {
+            // Retain PF2e's native Reaction Use control while suppressing its
+            // default self-effect execution. This flow performs only the
+            // chosen direct teleport; the player resolves any RAW checks
+            // afterward with PF2e's normal controls.
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            const sourceToken = getWarpPathSourceToken(actor);
+            if (!sourceToken) {
+                ui.notifications.warn(localizeModule("veilDancer.contingencyLeap.tokenMissing"));
+                return;
+            }
+            void startWarpPathSelection({
+                sourceToken,
+                actionItemId: feat.id,
+                localize: localizeModule,
+                range: WARP_PATH_RANGE,
+                localizationPrefix: "veilDancer.contingencyLeap",
+            });
+        }, { capture: true });
+    }
+}
 function getDartBetweenFeat(actor) {
     return actor?.itemTypes?.feat?.find((item) =>
         item?.type === "feat" && getItemSlug(item) === DART_BETWEEN_FEAT_SLUG
@@ -12609,7 +12928,7 @@ async function openGossamerBladeWeaponSelector({ actor, root }) {
             title: localizeModule("veilDancer.gossamerBlade.title"),
             resizable: false,
         },
-        position: { width: 360, height: "auto" },
+        position: { width: 460, height: "auto" },
         content,
         buttons: [{
             action: "cancel",
@@ -13163,7 +13482,7 @@ function registerRunicEntrySheetHook() {
         void cleanupLegacyByYourNameActions(actor).then((removed) => {
             if (removed) sheet.render(false);
         }).catch((error) => console.error("Oleg's QoL | By Your Name legacy action cleanup failed.", error));
-        if (afterimagePresentationChanged || ensurePartTheVeilNativeUse(actor) || ensureWarpPathNativeUse(actor) || ensureInterstitialEscapeNativeUse(actor) || ensureGossamerBladeNativeUse(actor) || ensureDrawnInVitalInkNativeUse(actor)) {
+        if (afterimagePresentationChanged || ensurePartTheVeilNativeUse(actor) || ensureWarpPathNativeUse(actor) || ensureAerialFlashNativeUse(actor) || ensureHushNativeUse(actor) || ensureContingencyLeapNativeUse(actor) || ensureInterstitialEscapeNativeUse(actor) || ensureGossamerBladeNativeUse(actor) || ensureDrawnInVitalInkNativeUse(actor)) {
             setTimeout(() => sheet.render({ force: true }), 0);
         } else if (ensureOrbitingRunestoneNativeUse(actor)) {
             setTimeout(() => sheet.render({ force: true }), 0);
@@ -13173,6 +13492,9 @@ function registerRunicEntrySheetHook() {
         }
         bindPartTheVeilNativeUse(sheet, html);
         bindWarpPathNativeUse(sheet, html);
+        bindAerialFlashNativeUse(sheet, html);
+        bindHushNativeUse(sheet, html);
+        bindContingencyLeapNativeUse(sheet, html);
         bindDartBetweenNativeUse(sheet, html);
         bindInterstitialEscapeNativeUse(sheet, html);
         bindGossamerBladeNativeUse(sheet, html);
@@ -16034,6 +16356,7 @@ Hooks.once("init", () => {
 
     Hooks.on("renderSettingsConfig", filterDevModeMenuVisibility);
     Hooks.on("createChatMessage", handleAfterimageTeleportMessage);
+    Hooks.on("createChatMessage", handleHushChatMessage);
     Hooks.on("createItem", handleAfterimageOriginalStatusCreated);
     Hooks.on("deleteItem", (item) => { void handleAfterimageLifecycleEffectDeleted(item); });
     Hooks.on("deleteToken", (token) => { void handleAfterimageTokenDeleted(token); });
@@ -16045,6 +16368,7 @@ Hooks.once("init", () => {
     Hooks.on("shutdown", closeAllRunesmithRepertoireApplications);
     Hooks.on("preCreateChatMessage", stampOlegsQolChatLanguage);
     Hooks.on("renderChatMessageHTML", bindEsvadirChatActions);
+    Hooks.on("renderChatMessageHTML", bindHushChatActions);
     Hooks.on("preUpdateActor", captureAppliedDamage);
     Hooks.on("preUpdateActor", capturePartTheVeilExplorationSnapshot);
     Hooks.on("preUpdateItem", replaceBaruielFrightenedReduction);
@@ -16113,6 +16437,7 @@ Hooks.once("init", () => {
         handleSkillNotebookAutomatedLoreDeleted
     );
     Hooks.on("updateCombat", handleGuidingShotCombatUpdate);
+    Hooks.on("updateCombat", handleHushCombatUpdate);
     Hooks.on("updateCombat", handleSharedStratagemCombatUpdate);
     Hooks.on("updateCombat", cleanupExpiredLyskelRegions);
     Hooks.on("updateCombat", handleRovanEntombmentCombatUpdate);
@@ -16128,6 +16453,7 @@ Hooks.once("init", () => {
     Hooks.on("deleteCombat", clearAtrylDazzledAfterCombat);
     Hooks.on("deleteCombat", clearCamonicaStupefiedAfterCombat);
     Hooks.on("deleteCombat", cleanupAfterimagesAfterCombat);
+    Hooks.on("deleteCombat", clearHushTrackersForCombat);
     Hooks.on("createCombatant", handleTracedRuneCombatantUpdate);
     Hooks.on("updateCombatant", handleTracedRuneCombatantUpdate);
     Hooks.on("deleteCombatant", handleTracedRuneCombatantUpdate);

@@ -274,6 +274,26 @@ function measureDistance(sourceToken, destination) {
     return distancePixels > 0 ? Math.hypot(target.x - source.x, target.y - source.y) / distancePixels : Number.NaN;
 }
 
+function measureFootprintDistance(first, second) {
+    const gridSize = Number(canvas?.grid?.size);
+    if (!first || !second || !Number.isFinite(gridSize) || gridSize <= 0) return Number.NaN;
+    const firstPoints = getFootprintPoints(first, gridSize);
+    const secondPoints = getFootprintPoints(second, gridSize);
+    let nearest = Number.POSITIVE_INFINITY;
+    for (const source of firstPoints) {
+        for (const target of secondPoints) {
+            try {
+                const measured = canvas.grid?.measurePath?.([source, target]);
+                const distance = Number(measured?.distance ?? measured?.cost ?? measured?.euclidean);
+                if (Number.isFinite(distance)) nearest = Math.min(nearest, distance);
+            } catch (error) {
+                console.warn("Oleg's QoL | Warp Path footprint measurement failed.", error);
+            }
+        }
+    }
+    return Number.isFinite(nearest) ? nearest : Number.NaN;
+}
+
 export function validateDirectTeleportDestination({ sourceToken, position }) {
     const destination = getTokenRect(sourceToken, { ...sourceToken?.document, ...position });
     if (!sourceToken?.actor || !destination) return { ok: false, code: "invalid-destination" };
@@ -293,6 +313,45 @@ export function validateWarpPathDestination({ sourceToken, position, range = WAR
     if (hasCreatureOccupying(destination, sourceToken)) return { ok: false, code: "occupied", destination };
     if (destinationIntersectsMovementWall(destination)) return { ok: false, code: "inside-wall", destination };
     return { ok: true, destination, distance };
+}
+
+/** Validates a Warp Path-style destination that must also be within a Strike's current reach. */
+export function validateAerialFlashDestination({ sourceToken, targetToken, position, range, reach }) {
+    const base = validateWarpPathDestination({ sourceToken, position, range });
+    if (!base.ok) return base;
+    const target = getTokenRect(targetToken);
+    if (!target || !Number.isFinite(reach) || reach < 0) return { ok: false, code: "invalid-reach", destination: base.destination };
+    const distance = measureFootprintDistance(base.destination, target);
+    if (!Number.isFinite(distance) || distance > reach) {
+        return { ok: false, code: "out-of-reach", destination: base.destination, distance };
+    }
+    return { ...base, reach, targetDistance: distance };
+}
+
+/**
+ * Validates a Warp Path-style destination for a selected prepared Strike.
+ * PF2e applies range-increment penalties itself; this only rejects positions
+ * beyond the system''s six-increment maximum before the teleport is committed.
+ */
+export function validateHushDestination({ sourceToken, targetToken, position, range, strike }) {
+    const base = validateWarpPathDestination({ sourceToken, position, range });
+    if (!base.ok) return base;
+    const target = getTokenRect(targetToken);
+    if (!target || !strike || typeof strike !== "object") return { ok: false, code: "invalid-strike", destination: base.destination };
+    const distance = measureFootprintDistance(base.destination, target);
+    if (!Number.isFinite(distance)) return { ok: false, code: "invalid-target-distance", destination: base.destination };
+    if (strike.isRanged) {
+        const increment = Number(strike.rangeIncrement);
+        if (!Number.isFinite(increment) || increment <= 0 || distance > increment * 6) {
+            return { ok: false, code: "out-of-range", destination: base.destination, distance };
+        }
+        return { ...base, targetDistance: distance, rangeIncrement: increment };
+    }
+    const reach = Number(strike.reach);
+    if (!Number.isFinite(reach) || reach < 0 || distance > reach) {
+        return { ok: false, code: "out-of-reach", destination: base.destination, distance };
+    }
+    return { ...base, targetDistance: distance, reach };
 }
 
 function getCanvasPosition(event) {
@@ -334,9 +393,9 @@ async function restoreSheet(state) {
     }
 }
 /** Reuses Warp Path's visual primitives for a direct selected teleport. */
-export async function runWarpPathDirectTeleport({ sourceToken, destinationToken, onDepartureHidden, onTeleport }) {
+export async function runWarpPathDirectTeleport({ sourceToken, destinationToken, destination, onDepartureHidden, onTeleport }) {
     const start = getTokenCenter(sourceToken);
-    const arrival = getTokenCenter(destinationToken);
+    const arrival = destination ? getTokenCenter(sourceToken, destination) : getTokenCenter(destinationToken);
     const gridSize = Number(canvas?.grid?.size);
     const useVfx = isVfxEnabled() && Boolean(start && arrival && Number.isFinite(gridSize) && gridSize > 0 && typeof globalThis.Sequence === "function");
     const visualState = getTokenVisualState(sourceToken);
@@ -368,6 +427,8 @@ export async function startWarpPathSelection({
     localize,
     range = WARP_PATH_RANGE,
     localizationPrefix = "veilDancer.warpPath",
+    validateDestination = null,
+    onSelected = null,
 }) {
     const view = canvas?.app?.view;
     if (!sourceToken?.actor || typeof actionItemId !== "string" || !actionItemId ||
@@ -405,12 +466,15 @@ export async function startWarpPathSelection({
         if (restore) await restoreSheet(sheetState);
     };
     const cancel = async () => cleanup();
+    const validate = typeof validateDestination === "function"
+        ? validateDestination
+        : ({ position }) => validateWarpPathDestination({ sourceToken, position, range });
     const updatePosition = (event) => {
         const point = getCanvasPosition(event);
         const hoveredCell = point && canvas.grid.getTopLeftPoint(point);
         if (!hoveredCell) return;
         lastPosition = { x: hoveredCell.x, y: hoveredCell.y };
-        lastValidation = validateWarpPathDestination({ sourceToken, position: lastPosition, range });
+        lastValidation = validate({ sourceToken, position: lastPosition, range });
         drawIndicator(graphics, lastValidation.destination ?? getTokenRect(sourceToken, { ...sourceToken.document, ...lastPosition }), lastValidation.ok);
     };
     const onMove = (event) => updatePosition(event);
@@ -428,6 +492,16 @@ export async function startWarpPathSelection({
         if (!lastValidation?.ok || !lastPosition || closed || confirming) return;
         confirming = true;
         const destination = { x: lastPosition.x, y: lastPosition.y };
+        if (typeof onSelected === "function") {
+            try {
+                await cleanup();
+                await onSelected({ destination, validation: lastValidation });
+            } catch (error) {
+                console.error("Oleg's QoL | Warp Path destination handling failed.", error);
+                ui.notifications.warn(localize(`${localizationPrefix}.destinationRejected`));
+            }
+            return;
+        }
         const start = getTokenCenter(sourceToken);
         const arrival = getRectCenter(getTokenRect(sourceToken, { ...sourceToken.document, ...destination }));
         const gridSize = Number(canvas?.grid?.size);

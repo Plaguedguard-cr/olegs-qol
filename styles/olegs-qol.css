@@ -11,6 +11,26 @@
     width: 100%;
 }
 
+/* Keep Aerial Flash field labels on one line while leaving the select controls usable. */
+.olegs-qol-aerial-flash-selector .form-group,
+.olegs-qol-hush-selector .form-group {
+    display: grid;
+    grid-template-columns: 8.5rem minmax(0, 1fr);
+    align-items: center;
+    gap: 0.5rem;
+    margin: 0.5rem 0;
+}
+
+.olegs-qol-aerial-flash-selector .form-group > label,
+.olegs-qol-hush-selector .form-group > label {
+    white-space: nowrap;
+}
+
+.olegs-qol-aerial-flash-selector .form-group > select,
+.olegs-qol-hush-selector .form-group > select {
+    width: 100%;
+    min-width: 0;
+}
 .olegs-qol-quick-damage .window-content {
     overflow-x: hidden;
 }
@@ -2649,4 +2669,61 @@
 
 .olegs-qol-afterimage-control-icon {
     line-height: 1;
+}
+/* Hush save cards use dedicated outcome rows so Foundry's dl/dt styling
+   cannot add shadows or override their degree-of-success colors. */
+.olegs-qol-hush-card__title {
+    margin: 0;
+    font-size: 1.4rem;
+    line-height: 1.1;
+}
+
+.olegs-qol-hush-card__divider {
+    height: 0;
+    margin: 0.45rem 0;
+    border-top: 1px solid color-mix(in srgb, var(--color-border-light-2, #7a7971) 70%, transparent);
+}
+
+.olegs-qol-hush-card__outcomes {
+    display: grid;
+}
+
+.olegs-qol-hush-card__outcome {
+    margin: 0;
+    padding: 0.4rem 0;
+    border: 0;
+    box-shadow: none;
+    text-shadow: none !important;
+}
+
+.olegs-qol-hush-card__outcome + .olegs-qol-hush-card__outcome {
+    border-top: 1px solid color-mix(in srgb, var(--color-border-light-2, #7a7971) 70%, transparent);
+}
+
+.olegs-qol-hush-card__outcome h3 {
+    margin: 0;
+    color: inherit;
+    font-family: var(--font-primary, sans-serif);
+    font-size: 1rem;
+    font-weight: 700;
+    font-style: normal;
+    line-height: 1.2;
+    text-shadow: none !important;
+}
+
+.olegs-qol-hush-card__outcome p {
+    margin: 0.2rem 0 0;
+    text-shadow: none !important;
+}
+
+.olegs-qol-hush-card__outcome--success h3 {
+    color: #1769aa;
+}
+
+.olegs-qol-hush-card__outcome--failure h3 {
+    color: #d86f00;
+}
+
+.olegs-qol-hush-card__outcome--critical-failure h3 {
+    color: #e00000;
 }
