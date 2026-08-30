@@ -1008,11 +1008,9 @@ const BLOODSPRAY_SPELL_SLUGS = [
 ];
 const MACRO_NAME = "Oleg's QoL — Bloodspray Curse";
 const WHISPERS_FEATURE_ID = "whispers-of-weakness";
-const WHISPERS_MACRO_NAME = "Whispers of Weakness";
-const LEGACY_WHISPERS_MACRO_NAME = "Oleg's QoL — Whispers of Weakness";
+const WHISPERS_NATIVE_USE_BOUND = "whispersOfWeaknessNativeUseBound";
 const MACRO_PACK_NAME = "macros";
 const MACRO_PACK_ID = `${MODULE_ID}.${MACRO_PACK_NAME}`;
-const WHISPERS_MACRO_ID = "WhsprWeakMacro01";
 const SKILL_NOTEBOOK_MACRO_NAME = "Skill Notebook";
 const SKILL_NOTEBOOK_MACRO_ID = "SkillNoteMacro01";
 const SKILL_NOTEBOOK_ICON =
@@ -1073,13 +1071,12 @@ const SKILL_NOTEBOOK_VALUE_RANKS = Object.freeze(
     )
 );
 const ORACULAR_FEATURE_ID = "oracular-warning";
-const ORACULAR_MACRO_NAME = "Oracular Warning";
-const ORACULAR_MACRO_ID = "OraclWarnMacro01";
+const ORACULAR_NATIVE_USE_BOUND = "oracularWarningNativeUseBound";
 const ORACULAR_FEAT_NAMES = ["Oracular Warning"];
 const ORACULAR_FEAT_SLUGS = ["oracular-warning"];
 const ORACULAR_EFFECT_NAMES = ["Effect: Oracular Warning", "Oracular Warning"];
 const ORACULAR_EFFECT_SLUGS = ["effect-oracular-warning", "oracular-warning"];
-const ORACULAR_ICON = `modules/${MODULE_ID}/assets/oracular-warning.png`;
+const ORACULAR_EFFECT_ICON = `modules/${MODULE_ID}/assets/oracular-warning.png`;
 const GUIDING_SHOT_FEATURE_ID = "guiding-shot";
 const GUIDING_SHOT_FEAT_SLUG = "guiding-shot";
 const GUIDING_SHOT_MACRO_NAME = "Guiding Shot";
@@ -1159,9 +1156,7 @@ const WHISPERS_EFFECT_SLUGS = ["effect-whispers-of-weakness", "whispers-of-weakn
 const CURSEBOUND_NAMES = ["Cursebound", "Effect: Cursebound"];
 const CURSEBOUND_SLUGS = ["cursebound", "effect-cursebound"];
 const WHISPERS_IMMUNITY_SLUG = "whispers-of-weakness-immunity";
-const WHISPERS_ICON = `modules/${MODULE_ID}/assets/whispers-of-weakness.svg`;
-const WHISPERS_MACRO_ICON =
-    `modules/${MODULE_ID}/assets/whispers-of-weakness.png`;
+const WHISPERS_EFFECT_ICON = `modules/${MODULE_ID}/assets/whispers-of-weakness.png`;
 const WHISPERS_VFX_PATH = "assets/vfx/whispers-of-weakness/wow-marker.webm";
 const EFFECT_PACK_NAME = "effects";
 const EFFECT_PACK_ID = `${MODULE_ID}.${EFFECT_PACK_NAME}`;
@@ -13428,6 +13423,83 @@ async function handleOwnedCheckResultRerollMessage(message, _options, eventUserI
     }
 }
 
+function getWhispersOfWeaknessNativeUseItem(sheet, button) {
+    if (button?.dataset.action !== "use-action") return null;
+    const itemId = button.closest("[data-item-id]")?.dataset.itemId;
+    const item = itemId ? sheet?.actor?.items?.get(itemId) : null;
+    return ["action", "feat"].includes(item?.type) && getItemSlug(item) === WHISPERS_FEATURE_ID
+        ? item
+        : null;
+}
+
+function ensureWhispersOfWeaknessNativeUse(actor) {
+    const action = findActorItemBySlug(actor, WHISPERS_FEATURE_ID, ["action", "feat"]);
+    if (!action || action.system?.selfEffect) return false;
+
+    // The marker exposes PF2e's existing Use control. The capture handler
+    // below owns the target-dependent workflow and prevents self-application.
+    action.system.selfEffect = { uuid: action.uuid, name: action.name };
+    return true;
+}
+
+function bindWhispersOfWeaknessNativeUse(sheet, html) {
+    const root = getApplicationElement(html);
+    if (!root) return;
+
+    for (const button of root.querySelectorAll("button[data-action='use-action']")) {
+        const action = getWhispersOfWeaknessNativeUseItem(sheet, button);
+        if (!action || button.dataset[WHISPERS_NATIVE_USE_BOUND] === "true") continue;
+        button.dataset[WHISPERS_NATIVE_USE_BOUND] = "true";
+        button.addEventListener("click", (event) => {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            void runWhispersOfWeakness({ actionItem: action });
+        }, { capture: true });
+    }
+}
+
+function getOracularWarningNativeUseItem(sheet, button) {
+    if (button?.dataset.action !== "use-action") return null;
+    const itemId = button.closest("[data-item-id]")?.dataset.itemId;
+    const item = itemId ? sheet?.actor?.items?.get(itemId) : null;
+    return ["action", "feat"].includes(item?.type) && getItemSlug(item) === ORACULAR_FEATURE_ID
+        ? item
+        : null;
+}
+
+function ensureOracularWarningNativeUse(actor) {
+    const action = findActorItemBySlug(actor, ORACULAR_FEATURE_ID, ["action", "feat"]);
+    if (!action || action.system?.selfEffect) return false;
+
+    // The marker exposes PF2e's existing Use control. The capture handler
+    // below owns the recipient-dependent workflow and prevents self-application.
+    action.system.selfEffect = { uuid: action.uuid, name: action.name };
+    return true;
+}
+
+function bindOracularWarningNativeUse(sheet, html) {
+    const root = getApplicationElement(html);
+    if (!root) return;
+
+    for (const button of root.querySelectorAll("button[data-action='use-action']")) {
+        const action = getOracularWarningNativeUseItem(sheet, button);
+        if (!action) continue;
+
+        const actionRow = button.closest("[data-item-id]");
+        const actionIcon = actionRow?.closest("[data-group='actions-tabs']")
+            ? actionRow.querySelector("a.icon.item-image > img")
+            : null;
+        actionIcon?.setAttribute("src", PF2E_FREE_ACTION_ICON);
+
+        if (button.dataset[ORACULAR_NATIVE_USE_BOUND] === "true") continue;
+        button.dataset[ORACULAR_NATIVE_USE_BOUND] = "true";
+        button.addEventListener("click", (event) => {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            void runOracularWarning({ actionItem: action });
+        }, { capture: true });
+    }
+}
 function getByYourNameNativeUseItem(sheet, button) {
     if (button?.dataset.action !== "use-action") return null;
     const itemId = button.closest("[data-item-id]")?.dataset.itemId;
@@ -13482,7 +13554,7 @@ function registerRunicEntrySheetHook() {
         void cleanupLegacyByYourNameActions(actor).then((removed) => {
             if (removed) sheet.render(false);
         }).catch((error) => console.error("Oleg's QoL | By Your Name legacy action cleanup failed.", error));
-        if (afterimagePresentationChanged || ensurePartTheVeilNativeUse(actor) || ensureWarpPathNativeUse(actor) || ensureAerialFlashNativeUse(actor) || ensureHushNativeUse(actor) || ensureContingencyLeapNativeUse(actor) || ensureInterstitialEscapeNativeUse(actor) || ensureGossamerBladeNativeUse(actor) || ensureDrawnInVitalInkNativeUse(actor)) {
+        if (afterimagePresentationChanged || ensurePartTheVeilNativeUse(actor) || ensureWarpPathNativeUse(actor) || ensureAerialFlashNativeUse(actor) || ensureHushNativeUse(actor) || ensureContingencyLeapNativeUse(actor) || ensureInterstitialEscapeNativeUse(actor) || ensureGossamerBladeNativeUse(actor) || ensureDrawnInVitalInkNativeUse(actor) || ensureWhispersOfWeaknessNativeUse(actor) || ensureOracularWarningNativeUse(actor)) {
             setTimeout(() => sheet.render({ force: true }), 0);
         } else if (ensureOrbitingRunestoneNativeUse(actor)) {
             setTimeout(() => sheet.render({ force: true }), 0);
@@ -13498,6 +13570,8 @@ function registerRunicEntrySheetHook() {
         bindDartBetweenNativeUse(sheet, html);
         bindInterstitialEscapeNativeUse(sheet, html);
         bindGossamerBladeNativeUse(sheet, html);
+        bindWhispersOfWeaknessNativeUse(sheet, html);
+        bindOracularWarningNativeUse(sheet, html);
         bindByYourNameNativeUse(sheet, html);
         return injectRunicEntry(sheet, html, hookName).catch((error) => {
             debugRunicEntryError("Runic Entry render callback failed.", error, {
@@ -16528,8 +16602,6 @@ Hooks.once("ready", async () => {
             createBloodsprayEffect,
             removeBloodsprayCurse,
             diagnoseBloodsprayCurse,
-            useWhispersOfWeakness,
-            useOracularWarning,
             useGuidingShot,
             openCombatActions,
             openSkillNotebook,
@@ -16542,8 +16614,7 @@ Hooks.once("ready", async () => {
         };
     }
 
-    // Macro restoration is independent of automation wrappers. Keep the
-    // standalone utility available even if an unrelated PF2e wrapper fails.
+    // Macro restoration remains independent of the native Action Item workflows.
     if (game.user.isGM && (!game.users.activeGM || game.users.activeGM === game.user)) {
         await ensureMacroCompendium();
     }
@@ -16554,7 +16625,7 @@ Hooks.once("ready", async () => {
     if (game.user.isGM && (!game.users.activeGM || game.users.activeGM === game.user)) {
         await ensureEffectCompendium();
         await removeLegacyMacro();
-        await removeLegacyWhispersWorldMacro();
+        await removeMigratedWhispersAndOracularMacros();
         await rebuildGuidingShotActivationRegistry();
         await rebuildSharedStratagemActivationRegistry();
         if (isRunesmithChangesEnabled()) {
@@ -22764,9 +22835,9 @@ function isPartyAllianceActor(actor) {
 }
 
 /**
- * Основная команда макроса Oracular Warning.
+ * Runs Oracular Warning from its native PF2e Use control.
  */
-async function useOracularWarning() {
+async function runOracularWarning({ actionItem = null } = {}) {
     const controlled = Array.from(canvas?.tokens?.controlled ?? []);
 
     if (controlled.length !== 1) {
@@ -22787,6 +22858,16 @@ async function useOracularWarning() {
         return;
     }
 
+    if (
+        actionItem?.parent !== sourceActor ||
+        !["action", "feat"].includes(actionItem.type) ||
+        getItemSlug(actionItem) !== ORACULAR_FEATURE_ID
+    ) {
+        ui.notifications.warn(
+            localizeModule("oracular.featMissing", { actor: sourceActor.name })
+        );
+        return;
+    }
     if (!userOwnsActor(sourceActor, game.user)) {
         ui.notifications.warn(
             localizeModule("oracular.noPermission", {
@@ -22855,6 +22936,7 @@ async function useOracularWarning() {
     const payload = {
         requestId,
         sourceTokenUuid: sourceToken.uuid,
+        actionItemId: actionItem.id,
         recipientTokenUuids,
         language: getModuleLanguage(),
     };
@@ -22938,6 +23020,7 @@ async function applyOracularWarningApplication({
     requestId,
     requestingUserId,
     sourceTokenUuid,
+    actionItemId,
     language,
 }) {
     language = normalizeModuleLanguage(language);
@@ -22969,7 +23052,11 @@ async function applyOracularWarningApplication({
     }
 
     const oracularFeat = findOracularWarningFeat(sourceActor);
-    if (!oracularFeat) {
+    if (
+        !oracularFeat ||
+        oracularFeat.id !== actionItemId ||
+        !["action", "feat"].includes(oracularFeat.type)
+    ) {
         return {
             ok: false,
             message: localizeModule(
@@ -23087,6 +23174,7 @@ async function applyOracularWarningApplication({
         curseboundTransaction = await increaseCursebound({
             actor: sourceActor,
             template: curseboundTemplate,
+            img: ORACULAR_EFFECT_ICON,
         });
 
         for (const transaction of effectTransactions) {
@@ -23165,6 +23253,7 @@ async function applyOracularEffectToActor({
     });
 
     const source = template.toObject();
+    source.img = ORACULAR_EFFECT_ICON;
     delete source._id;
 
     source._stats = {
@@ -23286,9 +23375,9 @@ async function postOracularWarningChat({
 }
 
 /**
- * Основная команда макроса Whispers of Weakness.
+ * Runs Whispers of Weakness from its native PF2e Use control.
  */
-async function useWhispersOfWeakness() {
+async function runWhispersOfWeakness({ actionItem = null } = {}) {
     const controlled = Array.from(canvas?.tokens?.controlled ?? []);
     const targets = Array.from(game.user.targets ?? []);
 
@@ -23320,6 +23409,16 @@ async function useWhispersOfWeakness() {
         return;
     }
 
+    if (
+        actionItem?.parent !== sourceActor ||
+        !["action", "feat"].includes(actionItem.type) ||
+        getItemSlug(actionItem) !== WHISPERS_FEATURE_ID
+    ) {
+        ui.notifications.warn(
+            localizeModule("whispers.featMissing", { actor: sourceActor.name })
+        );
+        return;
+    }
     if (!userOwnsActor(sourceActor, game.user)) {
         ui.notifications.warn(
             localizeModule("whispers.noPermission", {
@@ -23413,6 +23512,7 @@ async function useWhispersOfWeakness() {
             requestId,
             sourceTokenUuid: sourceToken.uuid,
             targetTokenUuid: targetToken.uuid,
+            actionItemId: actionItem.id,
         }
     );
 
@@ -23450,6 +23550,7 @@ async function useWhispersOfWeakness() {
         curseboundTransaction = await increaseCursebound({
             actor: sourceActor,
             template: curseboundTemplate,
+            img: WHISPERS_EFFECT_ICON,
         });
 
         await finalizeWhispersEffectTransaction(whispersTransaction);
@@ -23509,6 +23610,7 @@ async function prepareWhispersTargetApplication({
     requestingUserId,
     sourceTokenUuid,
     targetTokenUuid,
+    actionItemId,
     language,
 }) {
     language = normalizeModuleLanguage(language);
@@ -23549,7 +23651,12 @@ async function prepareWhispersTargetApplication({
         };
     }
 
-    if (!hasWhispersOfWeaknessFeat(sourceActor)) {
+    const whispersAction = sourceActor.items.get(actionItemId);
+    if (
+        !["action", "feat"].includes(whispersAction?.type) ||
+        getItemSlug(whispersAction) !== WHISPERS_FEATURE_ID ||
+        !hasWhispersOfWeaknessFeat(sourceActor)
+    ) {
         return {
             ok: false,
             code: "feat-missing",
@@ -23745,7 +23852,7 @@ function createWhispersImmunitySource({
     return {
         name: localizeModule("whispers.immunityName", {}, language),
         type: "effect",
-        img: WHISPERS_ICON,
+        img: WHISPERS_EFFECT_ICON,
         system: {
             description: {
                 value: localizeModule(
@@ -23816,6 +23923,7 @@ async function applyWhispersEffectToSource({
     });
 
     const source = template.toObject();
+    source.img = WHISPERS_EFFECT_ICON;
     delete source._id;
 
     source._stats = {
@@ -23875,7 +23983,7 @@ async function rollbackWhispersEffectTransaction(transaction) {
 /**
  * Повышает штатный Cursebound на одну ступень либо создаёт его со значением 1.
  */
-async function increaseCursebound({ actor, template }) {
+async function increaseCursebound({ actor, template, img = null }) {
     const status = getCurseboundStatus(actor);
     const existing = status.item;
     const maximum = status.maximum;
@@ -23904,6 +24012,7 @@ async function increaseCursebound({ actor, template }) {
     }
 
     const source = template.toObject();
+    if (img) source.img = img;
     delete source._id;
 
     source._stats = {
@@ -24305,8 +24414,6 @@ async function ensureMacroCompendium() {
     }
 
     const sources = [
-        getWhispersMacroSource(),
-        getOracularMacroSource(),
         getGuidingShotMacroSource(),
         getCombatActionsMacroSource(),
         getSkillNotebookMacroSource(),
@@ -24324,11 +24431,7 @@ async function ensureMacroCompendium() {
 
     // Stable IDs identify module-owned Macro documents. This deliberately
     // changes only the requested image field, preserving all other data.
-    const iconSources = [
-        getWhispersMacroSource(),
-        getOracularMacroSource(),
-        getQuickDamageMacroSource(),
-    ];
+    const iconSources = [getQuickDamageMacroSource()];
     const iconUpdates = [];
     for (const source of iconSources) {
         const macro = await pack.getDocument(source._id);
@@ -24375,38 +24478,6 @@ async function ensureMacroCompendium() {
             await pack.configure({ locked: true });
         }
     }
-}
-
-function getWhispersMacroSource() {
-    return {
-        _id: WHISPERS_MACRO_ID,
-        name: WHISPERS_MACRO_NAME,
-        type: "script",
-        img: WHISPERS_MACRO_ICON,
-        command:
-            `game.modules.get("${MODULE_ID}")?.api?.useWhispersOfWeakness();`,
-        scope: "global",
-        ownership: {
-            default: CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER,
-        },
-        flags: {},
-    };
-}
-
-function getOracularMacroSource() {
-    return {
-        _id: ORACULAR_MACRO_ID,
-        name: ORACULAR_MACRO_NAME,
-        type: "script",
-        img: ORACULAR_ICON,
-        command:
-            `game.modules.get("${MODULE_ID}")?.api?.useOracularWarning();`,
-        scope: "global",
-        ownership: {
-            default: CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER,
-        },
-        flags: {},
-    };
 }
 
 function getGuidingShotMacroSource() {
@@ -24474,30 +24545,57 @@ function getSkillNotebookAutomatedMacroSource() {
 }
 
 /**
- * Удаляет только автоматически созданный мировой макрос прошлой сборки.
- * Импортированные игроками копии с новым названием не затрагиваются.
+ * Removes module-owned legacy Whispers and Oracular Macro documents.
  */
-async function removeLegacyWhispersWorldMacro() {
-    const generatedCommand =
-        `game.modules.get("${MODULE_ID}")?.api?.useWhispersOfWeakness();`;
+async function removeMigratedWhispersAndOracularMacros() {
+    const legacyMacros = [
+        {
+            id: "WhsprWeakMacro01",
+            name: "Whispers of Weakness",
+            command: `game.modules.get("${MODULE_ID}")?.api?.useWhispersOfWeakness();`,
+        },
+        {
+            id: "OraclWarnMacro01",
+            name: "Oracular Warning",
+            command: `game.modules.get("${MODULE_ID}")?.api?.useOracularWarning();`,
+        },
+        {
+            name: "Oleg's QoL — Whispers of Weakness",
+            command: `game.modules.get("${MODULE_ID}")?.api?.useWhispersOfWeakness();`,
+        },
+    ];
+    const pack = game.packs.get(MACRO_PACK_ID);
 
-    const macros = game.macros.filter((macro) => {
-        if (macro.type !== "script") return false;
+    if (pack) {
+        const index = await pack.getIndex();
+        const documentIds = index
+            .filter((entry) => legacyMacros.some((legacy) =>
+                entry._id === legacy.id || entry.name === legacy.name
+            ))
+            .map((entry) => entry._id);
+        const documents = (await Promise.all(
+            documentIds.map((id) => pack.getDocument(id))
+        )).filter(Boolean);
 
-        return (
-            macro.name === LEGACY_WHISPERS_MACRO_NAME &&
-            String(macro.command ?? "").trim() === generatedCommand
-        );
-    });
-
-    for (const macro of macros) {
-        await macro.delete();
-        console.info(
-            `${MODULE_TITLE} | Удалён устаревший мировой макрос «${macro.name}».`
-        );
+        if (documents.length > 0) {
+            const wasLocked = pack.locked;
+            try {
+                if (wasLocked) await pack.configure({ locked: false });
+                for (const document of documents) await document.delete();
+                await pack.getIndex();
+            } finally {
+                if (wasLocked && !pack.locked) await pack.configure({ locked: true });
+            }
+        }
     }
-}
 
+    const worldMacros = game.macros.filter((macro) => legacyMacros.some((legacy) =>
+        macro.type === "script" &&
+        macro.name === legacy.name &&
+        String(macro.command ?? "").trim() === legacy.command
+    ));
+    for (const macro of worldMacros) await macro.delete();
+}
 function stampOlegsQolChatLanguage(message, _data, _options, userId) {
     if (userId !== game.user.id) return;
 
