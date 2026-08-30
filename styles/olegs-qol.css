@@ -2727,3 +2727,47 @@
 .olegs-qol-hush-card__outcome--critical-failure h3 {
     color: #e00000;
 }
+/* Read-only module diagnostics. Keep status colors local to this window. */
+.olegs-qol-diagnostics .olegs-qol-diagnostics__content { display: grid; gap: 0.7rem; }
+.olegs-qol-diagnostics .olegs-qol-diagnostics__environment { padding: 0.55rem 0.65rem; border: 1px solid var(--color-border-light-2, #999); border-radius: 4px; background: color-mix(in srgb, var(--color-bg-option, #fff) 86%, #5b8ecb); }
+.olegs-qol-diagnostics .olegs-qol-diagnostics__environment dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.3rem 1rem; margin: 0; }
+.olegs-qol-diagnostics .olegs-qol-diagnostics__environment dl > div { display: flex; justify-content: space-between; gap: 0.5rem; }
+.olegs-qol-diagnostics .olegs-qol-diagnostics__environment dt { font-weight: 600; }
+.olegs-qol-diagnostics .olegs-qol-diagnostics__environment dd { margin: 0; }
+.olegs-qol-diagnostics .is-ok { color: #1769aa; }
+.olegs-qol-diagnostics .is-warning { color: #b35c00; }
+.olegs-qol-diagnostics .olegs-qol-diagnostics__group h2 { margin: 0 0 0.35rem; font-size: 1.05rem; }
+.olegs-qol-diagnostics .olegs-qol-diagnostics__issue { padding: 0.5rem 0.65rem; border-left: 4px solid #1769aa; background: color-mix(in srgb, var(--color-bg-option, #fff) 92%, #1769aa); }
+.olegs-qol-diagnostics .olegs-qol-diagnostics__issue + .olegs-qol-diagnostics__issue { margin-top: 0.35rem; }
+.olegs-qol-diagnostics .olegs-qol-diagnostics__issue--Warning { border-left-color: #b35c00; background: color-mix(in srgb, var(--color-bg-option, #fff) 92%, #b35c00); }
+.olegs-qol-diagnostics .olegs-qol-diagnostics__issue--Broken { border-left-color: #a32626; background: color-mix(in srgb, var(--color-bg-option, #fff) 92%, #a32626); }
+.olegs-qol-diagnostics .olegs-qol-diagnostics__issue header { display: flex; align-items: baseline; justify-content: space-between; gap: 0.6rem; }
+.olegs-qol-diagnostics .olegs-qol-diagnostics__issue--Warning strong { color: #b35c00; }
+.olegs-qol-diagnostics .olegs-qol-diagnostics__issue--Broken strong { color: #a32626; }
+.olegs-qol-diagnostics .olegs-qol-diagnostics__issue p, .olegs-qol-diagnostics .olegs-qol-diagnostics__issue ul { margin: 0.35rem 0 0; }
+.olegs-qol-diagnostics .olegs-qol-diagnostics__issue code { font-size: 0.8em; overflow-wrap: anywhere; }
+.olegs-qol-diagnostics .olegs-qol-diagnostics__empty { margin: 0.4rem 0; text-align: center; }
+.olegs-qol-diagnostics .olegs-qol-diagnostics__actions { display: grid; grid-template-columns: 1fr 1fr; gap: 0.45rem; }
+.olegs-qol-diagnostics .olegs-qol-diagnostics__actions button { width: 100%; }
+@container (max-width: 32rem) { .olegs-qol-diagnostics .olegs-qol-diagnostics__environment dl { grid-template-columns: 1fr; } }
+
+/* Foundry's window text shadow is suited to dark panels, but reduces
+   contrast on the Diagnostics environment surface. */
+.olegs-qol-diagnostics .olegs-qol-diagnostics__environment,
+.olegs-qol-diagnostics .olegs-qol-diagnostics__environment dt,
+.olegs-qol-diagnostics .olegs-qol-diagnostics__environment dd {
+    color: #24211f;
+    text-shadow: none;
+}
+
+.olegs-qol-diagnostics .olegs-qol-diagnostics__environment dt {
+    font-weight: 700;
+}
+
+.olegs-qol-diagnostics .olegs-qol-diagnostics__environment dd.is-ok {
+    color: #0c5fa8;
+}
+
+.olegs-qol-diagnostics .olegs-qol-diagnostics__environment dd.is-warning {
+    color: #8a3d00;
+}

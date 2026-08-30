@@ -1,0 +1,17 @@
+<section class="olegs-qol-diagnostics__content">
+  <section class="olegs-qol-diagnostics__environment"><dl>
+    <div><dt>{{i18n.module}}</dt><dd>{{environment.moduleVersion}}</dd></div>
+    <div><dt>{{i18n.foundry}}</dt><dd>{{environment.foundryVersion}}</dd></div>
+    <div><dt>{{i18n.pf2e}}</dt><dd>{{environment.pf2eVersion}}</dd></div>
+    <div><dt>{{i18n.socketLib}}</dt><dd class="{{#if environment.socketLib}}is-ok{{else}}is-warning{{/if}}">{{#if environment.socketLib}}{{i18n.ok}} — {{i18n.active}}{{else}}{{i18n.warning}} — {{i18n.missing}}{{/if}}</dd></div>
+    <div><dt>{{i18n.sequencer}}</dt><dd class="{{#if environment.sequencer}}is-ok{{else}}is-warning{{/if}}">{{#if environment.sequencer}}{{i18n.ok}} — {{i18n.active}}{{else}}{{i18n.warning}} — {{i18n.missing}}{{/if}}</dd></div>
+    <div><dt>{{i18n.activeGm}}</dt><dd class="{{#if environment.activeGM}}is-ok{{else}}is-warning{{/if}}">{{#if environment.activeGM}}{{i18n.ok}} — {{i18n.yes}}{{else}}{{i18n.warning}} — {{i18n.no}}{{/if}}</dd></div>
+  </dl></section>
+  {{#if scanning}}<p class="olegs-qol-diagnostics__empty">{{i18n.scanning}}</p>
+  {{else if hasIssues}}
+    {{#each groups}}<section class="olegs-qol-diagnostics__group"><h2>{{feature}}</h2>
+      {{#each entries}}<article class="olegs-qol-diagnostics__issue olegs-qol-diagnostics__issue--{{severity}}"><header><strong>{{severity}}</strong><code>{{id}}</code></header><p>{{message}}</p>{{#if details}}<ul>{{#each details}}<li>{{this}}</li>{{/each}}</ul>{{/if}}</article>{{/each}}
+    </section>{{/each}}
+  {{else}}<p class="olegs-qol-diagnostics__empty is-ok">{{i18n.ok}} — {{i18n.noIssues}}</p>{{/if}}
+  <footer class="olegs-qol-diagnostics__actions"><button type="button" class="blue" data-diagnostics-scan {{#if scanning}}disabled{{/if}}><i class="fa-solid fa-rotate" aria-hidden="true"></i> {{i18n.scanAgain}}</button><button type="button" class="blue" data-diagnostics-copy {{#if scanning}}disabled{{/if}}><i class="fa-solid fa-copy" aria-hidden="true"></i> {{i18n.copyReport}}</button></footer>
+</section>

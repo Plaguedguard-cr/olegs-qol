@@ -17,6 +17,10 @@
       "name": "Включить VFX",
       "hint": "Включает визуальные эффекты способностей и автоматизаций Oleg’s QoL."
     },
+    "diagnostics": {
+      "name": "Диагностика",
+      "hint": "Диагностика состояний Oleg's QoL и зависимостей только для чтения."
+    },
     "devMode": {
       "menuLabel": "Dev mode настройки",
       "menuHint": "Настройки автоматизаций и режимов тестирования.",
@@ -43,6 +47,14 @@
       "saved": "Настройки сохранены.",
       "denied": "Dev Mode доступен только пользователю с ролью Gamemaster."
     }
+  },
+  "diagnostics": {
+    "title": "Диагностика Oleg's QoL",
+    "active": "активен", "missing": "отсутствует", "yes": "да", "no": "нет", "unknown": "неизвестно", "ok": "OK", "warning": "Предупреждение",
+    "scanAgain": "Сканировать снова", "copyReport": "Копировать отчёт диагностики", "reportCopied": "Отчёт диагностики скопирован.", "copyFailed": "Не удалось скопировать отчёт диагностики.", "noIssues": "Проблем состояний Oleg's QoL не найдено.", "scanning": "Сканирование…",
+    "environment": { "module": "Oleg's QoL", "foundry": "Foundry", "pf2e": "PF2e", "socketLib": "SocketLib", "sequencer": "Sequencer", "activeGm": "Активный GM" },
+    "detail": { "actor": "Актёр: {name}", "actorGm": "Актёр: {name} ({uuid})", "scene": "Сцена: {name}", "sceneGm": "Сцена: {name} ({uuid})", "token": "Токен: {name}", "document": "Документ: {uuid}", "application": "Применение: {id} ({placement})" },
+    "issues": { "afterimageMissingOwner": "Этот Afterimage ссылается на больше не существующего владельца-Актёра.", "afterimageMissingLifecycle": "У этого Afterimage нет соответствующего lifecycle Effect модуля.", "afterimageMissingToken": "Этот lifecycle Effect модуля ссылается на больше не существующий Token Afterimage.", "partTheVeilInvalidOwner": "У этого Effect Part the Veil несогласованная module-ссылка владельца.", "partTheVeilMissingConcealed": "У этого Effect Part the Veil нет выданного им состояния Concealed.", "hushImmunityMissingSource": "Этот Effect Hush Immunity ссылается на больше не существующего Актёра-источника.", "hushStaleTracker": "Всё ещё присутствует устаревший локальный transient tracker Hush.", "runesmithMissingBearer": "Это применение Runesmith ссылается на больше не существующего Актёра-носителя.", "runesmithMissingBearerToken": "Это применение Runesmith ссылается на больше не существующий Token-носитель.", "runesmithMissingTarget": "Это применение Runesmith ссылается на больше не существующий Item или Document цели.", "runesmithMissingRegion": "Это применение Runesmith ссылается на больше не существующий Region.", "runesmithOrphanEffect": "Этот Effect Runesmith модуля ссылается на больше не существующее применение.", "checkUnavailable": "Проверка диагностики {feature} недоступна.", "activeGmMissing": "Нет подключённого активного GM; автоматизации, требующие GM, недоступны." }
   },
   "common": {
     "dialogUnavailable": "Класс диалога Foundry не найден.",

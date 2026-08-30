@@ -507,4 +507,12 @@ export function clearHushTrackersForCombat(combat) {
     for (const [attackMessageId, tracker] of strikeTrackers) if (tracker.combat?.combatId === combat?.id) strikeTrackers.delete(attackMessageId);
 }
 
+/** Read-only view for Diagnostics. It intentionally does not purge trackers. */
+export function getHushTransientDiagnostics() {
+    return [
+        ...[...pendingActivations.values()].filter((entry) => !trackerStillCurrent(entry)),
+        ...[...strikeTrackers.values()].filter((entry) => !trackerStillCurrent(entry)),
+    ].map(({ sourceActorUuid }) => ({ sourceActorUuid }));
+}
+
 export { teleportHushAuthority, resolveHushSaveAuthority };

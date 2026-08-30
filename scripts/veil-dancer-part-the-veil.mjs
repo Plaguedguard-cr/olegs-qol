@@ -15,3 +15,11 @@ export function getPartTheVeilEffects(actor) {
         effect.flags?.[MODULE_ID]?.[PART_THE_VEIL_EFFECT_FLAG]?.actorUuid === actor?.uuid
     );
 }
+/** The module Effect is the authoritative granter for its Concealed child. */
+export function getPartTheVeilConcealed(effect) {
+    const actor = effect?.actor;
+    return [...(actor?.items ?? [])].find((item) =>
+        item?.type === "condition" && getItemSlug(item) === "concealed" &&
+        item.flags?.pf2e?.grantedBy?.id === effect.id
+    ) ?? null;
+}

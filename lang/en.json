@@ -17,6 +17,10 @@
       "name": "Enable VFX",
       "hint": "Enables visual effects used by Oleg's QoL abilities and automations."
     },
+    "diagnostics": {
+      "name": "Diagnostics",
+      "hint": "Read-only diagnostics for Oleg's QoL module state and dependencies."
+    },
     "devMode": {
       "menuLabel": "Dev Mode Settings",
       "menuHint": "Automation and testing mode settings.",
@@ -42,6 +46,20 @@
       "save": "Save",
       "saved": "Settings saved.",
       "denied": "Dev Mode is available only to a user with the Gamemaster role."
+    }
+  },
+  "diagnostics": {
+    "title": "Oleg's QoL Diagnostics",
+    "active": "active", "missing": "missing", "yes": "yes", "no": "no", "unknown": "unknown", "ok": "OK", "warning": "Warning",
+    "scanAgain": "Scan Again", "copyReport": "Copy Diagnostic Report", "reportCopied": "Diagnostic report copied.", "copyFailed": "The diagnostic report could not be copied.", "noIssues": "No module-owned problems were found.", "scanning": "Scanning…",
+    "environment": { "module": "Oleg's QoL", "foundry": "Foundry", "pf2e": "PF2e", "socketLib": "SocketLib", "sequencer": "Sequencer", "activeGm": "Active GM" },
+    "detail": { "actor": "Actor: {name}", "actorGm": "Actor: {name} ({uuid})", "scene": "Scene: {name}", "sceneGm": "Scene: {name} ({uuid})", "token": "Token: {name}", "document": "Document: {uuid}", "application": "Application: {id} ({placement})" },
+    "issues": {
+      "afterimageMissingOwner": "This Afterimage refers to an owner Actor that no longer exists.", "afterimageMissingLifecycle": "This Afterimage has no matching module lifecycle Effect.", "afterimageMissingToken": "This module lifecycle Effect refers to an Afterimage Token that no longer exists.",
+      "partTheVeilInvalidOwner": "This Part the Veil Effect has an inconsistent module owner reference.", "partTheVeilMissingConcealed": "This Part the Veil Effect has no Concealed condition granted by it.",
+      "hushImmunityMissingSource": "This Hush Immunity Effect refers to a source Actor that no longer exists.", "hushStaleTracker": "A stale local Hush transient tracker is still present.",
+      "runesmithMissingBearer": "This Runesmith application refers to a bearer Actor that no longer exists.", "runesmithMissingBearerToken": "This Runesmith application refers to a bearer Token that no longer exists.", "runesmithMissingTarget": "This Runesmith application refers to a target Item or Document that no longer exists.", "runesmithMissingRegion": "This Runesmith application refers to a Region that no longer exists.", "runesmithOrphanEffect": "This module Runesmith Effect refers to an application that no longer exists.",
+      "checkUnavailable": "The {feature} diagnostic check was unavailable.", "activeGmMissing": "No active GM is connected; GM-authoritative automations are unavailable."
     }
   },
   "common": {

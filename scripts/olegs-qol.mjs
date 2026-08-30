@@ -205,7 +205,8 @@ import {
     resolveHushSaveAuthority,
     teleportHushAuthority,
 } from "./hush.mjs";
-import { getPartTheVeilEffects } from "./veil-dancer-part-the-veil.mjs";
+import { getPartTheVeilConcealed, getPartTheVeilEffects } from "./veil-dancer-part-the-veil.mjs";
+import { openDiagnostics } from "./diagnostics/diagnostics-app.mjs";
 
 const MODULE_ID = "olegs-qol";
 const MODULE_TITLE = "Oleg's QoL";
@@ -12115,15 +12116,6 @@ function getPartTheVeilDuration(actor) {
 }
 
 
-function getPartTheVeilConcealed(effect) {
-    const actor = effect?.actor;
-    return [...(actor?.items ?? [])].find((item) =>
-        item?.type === "condition" &&
-        getItemSlug(item) === "concealed" &&
-        item.flags?.pf2e?.grantedBy?.id === effect.id
-    ) ?? null;
-}
-
 function getPartTheVeilStartInitiative(actor) {
     const combatant = [...(game.combat?.combatants ?? [])].find((entry) =>
         entry?.actor?.uuid === actor?.uuid
@@ -16428,6 +16420,15 @@ Hooks.once("init", () => {
         config: true,
     });
 
+    game.settings.registerMenu(MODULE_ID, "diagnostics", {
+        name: localizeModule("settings.diagnostics.name"),
+        label: localizeModule("settings.diagnostics.name"),
+        hint: localizeModule("settings.diagnostics.hint"),
+        icon: "fa-solid fa-stethoscope",
+        type: class DiagnosticsMenu extends foundry.applications.api.ApplicationV2 { render() { return openDiagnostics(); } },
+        restricted: false,
+        config: true,
+    });
     Hooks.on("renderSettingsConfig", filterDevModeMenuVisibility);
     Hooks.on("createChatMessage", handleAfterimageTeleportMessage);
     Hooks.on("createChatMessage", handleHushChatMessage);
