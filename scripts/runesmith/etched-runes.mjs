@@ -22,6 +22,7 @@ import {
     getDiacriticCompatibility,
     getEtchedRunesUsedSlots,
     getRunesmithApplicationIcon,
+    getSynchronizedRunesmithEffectIcon,
     isDiacriticContentId,
     validAttachedDiacritic,
     validateDiacriticCompatibility,
@@ -1207,6 +1208,7 @@ async function synchronizeTracedRunePlaceholderEffect({ sourceActor, application
                     bearerActor: targetActor,
                     existingDescription: currentPrimary.system?.description,
                 });
+                source.img = getSynchronizedRunesmithEffectIcon(currentPrimary.img, source.img);
                 const needsUpdate = currentPrimary.name !== source.name || currentPrimary.img !== source.img ||
                     !foundry.utils.equals(
                         normalizeTracedRuneDescription(currentPrimary.system?.description),
@@ -1228,7 +1230,7 @@ async function synchronizeTracedRunePlaceholderEffect({ sourceActor, application
                 } else if (needsUpdate) await targetActor.updateEmbeddedDocuments("Item", [{
                     _id: currentPrimary.id,
                     name: source.name,
-                    img: presentation.img,
+                    img: source.img,
                     "system.description": source.system.description,
                     "system.rules": source.system.rules,
                     "system.slug": null,

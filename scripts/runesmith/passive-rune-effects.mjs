@@ -3,7 +3,7 @@ import { escapeHtml } from "../ui/presentation-utils.mjs";
 import { getRunesmithCharacterLevel } from "./repertoire-app.mjs";
 import { getPreparedUnarmedStrikes, matchesEtchDamageRequirement } from "./etched-runes.mjs";
 import { getEtchTargetProfile } from "./etch-target-profiles.mjs";
-import { getRunesmithApplicationIcon, validAttachedDiacritic } from "./diacritic-compatibility.mjs";
+import { getRunesmithApplicationIcon, getSynchronizedRunesmithEffectIcon, validAttachedDiacritic } from "./diacritic-compatibility.mjs";
 
 const MODULE_ID = "olegs-qol";
 const FLAG_KEY = "passiveRuneEffect";
@@ -1233,6 +1233,7 @@ async function buildSynchronizationPlan(sourceActor, applicationId, localize) {
             continue;
         }
         seen.add(effectKey);
+        target.source.img = getSynchronizedRunesmithEffectIcon(effect.img, target.source.img);
         if (requiresPassiveGrantRecreation(actor, effect, target.source)) {
             planOperation(operations, "delete", actor, effect);
             planOperation(operations, "create", target.actor, null, target.source);

@@ -11,7 +11,7 @@ const moduleRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const packPath = resolve(moduleRoot, "packs/content");
 const levelCounts = new Map([[1, 16], [5, 8], [9, 12], [13, 4], [17, 4]]);
 const blueRuneIcon = "systems/pf2e/icons/abilities/blue-rune-ancient.webp";
-const redDiacriticIcon = "modules/olegs-qol/assets/icons/runesmith-diacritic-red.png";
+const redDiacriticIcon = "modules/olegs-qol/assets/icons/runesmith-diacritic-red.webp";
 const controlDocuments = new Map([
   ["runesmith.rune.atryl", { _id: "OQolRunAtryl001x", folder: "OQolFldLevel001x" }],
   ["runesmith.diacritic.av", { _id: "OQolRuneAv0001xx", folder: "OQolFldLevel005x" }],

@@ -1,5 +1,6 @@
 import { executeAuthorityAsGM } from "./authority/socketlib-authority.mjs";
-import { runWarpPathDirectTeleport, validateDirectTeleportDestination } from "./warp-path.mjs";
+import { isPF2eSpellCastMessage } from "./compat/pf2e-spell-cast.mjs";
+import { moveTokenToTeleportDestination, runWarpPathDirectTeleport, validateDirectTeleportDestination } from "./warp-path.mjs";
 
 const MODULE_ID = "olegs-qol";
 const I18N_PREFIX = "OLEGSQOL";
@@ -11,10 +12,12 @@ const AUTO_DOMAIN = "all";
 const ALPHA = 0.7;
 const AFTERIMAGE_NATIVE_USE_BOUND = "olegsQolAfterimageNativeUseBound";
 const VFX_PREFIX = "olegs-qol-afterimage";
-const AFTERIMAGE_EFFECT_ICON = `modules/${MODULE_ID}/assets/afterimage.png`;
+const AFTERIMAGE_EFFECT_ICON = `modules/${MODULE_ID}/assets/afterimage.webp`;
 const PF2E_FREE_ACTION_ICON = "systems/pf2e/icons/actions/FreeAction.webp";
 const pendingToggleMigrations = new Set();
 const automaticActivations = new Set();
+const statusCleanupByToken = new Map();
+const pendingTokenRemovals = new Set();
 const presentationRevisions = new Map();
 
 function localize(key, data = {}) {
@@ -67,7 +70,8 @@ export function ensureAfterimageNativeUse(actor) {
 export function isAfterimageAutoCreateEnabled(actor) {
     // The one-time migration is asynchronous. RAW's default is enabled until
     // PF2e has saved the native RuleElement to this owned feat.
-    return toggleRule(getAfterimageFeat(actor))?.value !== false;
+    const feat = getAfterimageFeat(actor);
+    return Boolean(feat && toggleRule(feat)?.value !== false);
 }
 
 export function getAfterimageData(token) {
@@ -256,15 +260,26 @@ async function refreshLifecycle(token, ownerActorUuid, afterimageId, img, baseHp
 /** An unlinked Token inherits base Actor items. Keep conditions and Effects
  * out of the ActorDelta, except the single lifecycle Effect owned by the copy. */
 async function removeInheritedStatusItems(token) {
-    const actor = token?.actor;
-    if (!actor) return false;
-    const ids = [
-        ...(actor.itemTypes?.effect ?? []),
-        ...(actor.itemTypes?.condition ?? []),
-    ].filter((item) => !(item?.type === "effect" && item?.system?.slug === AFTERIMAGE_EFFECT_SLUG))
-        .map((item) => item.id);
-    if (ids.length) await actor.deleteEmbeddedDocuments("Item", ids);
-    return true;
+    if (!token?.actor) return false;
+    const key = token.uuid;
+    const previous = statusCleanupByToken.get(key) ?? Promise.resolve();
+    const cleanup = previous.catch(() => {}).then(async () => {
+        const actor = token.actor;
+        if (!actor || !token.parent?.tokens.has(token.id)) return false;
+        const ids = [
+            ...(actor.itemTypes?.effect ?? []),
+            ...(actor.itemTypes?.condition ?? []),
+        ].filter((item) => !(item.type === "effect" && item.system.slug === AFTERIMAGE_EFFECT_SLUG))
+            .map((item) => item.id);
+        if (ids.length) await actor.deleteEmbeddedDocuments("Item", ids);
+        return true;
+    });
+    statusCleanupByToken.set(key, cleanup);
+    try {
+        return await cleanup;
+    } finally {
+        if (statusCleanupByToken.get(key) === cleanup) statusCleanupByToken.delete(key);
+    }
 }
 
 /** New Conditions/Effects on the base Actor also appear on unlinked Tokens.
@@ -278,22 +293,25 @@ export async function handleAfterimageOriginalStatusCreated(item) {
             isAfterimageToken(token) && getAfterimageData(token)?.ownerActorUuid === actor.uuid
         )
     );
-    const removeStatuses = () => Promise.all(copies.map((token) => removeInheritedStatusItems(token)));
+    const removeStatuses = () => Promise.all(copies.map((token) => removeInheritedStatusItems(token)))
+        .catch((error) => console.warn("Oleg's QoL | Afterimage status cleanup failed.", error));
     await removeStatuses();
     // PF2e may propagate a newly created Condition into Token deltas after
     // createItem fires. Recheck the same copies once that propagation settles.
     setTimeout(() => {
-        void removeStatuses().catch((error) => console.warn("Oleg's QoL | Afterimage status cleanup failed.", error));
+        void removeStatuses();
     }, 100);
 }
 
 /** Reconcile already-existing copies after an update/reload: remove inherited
  * status documents and migrate their base opacity without touching source Actors. */
 export async function reconcileAfterimages() {
-    if (!game.user?.isGM || game.users?.activeGM !== game.user) return;
+    guardAfterimageEffectRegistration();
     const copies = [...(game.scenes ?? [])].flatMap((scene) =>
         [...(scene.tokens ?? [])].filter(isAfterimageToken)
     );
+    for (const token of copies) handleAfterimageTokenCreated(token);
+    if (!game.user?.isGM || game.users?.activeGM !== game.user) return;
     await Promise.all(copies.map(async (token) => {
         await removeInheritedStatusItems(token);
         if (Number(token.alpha) !== ALPHA) await token.update({ alpha: ALPHA });
@@ -313,10 +331,10 @@ async function setOneHp(token) {
     return true;
 }
 
-export async function createAfterimageFromTokenAuthority({ sourceActor, sourceToken, scene, language }) {
+export async function createAfterimageFromTokenAuthority({ sourceActor, sourceToken, scene, language, origin }) {
     if (sourceActor?.documentName !== "Actor" || sourceToken?.documentName !== "Token" || scene?.documentName !== "Scene" ||
         sourceToken.actor?.uuid !== sourceActor.uuid || sourceToken.parent?.uuid !== scene.uuid) return { ok: false, code: "afterimage-source-invalid" };
-    const state = snapshot(sourceToken);
+    const state = origin ?? snapshot(sourceToken);
     if (![state.x, state.y, state.width, state.height].every(Number.isFinite)) return { ok: false, code: "afterimage-source-invalid" };
     const existing = ownedAfterimages(scene, sourceActor.uuid).find((token) => atSamePosition(token, state)) ?? null;
     try {
@@ -352,6 +370,16 @@ export async function createAfterimageFromTokenAuthority({ sourceActor, sourceTo
     }
 }
 
+export async function teleportWithDepartureAfterimage({ sourceActor, sourceToken, scene, destination, language, options, leavesAfterimage = true }) {
+    const origin = snapshot(sourceToken);
+    if (!await moveTokenToTeleportDestination(sourceToken, destination, options)) return false;
+    if (leavesAfterimage && isAfterimageAutoCreateEnabled(sourceActor)) {
+        const result = await createAfterimageFromTokenAuthority({ sourceActor, sourceToken, scene, language, origin });
+        if (!result.ok) console.warn("Oleg's QoL | Teleport Afterimage creation failed.", result);
+    }
+    return true;
+}
+
 async function resolveOwnedSource({ sourceActorUuid, sourceTokenUuid, sceneUuid, requestingUserId }) {
     const [sourceActor, sourceToken, scene] = await Promise.all([fromUuid(sourceActorUuid), fromUuid(sourceTokenUuid), fromUuid(sceneUuid)]);
     const requester = game.users?.get(requestingUserId) ?? null;
@@ -376,32 +404,15 @@ async function resolveOwnAfterimage(payload) {
 export async function destroyAfterimageAuthority(payload) {
     const resolved = await resolveOwnAfterimage(payload);
     if (!resolved) return { ok: false, code: "afterimage-target-invalid" };
-    await clearAfterimagePresentation(resolved.afterimage);
-    await resolved.scene.deleteEmbeddedDocuments("Token", [resolved.afterimage.id]);
-    return { ok: true };
+    return { ok: await removeAfterimageToken(resolved.afterimage) };
 }
 
 export async function destroyAllAfterimagesAuthority(payload) {
     const resolved = await resolveOwnedSource(payload);
     if (!resolved) return { ok: false, code: "afterimage-source-invalid" };
     const tokens = ownedAfterimages(resolved.scene, resolved.sourceActor.uuid);
-    await Promise.all(tokens.map((token) => clearAfterimagePresentation(token)));
-    if (tokens.length) await resolved.scene.deleteEmbeddedDocuments("Token", tokens.map((token) => token.id));
-    return { ok: true, count: tokens.length };
-}
-
-function overlaps(left, right) {
-    return left.x < right.x + right.width && left.x + left.width > right.x && left.y < right.y + right.height && left.y + left.height > right.y;
-}
-
-function targetSpaceOccupied(scene, sourceToken, afterimage) {
-    const grid = Number(canvas?.grid?.size);
-    if (!Number.isFinite(grid) || grid <= 0) return true;
-    const destination = { x: Number(afterimage.x), y: Number(afterimage.y), width: Number(sourceToken.width) * grid, height: Number(sourceToken.height) * grid };
-    return [...(scene.tokens ?? [])].some((token) => {
-        if (token.id === sourceToken.id || token.id === afterimage.id || isAfterimageToken(token) || token.actor?.isOfType?.("creature") === false) return false;
-        return overlaps(destination, { x: Number(token.x), y: Number(token.y), width: Number(token.width) * grid, height: Number(token.height) * grid });
-    });
+    const removed = await Promise.all(tokens.map((token) => removeAfterimageToken(token)));
+    return { ok: true, count: removed.filter(Boolean).length };
 }
 
 export async function useAfterimageAuthority(payload) {
@@ -409,32 +420,90 @@ export async function useAfterimageAuthority(payload) {
     if (!resolved) return { ok: false, code: "afterimage-target-invalid" };
     const validation = validateDirectTeleportDestination({ sourceToken: resolved.sourceToken.object, position: resolved.afterimage });
     if (!validation.ok) return { ok: false, code: "afterimage-destination-occupied" };
-    await clearAfterimagePresentation(resolved.afterimage);
-    await resolved.scene.deleteEmbeddedDocuments("Token", [resolved.afterimage.id]);
-    await resolved.sourceToken.update({ x: resolved.afterimage.x, y: resolved.afterimage.y, elevation: resolved.afterimage.elevation }, { animation: { duration: 0 }, teleport: true, olegsQolAfterimage: true });
+    const { sourceActor, sourceToken, scene, afterimage } = resolved;
+    const origin = snapshot(sourceToken);
+    const destination = { x: afterimage.x, y: afterimage.y, elevation: afterimage.elevation };
+    const removed = await removeAfterimageToken(afterimage, () =>
+        moveTokenToTeleportDestination(sourceToken, destination, { olegsQolAfterimage: true })
+    );
+    if (!removed) return { ok: false, code: "afterimage-teleport-failed" };
+    if (isAfterimageAutoCreateEnabled(sourceActor)) {
+        await createAfterimageFromTokenAuthority({ sourceActor, sourceToken, scene, origin, language: payload.language });
+    }
     return { ok: true };
 }
 
-export async function cleanupAfterimagesAfterCombatAuthority({ sceneUuid }) {
-    if (!game.user?.isGM || game.users?.activeGM !== game.user) return { ok: false, code: "not-active-gm" };
+export async function cleanupAfterimagesAfterCombatAuthority({ sceneUuid, requestingUserId }) {
+    if (!game.user?.isGM || game.users?.activeGM !== game.user || requestingUserId !== game.user.id) {
+        return { ok: false, code: "not-active-gm" };
+    }
     const scene = await fromUuid(sceneUuid).catch(() => null);
     if (scene?.documentName !== "Scene") return { ok: false, code: "afterimage-scene-invalid" };
     const tokens = [...scene.tokens].filter(isAfterimageToken);
-    await Promise.all(tokens.map((token) => clearAfterimagePresentation(token)));
-    if (tokens.length) await scene.deleteEmbeddedDocuments("Token", tokens.map((token) => token.id));
-    return { ok: true, count: tokens.length };
+    const removed = await Promise.all(tokens.map((token) => removeAfterimageToken(token)));
+    return { ok: true, count: removed.filter(Boolean).length };
+}
+
+function isTransientAfterimageEffect(effect) {
+    const actor = effect.actor;
+    return !actor?.uuid && isAfterimageToken(actor?.parent);
+}
+
+function guardAfterimageEffectRegistration() {
+    const tracker = game.pf2e?.effectTracker;
+    const register = tracker?.register;
+    if (typeof register !== "function") return;
+    // PF2e prepares temporary Token actors before persistence and during removal.
+    // Their Effects cannot expire through ActorDelta because the actor has no UUID.
+    tracker.register = function registerAfterimageEffect(effect) {
+        if (!isTransientAfterimageEffect(effect)) return register.call(this, effect);
+    };
+    for (const effect of tracker.effects ?? []) if (isTransientAfterimageEffect(effect)) tracker.unregister(effect);
+}
+
+function unregisterAfterimageEffects(token) {
+    const tracker = game.pf2e?.effectTracker;
+    for (const effect of tracker?.effects ?? []) {
+        const parent = effect.actor?.token;
+        if (parent?.id === token.id && parent.parent === token.parent) tracker.unregister(effect);
+    }
+}
+
+export function handleAfterimageTokenCreated(token) {
+    if (!isAfterimageToken(token)) return;
+    const [effect] = lifecycleEffects(token.actor, getAfterimageData(token).id);
+    if (!effect?.actor?.uuid) return;
+    game.pf2e?.effectTracker?.register(effect);
+}
+
+async function removeAfterimageToken(token, beforeRemove) {
+    const scene = token.parent;
+    const key = token.uuid;
+    if (!scene?.tokens.has(token.id) || pendingTokenRemovals.has(key)) return false;
+    pendingTokenRemovals.add(key);
+    try {
+        if (beforeRemove && !await beforeRemove()) return false;
+        await clearAfterimagePresentation(token);
+        if (!scene.tokens.has(token.id)) return false;
+        unregisterAfterimageEffects(token);
+        await scene.deleteEmbeddedDocuments("Token", [token.id]);
+        return true;
+    } finally {
+        pendingTokenRemovals.delete(key);
+    }
 }
 
 export async function handleAfterimageLifecycleEffectDeleted(effect) {
     const data = effect?.flags?.[MODULE_ID]?.[AFTERIMAGE_FLAG];
     const token = effect?.actor?.token;
     if (!data?.lifecycle || !isAfterimageToken(token) || !game.user?.isGM || game.users?.activeGM !== game.user) return;
-    await clearAfterimagePresentation(token);
-    await token.parent?.deleteEmbeddedDocuments?.("Token", [token.id]);
+    await removeAfterimageToken(token);
 }
 
 export async function handleAfterimageTokenDeleted(token) {
-    if (isAfterimageToken(token)) await clearAfterimagePresentation(token);
+    if (!isAfterimageToken(token)) return;
+    unregisterAfterimageEffects(token);
+    await clearAfterimagePresentation(token);
 }
 
 /** Returns true only for an actual positive damage packet on the synthetic copy. */
@@ -442,14 +511,14 @@ export async function destroyAfterimageOnPositiveDamage({ actor, token, params }
     const document = token?.document ?? token ?? actor?.token ?? null;
     const damage = Number(params?.damage?.total ?? params?.damage?._total ?? params?.damage);
     if (!isAfterimageToken(document) || !Number.isFinite(damage) || damage <= 0 || !game.user?.isGM || game.users?.activeGM !== game.user) return false;
-    await clearAfterimagePresentation(document);
-    await document.parent?.deleteEmbeddedDocuments?.("Token", [document.id]);
+    await removeAfterimageToken(document);
     return true;
 }
 
 function teleportationItem(message) {
     const context = message?.flags?.pf2e?.context ?? {};
     const item = message?.item ?? (context.item ? globalThis.fromUuidSync?.(context.item) : null);
+    if (item?.type === "spell" && !isPF2eSpellCastMessage(message)) return null;
     return item?.system?.traits?.value?.includes?.("teleportation") ? item : null;
 }
 
@@ -551,9 +620,6 @@ export function bindAfterimageControls(sheet, html) {
         const result = await runWarpPathDirectTeleport({
             sourceToken: token,
             destinationToken: afterimage.object ?? afterimage,
-            onDepartureHidden: async () => {
-                if (isAfterimageAutoCreateEnabled(actor)) await executeAuthorityAsGM("createAfterimage", payload, { notify: false });
-            },
             onTeleport: () => executeAuthorityAsGM("useAfterimage", { ...payload, afterimageTokenUuid: afterimage.uuid }, { notify: false }),
         });
         if (!result?.ok) ui.notifications.warn(localize(result?.code === "afterimage-destination-occupied" ? "destinationOccupied" : "teleportFailed"));

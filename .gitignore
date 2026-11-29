@@ -1,0 +1,4 @@
+/docs/reports/
+/packs/*/LOCK
+/packs/*/LOG
+/packs/*/LOG.old

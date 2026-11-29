@@ -2069,6 +2069,9 @@
 }
 
 /* Runic Repertoire shell: a module-owned visual adapter, independent of PF2e spellcasting internals. */
+.olegs-qol-runic-repertoire:not(.olegs-qol-runic-entry) { display: contents; }
+.olegs-qol-runic-repertoire > [hidden] { display: none; }
+
 .olegs-qol-runic-entry--shell {
     --olegs-qol-rune-border: color-mix(in srgb, var(--color-border-light-2, #7a7971) 70%, transparent);
     --olegs-qol-rune-surface: color-mix(in srgb, var(--color-cool-4, #262421) 12%, transparent);
@@ -2204,7 +2207,7 @@
     padding: 0;
 }
 
-.olegs-qol-runic-entry--shell .olegs-qol-runic-entry__section + .olegs-qol-runic-entry__section {
+.olegs-qol-runic-entry--shell .olegs-qol-runic-entry__section ~ .olegs-qol-runic-entry__section {
     border-top: 1px solid var(--olegs-qol-rune-border);
 }
 

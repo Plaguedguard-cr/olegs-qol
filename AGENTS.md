@@ -6,7 +6,7 @@ Module ID: olegs-qol
 
 Foundry VTT: 14
 
-Current PF2e target: 8.4.0
+Current targets: Foundry VTT 14.371 and PF2e 8.7.2.
 
 The authoritative module version is in module.json.
 
@@ -90,17 +90,30 @@ The normal rune card sent through the chat icon remains text-only unless the tas
 
 Rune-specific exceptions are allowed only when required by the actual rune mechanics.
 
+Static image assets
+
+- Use WebP Lossless with Exact alpha for new static icons. Resize with Lanczos to fit within 128×128 pixels, preserving aspect ratio and transparency. Do not upscale smaller icons.
+- Preserve the resolution needed for artwork displayed at large sizes. Keep full-resolution icon sources outside the distributed module.
+- Reference WebP in new code, templates, CSS, and compendium documents. If an old icon URL may be stored in a world document, keep an optimized copy at its original path and in its original format. Do not migrate saved world documents to update image paths.
+- Verify the decoded WebP and compatibility PNG against the resized reference. Keep WebM, VFX, and other animations outside static-image optimization.
+
 Foundry runtime and live testing
 
 Do not import Foundry runtime modules with ordinary Node.js as a smoke test. Use node --check for syntax.
 
-Keep Foundry running during implementation/debugging when useful.
+For automated live tests, launch a separate Foundry server in the background using its Node.js entry point. Use the Node.js version required by the installed Foundry build, a temporary `--dataPath`, a dedicated port, and a disposable PF2e world. A typical server invocation is `node <Foundry app>/main.mjs --dataPath=<QA data> --port=<QA port> --world=<QA world> --noupnp --noupdate`. Capture server output and retain the QA process IDs. Keep the user's Foundry and browser sessions available. Use separate browser contexts for GM and Player, and grant Player OWNER only on QA actors.
+
+Launch the QA browser with `--headless=new`, a dedicated CDP port, and a temporary profile outside the repository. A hidden or minimized desktop window does not satisfy this requirement. If headless startup fails, resolve the error before continuing and leave the user's existing browser windows alone.
+
+Cap all QA processes together at 50% of total machine CPU, targeting 35–40% with headroom. On Windows, use a CPU-limited Job Object or an equivalent mechanism for the server, browser process tree, and test drivers. Measure aggregate CPU during the test. Reduce parallelism or pause testing as it approaches the ceiling, then resume the requested checks. Apply limits only to processes started for QA.
+
+Prefer SwiftShader software WebGL for the QA browser and verify the active renderer with CDP or WebGL. Check GPU engine usage for the QA process tree before and during the run. If it sustains a high GPU load or the user reports fan noise, pause verification and reduce the load using only QA processes. Verify that the load has fallen before resuming. Close only the QA server and browser when the test is done.
 
 Perform CDP/live validation when the task explicitly requires it or when runtime-sensitive mechanics need it. Do not force a long live-test cycle for simple copy/UI/localization work when the task says it is unnecessary.
 
 Never claim a live test passed unless it was actually executed and the expected runtime state was observed.
 
-After every Foundry client reload, reacquire the current /game target from http://127.0.0.1:9222/json/list; do not reuse the old CDP session.
+After every Foundry client reload, reacquire the current `/game` target from `http://127.0.0.1:9222/json/list` or the assigned QA CDP port when 9222 is in use. Do not reuse the old CDP session.
 
 Recoverable test-harness problems or module-owned runtime bugs are part of the test/fix loop: diagnose, fix, reload if needed, and retest.
 
@@ -135,6 +148,14 @@ localization parity for user-facing text;
 hooks/socket listeners are not duplicated;
 
 undocumented PF2e fields/APIs are called out when relied upon.
+
+Technical reports and releases
+
+Keep all technical reports, audits, test results, diagnostic data, and test screenshots locally under `docs/reports/`. Keep these files out of Git and all distributed module ZIPs.
+
+Before every commit, review `git diff --cached --name-status` and confirm that no technical report or test artifact is staged for inclusion. Staged removals of previously tracked reports are allowed.
+
+Build distribution ZIPs from the release ref with `git archive --format=zip` so `.gitattributes` exclusions apply. Inspect each ZIP before distribution to verify it contains no technical reports or test artifacts.
 
 Git and Foundry pack cleanup
 

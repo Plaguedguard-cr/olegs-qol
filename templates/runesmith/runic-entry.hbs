@@ -2,77 +2,105 @@
 <li class="olegs-qol-runic-entry__application-row {{#if unknown}}olegs-qol-runic-entry__application-row--unavailable{{/if}} {{#if isDormant}}olegs-qol-runic-entry__application-row--dormant{{/if}}" data-rune-application="{{applicationId}}">
     {{#if record}}<button type="button" class="olegs-qol-runic-entry__rune-icon olegs-qol-runesmith-card-icon" data-olegs-qol-action="rune.chat" data-olegs-qol-placement="{{placement}}" data-olegs-qol-application-id="{{applicationId}}" data-olegs-qol-send-rune-card data-olegs-qol-content-id="{{contentId}}" title="{{sendCardAria}}" aria-label="{{sendCardAria}}"><img src="{{img}}" alt="" aria-hidden="true"><i class="fa-solid fa-comment olegs-qol-runesmith-card-indicator" aria-hidden="true"></i></button>{{/if}}
     <div class="olegs-qol-runic-entry__application-main">
-        {{#if record}}<button type="button" class="olegs-qol-runic-entry__application-name" data-olegs-qol-action="description.toggle" data-olegs-qol-placement="{{placement}}" data-olegs-qol-application-id="{{applicationId}}" data-olegs-qol-toggle-rune-description data-olegs-qol-content-id="{{contentId}}" data-olegs-qol-description-key="{{applicationId}}" aria-expanded="false" aria-controls="{{descriptionId}}" title="{{@root.i18n.showRuneDescription}}" aria-label="{{@root.i18n.showRuneDescription}}"><i class="fa-solid fa-chevron-right olegs-qol-runic-entry__description-indicator" aria-hidden="true"></i>{{name}}</button>{{else}}<strong>{{name}}</strong>{{/if}}
+        {{#if record}}<button type="button" class="olegs-qol-runic-entry__application-name" data-olegs-qol-action="description.toggle" data-olegs-qol-placement="{{placement}}" data-olegs-qol-application-id="{{applicationId}}" data-olegs-qol-toggle-rune-description data-olegs-qol-content-id="{{contentId}}" data-olegs-qol-description-key="{{applicationId}}" aria-expanded="false" aria-controls="{{@root.repertoireId}}-{{descriptionId}}" title="{{@root.i18n.showRuneDescription}}" aria-label="{{@root.i18n.showRuneDescription}}"><i class="fa-solid fa-chevron-right olegs-qol-runic-entry__description-indicator" aria-hidden="true"></i>{{name}}</button>{{else}}<strong>{{name}}</strong>{{/if}}
         <div class="olegs-qol-runic-entry__application-meta"><span class="olegs-qol-runic-entry__application-placement">{{#if (eq placement "etched")}}{{@root.i18n.etchedBadge}}{{else}}{{#if (eq placement "tattoo")}}{{@root.i18n.runicTattoo}}{{else}}{{#if (eq placement "orbitingRunestone")}}{{@root.i18n.orbitingRunestone.title}}{{else}}{{@root.i18n.tracedBadge}}{{/if}}{{/if}}{{/if}}</span>{{#if (eq placement "orbitingRunestone")}}{{#if hpText}}<span>{{hpText}}</span>{{/if}}{{else}}{{#if (eq placement "traced")}}{{else}}{{#if bearer}}<span>{{bearer}}</span>{{/if}}{{/if}}{{#if target}}<span>{{target}}</span>{{/if}}{{/if}}{{#if requiresConfiguration}}<span class="olegs-qol-runic-entry__application-meta-warning">{{@root.i18n.requiresConfiguration}}</span>{{/if}}{{#if noLongerKnown}}<span class="olegs-qol-runic-entry__application-meta-warning">{{@root.i18n.runeNoLongerInRepertoire}}</span>{{/if}}{{#if lifecycleLabel}}<span>{{lifecycleLabel}}</span>{{/if}}{{#if isDormant}}<span class="olegs-qol-runic-entry__application-meta-warning">{{@root.i18n.dormant}}</span>{{/if}}{{#if status.available}}{{else}}<span class="olegs-qol-runic-entry__application-meta-warning">{{@root.i18n.applicationUnavailable}}</span>{{/if}}{{#if diacritic}}<span>{{diacritic.record.name}}</span>{{/if}}</div>
     </div>
     <div class="olegs-qol-runic-entry__application-actions" aria-label="{{@root.i18n.runeActions}}">{{#if record}}<button type="button" class="blue olegs-qol-runic-entry__row-action" data-olegs-qol-action="rune.invoke" data-olegs-qol-placement="{{placement}}" data-olegs-qol-content-id="{{contentId}}" data-olegs-qol-invoke-rune data-olegs-qol-invoke-placement="{{placement}}" data-olegs-qol-application-id="{{applicationId}}" data-olegs-qol-rune-uuid="{{record.uuid}}">{{@root.i18n.invoke}}</button>{{/if}}{{#if (eq placement "tattoo")}}<button type="button" class="blue olegs-qol-runic-entry__row-action olegs-qol-runic-entry__application-secondary-action" data-olegs-qol-action="tattoo.replace" data-olegs-qol-placement="tattoo" data-olegs-qol-content-id="{{contentId}}" data-olegs-qol-application-id="{{applicationId}}" title="{{@root.i18n.replace}}" aria-label="{{@root.i18n.replace}}"><i class="fa-solid fa-pen-to-square" inert></i></button>{{/if}}{{#if canConfigure}}<button type="button" class="blue olegs-qol-runic-entry__row-action olegs-qol-runic-entry__application-secondary-action" data-olegs-qol-action="application.configure" data-olegs-qol-placement="{{placement}}" data-olegs-qol-content-id="{{contentId}}" data-olegs-qol-application-id="{{applicationId}}" title="{{@root.i18n.configureEtchedRune}}" aria-label="{{@root.i18n.configureEtchedRune}}"><i class="fa-solid fa-sliders" inert></i></button>{{/if}}{{#if diacritic}}<button type="button" class="olegs-qol-runic-entry__application-secondary-action olegs-qol-runesmith-card-icon" data-olegs-qol-action="rune.chat" data-olegs-qol-placement="repertoire" data-olegs-qol-application-id="{{applicationId}}" data-olegs-qol-send-rune-card data-olegs-qol-content-id="{{diacritic.contentId}}" title="{{diacritic.sendCardAria}}" aria-label="{{diacritic.sendCardAria}}"><i class="fa-solid fa-comment" inert></i></button><button type="button" class="blue olegs-qol-runic-entry__row-action olegs-qol-runic-entry__application-secondary-action" data-olegs-qol-action="diacritic.replace" data-olegs-qol-placement="{{placement}}" data-olegs-qol-content-id="{{contentId}}" data-olegs-qol-application-id="{{applicationId}}" title="{{@root.i18n.replaceDiacritic}}" aria-label="{{@root.i18n.replaceDiacritic}}"><i class="fa-solid fa-pen-to-square" inert></i></button><button type="button" class="blue olegs-qol-runic-entry__row-action olegs-qol-runic-entry__application-secondary-action" data-olegs-qol-action="diacritic.remove" data-olegs-qol-placement="{{placement}}" data-olegs-qol-content-id="{{contentId}}" data-olegs-qol-application-id="{{applicationId}}" title="{{@root.i18n.removeDiacritic}}" aria-label="{{@root.i18n.removeDiacritic}}"><i class="fa-solid fa-link-slash" inert></i></button>{{else}}{{#if canAttachDiacritic}}<button type="button" class="blue olegs-qol-runic-entry__row-action olegs-qol-runic-entry__application-secondary-action" data-olegs-qol-action="diacritic.attach" data-olegs-qol-placement="{{placement}}" data-olegs-qol-content-id="{{contentId}}" data-olegs-qol-application-id="{{applicationId}}" title="{{@root.i18n.attachDiacritic}}" aria-label="{{@root.i18n.attachDiacritic}}"><i class="fa-solid fa-link" inert></i></button>{{/if}}{{/if}}<button type="button" class="blue olegs-qol-runic-entry__row-action olegs-qol-runic-entry__application-secondary-action" data-olegs-qol-action="application.remove" data-olegs-qol-placement="{{placement}}" data-olegs-qol-content-id="{{contentId}}" data-olegs-qol-application-id="{{applicationId}}" title="{{@root.i18n.removeEtchedRune}}" aria-label="{{@root.i18n.removeEtchedRune}}"><i class="fa-solid fa-trash" inert></i></button></div>
-    {{#if record}}<div id="{{descriptionId}}" class="olegs-qol-runic-entry__application-description" data-olegs-qol-rune-description="{{applicationId}}" hidden><div data-olegs-qol-rune-description-content></div></div>{{/if}}
+    {{#if record}}<div id="{{@root.repertoireId}}-{{descriptionId}}" class="olegs-qol-runic-entry__application-description" data-olegs-qol-rune-description="{{applicationId}}" hidden><div data-olegs-qol-rune-description-content></div></div>{{/if}}
 </li>
 {{/inline}}
 
-{{#unless entryEnabled}}
-{{#if canManageEntry}}
-<button type="button" class="blue olegs-qol-add-runic-entry" data-olegs-qol-action="entry.add" title="{{i18n.addRunicEntry}}" aria-label="{{i18n.addRunicEntry}}"><i class="fa-solid fa-plus" inert></i>{{i18n.addRunicEntry}}</button>
-{{/if}}
-{{/unless}}
-
+{{#if (eq partId "header")}}
 {{#if entryEnabled}}
-<section class="olegs-qol-runic-entry olegs-qol-runic-entry--shell" aria-labelledby="olegs-qol-runic-entry-title">
     <header class="olegs-qol-runic-entry__header olegs-qol-runic-entry__shell-header">
         <div class="olegs-qol-runic-entry__heading">
-            <h3 id="olegs-qol-runic-entry-title">{{i18n.title}}</h3>
+            <h3 id="olegs-qol-runic-entry-title-{{repertoireId}}">{{i18n.title}}</h3>
         </div>
         <div class="olegs-qol-runic-entry__entry-actions">
-            {{#if hasRunicTattooFeat}}<button type="button" class="blue olegs-qol-runic-entry__tattoo-control" data-olegs-qol-action="tattoo.create" title="{{i18n.runicTattoo}}" aria-label="{{i18n.runicTattoo}}" {{#unless canCreateRunicTattoo}}disabled{{/unless}}><span class="olegs-qol-runic-entry__tattoo-icon" aria-hidden="true">ᚱ</span></button>{{/if}}
-            <button type="button" class="blue olegs-qol-runic-entry__manage-control" data-olegs-qol-action="repertoire.manage" title="{{i18n.manageRepertoire}}" aria-label="{{i18n.manageRepertoire}}" {{#unless canManageRepertoire}}disabled{{/unless}}><i class="fa-solid fa-book-open" inert></i><span>{{i18n.manageRepertoire}}</span></button>
-            <button type="button" class="olegs-qol-runic-entry__empty-level-toggle" data-olegs-qol-action="levels.toggle-empty" aria-pressed="{{#if hideEmptyRunicLevels}}true{{else}}false{{/if}}" title="{{#if hideEmptyRunicLevels}}{{i18n.showEmptyLevels}}{{else}}{{i18n.hideEmptyLevels}}{{/if}}" aria-label="{{#if hideEmptyRunicLevels}}{{i18n.showEmptyLevels}}{{else}}{{i18n.hideEmptyLevels}}{{/if}}"><i class="fa-solid {{#if hideEmptyRunicLevels}}fa-eye-slash{{else}}fa-eye{{/if}}" inert></i></button>
-            <button type="button" class="olegs-qol-runic-entry__icon-control" data-olegs-qol-action="entry.remove" title="{{i18n.removeRunicEntry}}" aria-label="{{i18n.removeRunicEntry}}" {{#unless canManageEntry}}disabled{{/unless}}><i class="fa-solid fa-trash" inert></i></button>
+            {{#if hasRunicTattooFeat}}<button type="button" class="blue olegs-qol-runic-entry__tattoo-control" data-repertoire-control="header-tattoo" data-olegs-qol-action="tattoo.create" title="{{i18n.runicTattoo}}" aria-label="{{i18n.runicTattoo}}" {{#unless canCreateRunicTattoo}}disabled{{/unless}}><span class="olegs-qol-runic-entry__tattoo-icon" aria-hidden="true">ᚱ</span></button>{{/if}}
+            <button type="button" class="blue olegs-qol-runic-entry__manage-control" data-repertoire-control="header-manage" data-olegs-qol-action="repertoire.manage" title="{{i18n.manageRepertoire}}" aria-label="{{i18n.manageRepertoire}}" {{#unless canManageRepertoire}}disabled{{/unless}}><i class="fa-solid fa-book-open" inert></i><span>{{i18n.manageRepertoire}}</span></button>
+            <button type="button" class="olegs-qol-runic-entry__empty-level-toggle" data-repertoire-control="header-empty-levels" data-olegs-qol-action="levels.toggle-empty" aria-pressed="{{#if hideEmptyRunicLevels}}true{{else}}false{{/if}}" title="{{#if hideEmptyRunicLevels}}{{i18n.showEmptyLevels}}{{else}}{{i18n.hideEmptyLevels}}{{/if}}" aria-label="{{#if hideEmptyRunicLevels}}{{i18n.showEmptyLevels}}{{else}}{{i18n.hideEmptyLevels}}{{/if}}"><i class="fa-solid {{#if hideEmptyRunicLevels}}fa-eye-slash{{else}}fa-eye{{/if}}" inert></i></button>
+            <button type="button" class="olegs-qol-runic-entry__icon-control" data-repertoire-control="header-remove" data-olegs-qol-action="entry.remove" title="{{i18n.removeRunicEntry}}" aria-label="{{i18n.removeRunicEntry}}" {{#unless canManageEntry}}disabled{{/unless}}><i class="fa-solid fa-trash" inert></i></button>
         </div>
     </header>
+{{else if canManageEntry}}
+    <button type="button" class="blue olegs-qol-add-runic-entry" data-repertoire-control="header-add" data-olegs-qol-action="entry.add" title="{{i18n.addRunicEntry}}" aria-label="{{i18n.addRunicEntry}}"><i class="fa-solid fa-plus" inert></i>{{i18n.addRunicEntry}}</button>
+{{else}}
+    <div hidden></div>
+{{/if}}
+{{/if}}
 
+{{#if (eq partId "statistics")}}
+{{#if entryEnabled}}
     <div class="olegs-qol-runic-entry__statistics" aria-label="{{i18n.title}}">
-        <span class="olegs-qol-runic-entry__stat"><span>{{localize "PF2E.Actor.Character.ClassDC.Label"}}</span><strong{{#unless classDC.hasValue}} aria-label="{{i18n.classDcValueAria}}"{{/unless}}>{{#if classDC.hasValue}}{{classDC.value}}{{else}}—{{/if}}</strong></span>
-        {{#if classDC.proficiency}}<span class="olegs-qol-runic-entry__dc-proficiency olegs-qol-runic-entry__dc-proficiency--{{classDC.proficiencySlug}}">{{classDC.proficiency}}</span>{{/if}}
-        <span class="olegs-qol-runic-entry__stat"><span>{{i18n.knownRunes}}</span><strong>{{knownRunesCurrent}} / {{knownRunesMaximum}}</strong></span>
-        <span class="olegs-qol-runic-entry__stat"><span>{{i18n.etchedRunes}}</span><strong>{{etchedRunesCurrent}} / {{etchedRunesMaximum}}</strong></span>
-        {{#if hasExpandedGlossary}}<span class="olegs-qol-runic-entry__stat"><span>{{i18n.expandedGlossary}}</span><strong>{{expandedGlossaryCurrent}} / {{expandedGlossaryMaximum}}</strong></span>{{/if}}
+        <span class="olegs-qol-runic-entry__stat" data-repertoire-control="class-dc"><span>{{localize "PF2E.Actor.Character.ClassDC.Label"}}</span><strong{{#unless classDC.hasValue}} aria-label="{{i18n.classDcValueAria}}"{{/unless}}>{{#if classDC.hasValue}}{{classDC.value}}{{else}}—{{/if}}</strong></span>
+        {{#if classDC.proficiency}}<span data-repertoire-control="dc-proficiency" class="olegs-qol-runic-entry__dc-proficiency olegs-qol-runic-entry__dc-proficiency--{{classDC.proficiencySlug}}">{{classDC.proficiency}}</span>{{/if}}
+        <span class="olegs-qol-runic-entry__stat" data-repertoire-control="known-counter"><span>{{i18n.knownRunes}}</span><strong>{{knownRunesCurrent}} / {{knownRunesMaximum}}</strong></span>
+        <span class="olegs-qol-runic-entry__stat" data-repertoire-control="etched-counter"><span>{{i18n.etchedRunes}}</span><strong>{{etchedRunesCurrent}} / {{etchedRunesMaximum}}</strong></span>
+        {{#if hasExpandedGlossary}}<span class="olegs-qol-runic-entry__stat" data-repertoire-control="expanded-counter"><span>{{i18n.expandedGlossary}}</span><strong>{{expandedGlossaryCurrent}} / {{expandedGlossaryMaximum}}</strong></span>{{/if}}
     </div>
+{{else}}
+    <div hidden></div>
+{{/if}}
+{{/if}}
 
-    {{#if hasRunicTattoo}}
-    <section class="olegs-qol-runic-entry__section olegs-qol-runic-entry__application-section" aria-labelledby="olegs-qol-runic-tattoo-title">
-        <header class="olegs-qol-runic-entry__section-header"><h4 id="olegs-qol-runic-tattoo-title">{{i18n.runicTattoo}}</h4></header>
+{{#if (eq partId "tattoo")}}
+{{#if (and entryEnabled hasRunicTattoo)}}
+    <section class="olegs-qol-runic-entry__section olegs-qol-runic-entry__application-section" aria-labelledby="olegs-qol-runic-tattoo-title-{{repertoireId}}">
+        <header class="olegs-qol-runic-entry__section-header"><h4 id="olegs-qol-runic-tattoo-title-{{repertoireId}}">{{i18n.runicTattoo}}</h4></header>
         <ol class="olegs-qol-runic-entry__applications olegs-qol-runic-entry__applications--standalone">{{#each tattooRunes}}{{> applicationRow placement="tattoo"}}{{/each}}</ol>
     </section>
-    {{/if}}
+{{else}}
+    <div hidden></div>
+{{/if}}
+{{/if}}
 
-    {{#if hasOrbitingRunestones}}
-    <section class="olegs-qol-runic-entry__section olegs-qol-runic-entry__application-section" aria-labelledby="olegs-qol-orbiting-runestone-title">
-        <header class="olegs-qol-runic-entry__section-header"><h4 id="olegs-qol-orbiting-runestone-title">{{i18n.orbitingRunestone.title}}</h4></header>
+{{#if (eq partId "orbiting")}}
+{{#if (and entryEnabled hasOrbitingRunestones)}}
+    <section class="olegs-qol-runic-entry__section olegs-qol-runic-entry__application-section" aria-labelledby="olegs-qol-orbiting-runestone-title-{{repertoireId}}">
+        <header class="olegs-qol-runic-entry__section-header"><h4 id="olegs-qol-orbiting-runestone-title-{{repertoireId}}">{{i18n.orbitingRunestone.title}}</h4></header>
         <ol class="olegs-qol-runic-entry__applications olegs-qol-runic-entry__applications--standalone">{{#each orbitingRunestones}}{{> applicationRow placement="orbitingRunestone"}}{{/each}}</ol>
     </section>
-    {{/if}}
+{{else}}
+    <div hidden></div>
+{{/if}}
+{{/if}}
 
-    {{#if hasTracedRunes}}
-    <section class="olegs-qol-runic-entry__section olegs-qol-runic-entry__application-section" aria-labelledby="olegs-qol-traced-runes-title">
-        <header class="olegs-qol-runic-entry__section-header"><h4 id="olegs-qol-traced-runes-title">{{i18n.tracedRunes}}</h4></header>
+{{#if (eq partId "traced")}}
+{{#if (and entryEnabled hasTracedRunes)}}
+    <section class="olegs-qol-runic-entry__section olegs-qol-runic-entry__application-section" aria-labelledby="olegs-qol-traced-runes-title-{{repertoireId}}">
+        <header class="olegs-qol-runic-entry__section-header"><h4 id="olegs-qol-traced-runes-title-{{repertoireId}}">{{i18n.tracedRunes}}</h4></header>
         <ol class="olegs-qol-runic-entry__applications olegs-qol-runic-entry__applications--standalone">{{#each tracedRunes}}{{> applicationRow placement="traced"}}{{/each}}</ol>
     </section>
-    {{/if}}
+{{else}}
+    <div hidden></div>
+{{/if}}
+{{/if}}
 
-    {{#if hasEtchedRunes}}
-    <section class="olegs-qol-runic-entry__section olegs-qol-runic-entry__application-section" aria-labelledby="olegs-qol-etched-runes-title">
-        <header class="olegs-qol-runic-entry__section-header"><h4 id="olegs-qol-etched-runes-title">{{i18n.etchedRunes}}</h4></header>
+{{#if (eq partId "etched")}}
+{{#if (and entryEnabled hasEtchedRunes)}}
+    <section class="olegs-qol-runic-entry__section olegs-qol-runic-entry__application-section" aria-labelledby="olegs-qol-etched-runes-title-{{repertoireId}}">
+        <header class="olegs-qol-runic-entry__section-header"><h4 id="olegs-qol-etched-runes-title-{{repertoireId}}">{{i18n.etchedRunes}}</h4></header>
         <ol class="olegs-qol-runic-entry__applications olegs-qol-runic-entry__applications--standalone">{{#each etchedRunes}}{{> applicationRow placement="etched"}}{{/each}}</ol>
     </section>
-    {{/if}}
+{{else}}
+    <div hidden></div>
+{{/if}}
+{{/if}}
 
-    {{#if hasAttentionApplications}}
-    <section class="olegs-qol-runic-entry__section olegs-qol-runic-entry__attention-section" aria-labelledby="olegs-qol-rune-attention-title">
-        <header class="olegs-qol-runic-entry__section-header"><h4 id="olegs-qol-rune-attention-title">{{i18n.applicationsRequiringAttention}}</h4></header>
+{{#if (eq partId "attention")}}
+{{#if (and entryEnabled hasAttentionApplications)}}
+    <section class="olegs-qol-runic-entry__section olegs-qol-runic-entry__attention-section" aria-labelledby="olegs-qol-rune-attention-title-{{repertoireId}}">
+        <header class="olegs-qol-runic-entry__section-header"><h4 id="olegs-qol-rune-attention-title-{{repertoireId}}">{{i18n.applicationsRequiringAttention}}</h4></header>
         <ol class="olegs-qol-runic-entry__applications olegs-qol-runic-entry__applications--attention">{{#each attentionApplications}}{{> applicationRow placement=placement}}{{/each}}</ol>
     </section>
-    {{/if}}
+{{else}}
+    <div hidden></div>
+{{/if}}
+{{/if}}
 
+{{#if (eq partId "known")}}
+{{#if entryEnabled}}
     <section class="olegs-qol-runic-entry__section olegs-qol-runic-entry__known-section" aria-label="{{i18n.knownRunes}}">
         <ol class="olegs-qol-runic-entry__level-groups">
             {{#each knownRuneGroups}}
@@ -81,11 +109,11 @@
                 {{#if records.length}}
                 <ol class="olegs-qol-runic-entry__rune-list">
                     {{#each records}}
-                    <li class="olegs-qol-runic-entry__rune-row olegs-qol-runic-entry__known-rune {{#if isDiacritic}}olegs-qol-runic-entry__rune-row--diacritic{{/if}} {{#if unavailable}}olegs-qol-runic-entry__rune-row--unavailable{{/if}}">
+                    <li data-known-rune="{{contentId}}" class="olegs-qol-runic-entry__rune-row olegs-qol-runic-entry__known-rune {{#if isDiacritic}}olegs-qol-runic-entry__rune-row--diacritic{{/if}} {{#if unavailable}}olegs-qol-runic-entry__rune-row--unavailable{{/if}}">
                         <div class="olegs-qol-runic-entry__rune-summary">
                             <button type="button" class="olegs-qol-runic-entry__rune-icon olegs-qol-runesmith-card-icon" data-olegs-qol-action="rune.chat" data-olegs-qol-placement="repertoire" data-olegs-qol-send-rune-card data-olegs-qol-content-id="{{contentId}}" title="{{sendCardAria}}" aria-label="{{sendCardAria}}"><img src="{{img}}" alt="" aria-hidden="true"><i class="fa-solid fa-comment olegs-qol-runesmith-card-indicator" aria-hidden="true"></i></button>
                             <div class="olegs-qol-runic-entry__rune-main">
-                                <button type="button" class="olegs-qol-runic-entry__rune-name" data-olegs-qol-action="description.toggle" data-olegs-qol-placement="repertoire" data-olegs-qol-toggle-rune-description data-olegs-qol-content-id="{{contentId}}" aria-expanded="false" aria-controls="{{descriptionId}}" title="{{../../i18n.showRuneDescription}}" aria-label="{{../../i18n.showRuneDescription}}"><i class="fa-solid fa-chevron-right olegs-qol-runic-entry__description-indicator" aria-hidden="true"></i>{{name}}</button>
+                                <button type="button" class="olegs-qol-runic-entry__rune-name" data-olegs-qol-action="description.toggle" data-olegs-qol-placement="repertoire" data-olegs-qol-toggle-rune-description data-olegs-qol-content-id="{{contentId}}" aria-expanded="false" aria-controls="{{@root.repertoireId}}-{{descriptionId}}" title="{{../../i18n.showRuneDescription}}" aria-label="{{../../i18n.showRuneDescription}}"><i class="fa-solid fa-chevron-right olegs-qol-runic-entry__description-indicator" aria-hidden="true"></i>{{name}}</button>
                                 <div class="olegs-qol-runic-entry__rune-meta">{{#if traitsText}}<span class="olegs-qol-runic-entry__rune-traits">{{traitsText}}</span>{{/if}}</div>
                             </div>
                             <div class="olegs-qol-runic-entry__quick-actions" aria-label="{{../../i18n.runeActions}}">
@@ -98,7 +126,7 @@
                             </div>
                             {{#if unavailable}}<span class="olegs-qol-runic-entry__rune-lock" role="img" title="{{unavailableTitle}}" aria-label="{{unavailableAria}}"><i class="fa-solid fa-lock" aria-hidden="true"></i></span>{{/if}}
                         </div>
-                        <div id="{{descriptionId}}" class="olegs-qol-runic-entry__rune-description" data-olegs-qol-rune-description="{{contentId}}" hidden>
+                        <div id="{{@root.repertoireId}}-{{descriptionId}}" class="olegs-qol-runic-entry__rune-description" data-olegs-qol-rune-description="{{contentId}}" hidden>
                             <div class="olegs-qol-runic-entry__description-content" data-olegs-qol-rune-description-content></div>
                             {{#if runeSpecificActions}}{{#if isRuneSpecificControlsPilot}}<section class="olegs-qol-runic-entry__rune-control-section olegs-qol-runic-entry__rune-control-section--pilot" aria-label="{{../../i18n.runeSpecificActions}}"><header class="olegs-qol-runic-entry__rune-control-header">{{../../i18n.runeSpecificActions}}</header><div class="olegs-qol-runic-entry__rune-specific-actions">{{{runeSpecificActions}}}</div></section>{{else}}<div class="olegs-qol-runic-entry__rune-specific-actions">{{{runeSpecificActions}}}</div>{{/if}}{{/if}}
                         </div>
@@ -112,5 +140,7 @@
         {{#unless hasKnownRunes}}<p class="olegs-qol-runic-entry__empty-state">{{i18n.noKnownRunes}}</p>{{/unless}}
         {{#if knownRunesOverLimit}}<p class="olegs-qol-runic-entry__repertoire-warning">{{knownRunesOverLimitText}}</p>{{/if}}
     </section>
-</section>
+{{else}}
+    <div hidden></div>
+{{/if}}
 {{/if}}

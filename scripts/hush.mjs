@@ -1,5 +1,5 @@
 import { executeAuthorityAsGM } from "./authority/socketlib-authority.mjs";
-import { isAfterimageAutoCreateEnabled } from "./afterimage.mjs";
+import { teleportWithDepartureAfterimage } from "./afterimage.mjs";
 import { runWarpPathDirectTeleport, startWarpPathSelection, validateHushDestination } from "./warp-path.mjs";
 import { getPartTheVeilEffects } from "./veil-dancer-part-the-veil.mjs";
 
@@ -11,7 +11,7 @@ const HUSH_RANGE = 60;
 const HUSH_IMMUNITY_FLAG = "hushImmunity";
 const HUSH_CARD_FLAG = "hush";
 const HUSH_IMMUNITY_MARKER = "olegs-qol-hush-immunity";
-const HUSH_ICON = `modules/${MODULE_ID}/assets/hush.png`;
+const HUSH_ICON = `modules/${MODULE_ID}/assets/hush.webp`;
 const SILENCE_UUID = "Compendium.pf2e.spell-effects.Item.mmJNE57hC7G3SPae";
 const NATIVE_USE_BOUND = "olegsQolHushUseBound";
 const PF2E_TWO_ACTIONS_ICON = "systems/pf2e/icons/actions/TwoActions.webp";
@@ -150,8 +150,12 @@ function selectedTarget() {
 function immunityEffects(targetActor, sourceActorUuid) {
     return [...(targetActor?.itemTypes?.effect ?? [])].filter((effect) => {
         const data = effect.flags?.[MODULE_ID]?.[HUSH_IMMUNITY_FLAG];
-        return data?.marker === HUSH_IMMUNITY_MARKER && data?.sourceActorUuid === sourceActorUuid && effect.isExpired !== true;
+        return data?.marker === HUSH_IMMUNITY_MARKER && data?.sourceActorUuid === sourceActorUuid;
     });
+}
+
+function hasActiveHushImmunity(targetActor, sourceActorUuid) {
+    return immunityEffects(targetActor, sourceActorUuid).some((effect) => !effect.isExpired);
 }
 
 function getCombatSnapshot(sourceActor) {
@@ -182,7 +186,7 @@ function sameProfile(profile, candidate) {
         Number(profile?.reach) === Number(candidate?.reach) && Number(profile?.rangeIncrement) === Number(candidate?.rangeIncrement);
 }
 
-async function teleportHushAuthority({ sourceActorUuid, sourceTokenUuid, targetTokenUuid, sceneUuid, actionItemId, activationId, profile, destination, requestingUserId }) {
+async function teleportHushAuthority({ sourceActorUuid, sourceTokenUuid, targetTokenUuid, sceneUuid, actionItemId, activationId, profile, destination, requestingUserId, language }) {
     if (!game.user?.isGM || game.users?.activeGM !== game.user ||
         ![sourceActorUuid, sourceTokenUuid, targetTokenUuid, sceneUuid, actionItemId, activationId, requestingUserId].every((value) => typeof value === "string" && value) ||
         !destination || !Number.isFinite(destination.x) || !Number.isFinite(destination.y) || !profile) return { ok: false, code: "hush-unavailable" };
@@ -196,11 +200,14 @@ async function teleportHushAuthority({ sourceActorUuid, sourceTokenUuid, targetT
         scene?.documentName !== "Scene" || !requester || !sourceActor.testUserPermission?.(requester, CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER) ||
         !hasVeilDancerDedication(sourceActor) || !getPartTheVeilEffects(sourceActor).length || slug(action) !== HUSH_FEAT_SLUG || sourceToken.actor?.uuid !== sourceActorUuid || sourceToken.parent?.uuid !== sceneUuid ||
         targetToken.parent?.uuid !== sceneUuid || !isCreatureActor(targetToken.actor) || canvas?.scene?.uuid !== sceneUuid ||
-        immunityEffects(targetToken.actor, sourceActorUuid).length || !choice) return { ok: false, code: "hush-unavailable" };
+        hasActiveHushImmunity(targetToken.actor, sourceActorUuid) || !choice) return { ok: false, code: "hush-unavailable" };
     const validation = validateHushDestination({ sourceToken: sourceToken.object, targetToken: targetToken.object, position: destination, range: HUSH_RANGE, strike: profile });
     if (!validation.ok) return { ok: false, code: "hush-destination-invalid" };
-    await sourceToken.update({ x: destination.x, y: destination.y }, { animation: { duration: 0 }, teleport: true, olegsQolHush: activationId });
-    return { ok: true };
+    const moved = await teleportWithDepartureAfterimage({
+        sourceActor, sourceToken, scene, language, destination: { x: destination.x, y: destination.y },
+        options: { olegsQolHush: activationId },
+    });
+    return moved ? { ok: true } : { ok: false, code: "hush-unavailable" };
 }
 
 function findAttackItemId(message) {
@@ -211,6 +218,10 @@ function findAttackItemId(message) {
 
 function hushDamageMarker(activationId) {
     return `olegs-qol:hush:${activationId}`;
+}
+
+function hushStrikeMarker(activationId) {
+    return `olegs-qol:hush-strike:${activationId}`;
 }
 
 function hasHushDamageMarker(message, activationId) {
@@ -228,6 +239,25 @@ function purgeExpiredTrackers() {
     for (const [attackMessageId, tracker] of strikeTrackers) {
         if (!trackerStillCurrent(tracker)) strikeTrackers.delete(attackMessageId);
     }
+}
+
+function findPendingHushActivation(message) {
+    const context = message?.flags?.pf2e?.context;
+    if (context?.type !== "attack-roll" || context.action !== "strike" || !Array.isArray(context.options)) return null;
+    const itemId = findAttackItemId(message);
+    return [...pendingActivations.values()].find((activation) =>
+        activation.sourceActorUuid === context.origin?.actor && activation.profile.itemId === itemId &&
+        context.options.includes(hushStrikeMarker(activation.activationId)) && trackerStillCurrent(activation)
+    ) ?? null;
+}
+
+/**
+ * Read-only compatibility view for the Strike selected by an unresolved Hush.
+ * The actual chat lifecycle remains owned by handleHushChatMessage.
+ */
+export function isPendingHushStrikeMessage(message) {
+    const context = message?.flags?.pf2e?.context ?? null;
+    return ["success", "criticalSuccess"].includes(context?.outcome) && Boolean(findPendingHushActivation(message));
 }
 
 function getBestDc(actor) {
@@ -263,14 +293,14 @@ async function createSaveCard(tracker) {
 }
 
 async function postForceDamage({ sourceActor, formula }) {
-    const enriched = await TextEditor.enrichHTML(`@Damage[${formula}[force]|baseFormula:${formula}[force]|immutable:true]`, {
+    const enriched = await foundry.applications.ux.TextEditor.implementation.enrichHTML(`@Damage[${formula}[force]|baseFormula:${formula}[force]|immutable:true]`, {
         relativeTo: sourceActor, rollData: sourceActor.getRollData?.() ?? {},
     });
     const holder = document.createElement("div");
     holder.innerHTML = enriched;
     const link = holder.querySelector("a[data-damage-roll]");
     if (!(link instanceof HTMLElement)) throw new Error("PF2e force damage roll is unavailable.");
-    await TextEditor._onClickInlineRoll({ target: link, ctrlKey: false, metaKey: false, shiftKey: !game.user?.settings?.showDamageDialogs });
+    await foundry.applications.ux.TextEditor.implementation._onClickInlineRoll({ target: link, ctrlKey: false, metaKey: false, shiftKey: Boolean(game.user?.settings?.showDamageDialogs) });
 }
 
 function hushImmunitySource({ sourceActor, activationId }) {
@@ -291,7 +321,10 @@ async function refreshImmunity({ sourceActor, targetActor, activationId }) {
     const source = hushImmunitySource({ sourceActor, activationId });
     const [existing] = immunityEffects(targetActor, sourceActor.uuid);
     if (existing) {
-        await existing.update({ name: source.name, img: source.img, system: source.system, flags: source.flags });
+        await existing.update({
+            name: source.name, img: source.img, system: source.system, flags: source.flags,
+            "system.start.value": game.time.worldTime,
+        });
         return existing;
     }
     const [created] = await targetActor.createEmbeddedDocuments("Item", [source]);
@@ -354,22 +387,16 @@ async function resolveHushSaveAuthority({ sourceActorUuid, cardMessageId, activa
 }
 
 async function runHushFlow({ actor, sourceToken, targetToken, feat, event }) {
-    if (immunityEffects(targetToken.actor, actor.uuid).length) return ui.notifications.warn(localize("immune"));
+    if (hasActiveHushImmunity(targetToken.actor, actor.uuid)) return ui.notifications.warn(localize("immune"));
     const choice = await chooseStrike(actor);
     if (!choice) return;
     const activationId = foundry.utils.randomID();
-    for (const [id, activation] of pendingActivations) if (activation.sourceActorUuid === actor.uuid) pendingActivations.delete(id);
-    for (const [attackMessageId, tracker] of strikeTrackers) if (tracker.sourceActorUuid === actor.uuid) strikeTrackers.delete(attackMessageId);
-    pendingActivations.set(activationId, {
+    const activation = {
         activationId, sourceActorUuid: actor.uuid, sourceTokenUuid: sourceToken.document.uuid,
         targetActorUuid: targetToken.actor.uuid, targetTokenUuid: targetToken.document.uuid,
         actionItemId: feat.id, profile: profileFromChoice(choice), combat: getCombatSnapshot(actor),
-    });
+    };
     const begin = async ({ destination }) => {
-        if (isAfterimageAutoCreateEnabled(actor)) {
-            const result = await executeAuthorityAsGM("createAfterimage", { sourceActorUuid: actor.uuid, sourceTokenUuid: sourceToken.document.uuid, sceneUuid: canvas.scene.uuid }, { notify: false });
-            if (!result?.ok) console.warn("Oleg's QoL | Hush Afterimage creation failed.", result);
-        }
         const teleported = await runWarpPathDirectTeleport({
             sourceToken, destination,
             onTeleport: () => executeAuthorityAsGM("teleportHush", {
@@ -378,15 +405,18 @@ async function runHushFlow({ actor, sourceToken, targetToken, feat, event }) {
             }, { notify: false }),
         });
         if (!teleported?.ok) {
-            pendingActivations.delete(activationId);
             return ui.notifications.warn(localize("destinationRejected"));
         }
+        for (const [id, other] of pendingActivations) if (other.sourceActorUuid === actor.uuid) pendingActivations.delete(id);
+        for (const [attackMessageId, tracker] of strikeTrackers) if (tracker.sourceActorUuid === actor.uuid) strikeTrackers.delete(attackMessageId);
+        pendingActivations.set(activationId, activation);
         try {
-            await choice.map.variant.roll({ event, target: targetToken });
+            await choice.map.variant.roll({ event, target: targetToken, options: [hushStrikeMarker(activationId)] });
         } catch (error) {
-            pendingActivations.delete(activationId);
             console.error("Oleg's QoL | Hush Strike failed.", error);
             ui.notifications.error(localize("strikeFailed"));
+        } finally {
+            pendingActivations.delete(activationId);
         }
     };
     await startWarpPathSelection({
@@ -432,17 +462,14 @@ export function handleHushChatMessage(message, _options, userId) {
     const context = message?.flags?.pf2e?.context ?? null;
     if (!context || userId !== game.user?.id || message.author?.id !== game.user?.id) return;
     if (context.type === "attack-roll" && context.action === "strike") {
-        const originActorUuid = context.origin?.actor ?? null;
-        const itemId = findAttackItemId(message);
-        for (const [activationId, activation] of pendingActivations) {
-            if (activation.sourceActorUuid !== originActorUuid || activation.profile.itemId !== itemId || !trackerStillCurrent({ combat: activation.combat })) continue;
-            pendingActivations.delete(activationId);
-            if (!["success", "criticalSuccess"].includes(String(context.outcome))) return;
-            const tracker = { ...activation, attackMessageId: message.id };
-            strikeTrackers.set(message.id, tracker);
-            void message.update({ [`flags.${MODULE_ID}.${HUSH_CARD_FLAG}.attackTracker`]: { activationId, attackMessageId: message.id, sourceActorUuid: activation.sourceActorUuid, targetTokenUuid: activation.targetTokenUuid, profile: activation.profile, combat: activation.combat } });
-            return;
-        }
+        const activation = findPendingHushActivation(message);
+        if (!activation) return;
+        const { activationId } = activation;
+        pendingActivations.delete(activationId);
+        if (!["success", "criticalSuccess"].includes(context.outcome)) return;
+        const tracker = { ...activation, attackMessageId: message.id };
+        strikeTrackers.set(message.id, tracker);
+        void message.update({ [`flags.${MODULE_ID}.${HUSH_CARD_FLAG}.attackTracker`]: { activationId, attackMessageId: message.id, sourceActorUuid: activation.sourceActorUuid, targetTokenUuid: activation.targetTokenUuid, profile: activation.profile, combat: activation.combat } });
         return;
     }
     if (context.type !== "damage-roll") return;

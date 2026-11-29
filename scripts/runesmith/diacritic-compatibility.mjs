@@ -49,9 +49,9 @@ const FOB_COMPATIBLE_BASE_RUNE_IDS = new Set([
     "runesmith.rune.ulgatus", "runesmith.rune.yudici", "runesmith.rune.aiuen",
     "runesmith.rune.piteregrin",
 ]);
-const ETCHED_RUNE_DIACRITIC_ICON = "modules/olegs-qol/assets/icons/runesmith-rune-diacritic.png";
-const TRACED_RUNE_ICON = "modules/olegs-qol/assets/icons/runesmith-rune-traced.png";
-const TRACED_RUNE_DIACRITIC_ICON = "modules/olegs-qol/assets/icons/runesmith-rune-diacritic-traced.png";
+const ETCHED_RUNE_DIACRITIC_ICON = "modules/olegs-qol/assets/icons/runesmith-rune-diacritic.webp";
+const TRACED_RUNE_ICON = "modules/olegs-qol/assets/icons/runesmith-rune-traced.webp";
+const TRACED_RUNE_DIACRITIC_ICON = "modules/olegs-qol/assets/icons/runesmith-rune-diacritic-traced.webp";
 
 /** Stable content-ID compatibility data derived from the packaged Runesmith documents. */
 export const DIACRITIC_COMPATIBILITY = Object.freeze({
@@ -126,6 +126,14 @@ export function getRunesmithApplicationIcon(baseRune, diacritic, placement = "et
     const attached = validAttachedDiacritic(diacritic);
     if (placement === "traced") return attached ? TRACED_RUNE_DIACRITIC_ICON : TRACED_RUNE_ICON;
     return attached ? ETCHED_RUNE_DIACRITIC_ICON : baseRune?.img ?? "";
+}
+
+/** Keep a saved PNG when it represents the same application art. */
+export function getSynchronizedRunesmithEffectIcon(currentIcon, desiredIcon) {
+    const hasLegacyPng = [ETCHED_RUNE_DIACRITIC_ICON, TRACED_RUNE_ICON, TRACED_RUNE_DIACRITIC_ICON]
+        .includes(desiredIcon);
+    if (hasLegacyPng && currentIcon === desiredIcon.replace(/\.webp$/, ".png")) return currentIcon;
+    return desiredIcon;
 }
 
 export function getDiacriticCompatibility(diacritic, baseRune, applications = []) {

@@ -208,7 +208,7 @@ async function getEnrichedRuneDescription(record, actor) {
         return {
             document: null,
             name: record.name,
-            description: await TextEditor.enrichHTML(record.description, {
+            description: await foundry.applications.ux.TextEditor.implementation.enrichHTML(record.description, {
                 rollData: actor?.getRollData?.() ?? {},
             }),
         };
@@ -221,7 +221,7 @@ async function getEnrichedRuneDescription(record, actor) {
     return {
         document,
         name: document.name,
-        description: await TextEditor.enrichHTML(rawDescription, {
+        description: await foundry.applications.ux.TextEditor.implementation.enrichHTML(rawDescription, {
             relativeTo: document,
             rollData: actor?.getRollData?.() ?? document.getRollData?.() ?? {},
         }),
@@ -936,16 +936,6 @@ class RunesmithRepertoireApplication extends
         }
 
         ui.notifications.info(localize("repertoireSaved"));
-        try {
-            if (this.actor.sheet?.rendered) {
-                await this.actor.sheet.render({ force: true });
-            }
-        } catch (error) {
-            console.error(
-                "Oleg's QoL | Failed to refresh the Runesmith actor sheet.",
-                error
-            );
-        }
         await this.close();
     }
 }

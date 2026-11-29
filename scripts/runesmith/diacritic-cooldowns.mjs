@@ -62,7 +62,7 @@ export async function startRunesmithDiacriticCooldown(sourceActor, contentId) {
     const [effect] = await sourceActor.createEmbeddedDocuments("Item", [{
         name: game.i18n.localize(cooldown.nameKey),
         type: "effect",
-        img: "modules/olegs-qol/assets/icons/runesmith-diacritic-red.png",
+        img: "modules/olegs-qol/assets/icons/runesmith-diacritic-red.webp",
         system: {
             description: {
                 value: game.i18n.localize(cooldown.descriptionKey),

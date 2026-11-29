@@ -392,8 +392,13 @@ async function restoreSheet(state) {
         console.warn("Oleg's QoL | Failed to restore Warp Path character sheet.", error);
     }
 }
+/** Displace is Foundry's instant, unmeasured teleport action. */
+export function moveTokenToTeleportDestination(token, destination, options) {
+    return token.move({ ...destination, action: "displace" }, { ...options, animate: false });
+}
+
 /** Reuses Warp Path's visual primitives for a direct selected teleport. */
-export async function runWarpPathDirectTeleport({ sourceToken, destinationToken, destination, onDepartureHidden, onTeleport }) {
+export async function runWarpPathDirectTeleport({ sourceToken, destinationToken, destination, onTeleport }) {
     const start = getTokenCenter(sourceToken);
     const arrival = destination ? getTokenCenter(sourceToken, destination) : getTokenCenter(destinationToken);
     const gridSize = Number(canvas?.grid?.size);
@@ -404,7 +409,6 @@ export async function runWarpPathDirectTeleport({ sourceToken, destinationToken,
         if (!useVfx) return (await onTeleport?.()) ?? { ok: false, code: "afterimage-teleport-failed" };
         hideTokenVisual(sourceToken);
         await waitForTokenHideFrame();
-        await onDepartureHidden?.();
         const departurePlayed = await playWarpPathDepartureVfx(sourceToken, start, gridSize, () => restoreTokenVisual(sourceToken, visualState), {});
         const result = await onTeleport?.();
         if (!result?.ok) return result ?? { ok: false, code: "afterimage-teleport-failed" };

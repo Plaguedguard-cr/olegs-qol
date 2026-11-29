@@ -5,7 +5,7 @@ export const BY_YOUR_NAME_DIACRITIC_CONTENT_ID = "runesmith.diacritic.by-your-na
 export const BY_YOUR_NAME_EFFECT_FLAG = "byYourName";
 export const BY_YOUR_NAME_ACTIVE_EFFECT_SLUG = "by-your-name";
 export const BY_YOUR_NAME_IMMUNITY_EFFECT_SLUG = "by-your-name-immunity";
-export const BY_YOUR_NAME_ICON = `modules/${MODULE_ID}/assets/by-your-name.png`;
+export const BY_YOUR_NAME_ICON = `modules/${MODULE_ID}/assets/by-your-name.webp`;
 
 export function hasByYourName(actor) {
     return Boolean(actor?.itemTypes?.feat?.some((item) => item?.type === "feat" &&

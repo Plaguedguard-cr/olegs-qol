@@ -1,2 +1,6 @@
 packs/** binary
 packs/**/CURRENT text eol=lf
+/docs/reports export-ignore
+/packs/*/LOCK export-ignore
+/packs/*/LOG export-ignore
+/packs/*/LOG.old export-ignore

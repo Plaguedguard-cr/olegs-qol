@@ -285,9 +285,26 @@ function hasMovementLineOfEffect(sourceToken, destination) {
 
 function casterCanSeeTarget(sourceToken, targetToken) {
     const center = targetToken?.center;
+    if (!center || targetToken.isVisible === false) return false;
     const lineOfSight = sourceToken?.vision?.los;
-    if (!center || !lineOfSight?.contains?.(center.x, center.y)) return false;
-    return targetToken.isVisible !== false;
+    if (lineOfSight) return lineOfSight.contains(center.x, center.y);
+
+    // A GM client has no vision source for a token it does not control.
+    const document = sourceToken?.document;
+    const level = document?.parent?.levels?.get(document.level);
+    if (!game.user?.isGM || !sourceToken?.hasSight || !level || document.level !== targetToken.document.level ||
+        targetToken.document.hidden || document.hasStatusEffect(CONFIG.specialStatusEffects.BLIND)) return false;
+    const origin = document.getVisionOrigin();
+    const polygon = CONFIG.Canvas.polygonBackends.sight.create(origin, {
+        type: "sight",
+        level,
+        angle: document.sight.angle,
+        rotation: document.rotation,
+        externalRadius: sourceToken.externalRadius,
+        useThreshold: true,
+        surfaceExposure: { threshold: document.parent.grid.distance },
+    });
+    return polygon.contains(center.x, center.y);
 }
 
 export function validateBlinkChargeTarget({ sourceToken, targetToken, range }) {

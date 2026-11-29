@@ -25,8 +25,9 @@ export class RunicEntryController {
     #onActionError;
     #acceptAction;
     #descriptionCache = new Map();
-    #loadingDescriptions = new Set();
-    #runningElements = new WeakSet();
+    #loadingDescriptions = new Map();
+    #runningActions = new Set();
+    #stableActions;
     #clickListener;
 
     constructor({
@@ -38,6 +39,7 @@ export class RunicEntryController {
         onDescriptionError = null,
         onActionError = null,
         acceptAction = null,
+        stableActions = false,
     }) {
         if (!(root instanceof HTMLElement)) throw new TypeError("Runic Entry controller requires an HTML root.");
         if (!registry?.dispatch || !registry?.resolve) throw new TypeError("Runic Entry controller requires an action registry.");
@@ -49,7 +51,8 @@ export class RunicEntryController {
         this.#onDescriptionError = onDescriptionError;
         this.#onActionError = onActionError;
         this.#acceptAction = typeof acceptAction === "function" ? acceptAction : () => true;
-        this.#clickListener = (event) => { void this.#onClick(event); };
+        this.#stableActions = stableActions;
+        this.#clickListener = (event) => { void this.dispatchAction(event, getActionElement(this.#root, event)); };
     }
 
     mount() {
@@ -60,9 +63,26 @@ export class RunicEntryController {
     destroy() {
         this.#root.removeEventListener("click", this.#clickListener);
         controllers.delete(this.#root);
+        this.#descriptionCache.clear();
+        this.#loadingDescriptions.clear();
     }
 
-    async toggleDescription({ intent, element }) {
+    setContext(context, loadDescription) {
+        this.#context = context;
+        this.#loadDescription = loadDescription;
+    }
+
+    invalidateDescription(key) {
+        this.#descriptionCache.delete(key);
+        this.#loadingDescriptions.delete(key);
+    }
+
+    restoreDescription(element) {
+        const intent = normalizeRunicEntryActionIntent({ dataset: element.dataset });
+        if (intent) return this.toggleDescription({ intent, element, restore: true });
+    }
+
+    async toggleDescription({ intent, element, restore = false }) {
         if (typeof this.#loadDescription !== "function" || !(element instanceof HTMLElement)) return null;
         const contentId = intent.contentId;
         const descriptionKey = intent.descriptionKey ?? contentId;
@@ -73,7 +93,7 @@ export class RunicEntryController {
         if (!contentId || !(description instanceof HTMLElement) || this.#loadingDescriptions.has(descriptionKey)) {
             return null;
         }
-        if (element.getAttribute("aria-expanded") === "true") {
+        if (!restore && element.getAttribute("aria-expanded") === "true") {
             this.#setDescriptionExpanded(element, description, false);
             return false;
         }
@@ -85,21 +105,24 @@ export class RunicEntryController {
             return true;
         }
 
-        this.#loadingDescriptions.add(descriptionKey);
+        const request = {};
+        this.#loadingDescriptions.set(descriptionKey, request);
         element.setAttribute("aria-busy", "true");
         try {
             const html = await this.#loadDescription({ intent, contentId, descriptionKey });
             if (typeof html !== "string") throw new Error("Runic Entry description loader returned invalid content.");
+            if (this.#loadingDescriptions.get(descriptionKey) !== request || !this.#root.contains(description)) return null;
             this.#descriptionCache.set(descriptionKey, html);
-            if (!this.#root.contains(description)) return null;
             descriptionContent.innerHTML = html;
             this.#setDescriptionExpanded(element, description, true);
             return true;
         } catch (error) {
-            this.#onDescriptionError?.(error, { intent, contentId, descriptionKey });
+            if (this.#loadingDescriptions.get(descriptionKey) === request) {
+                this.#onDescriptionError?.(error, { intent, contentId, descriptionKey });
+            }
             return null;
         } finally {
-            this.#loadingDescriptions.delete(descriptionKey);
+            if (this.#loadingDescriptions.get(descriptionKey) === request) this.#loadingDescriptions.delete(descriptionKey);
             element.removeAttribute("aria-busy");
         }
     }
@@ -115,18 +138,21 @@ export class RunicEntryController {
         description.hidden = !expanded;
     }
 
-    async #onClick(event) {
-        const element = getActionElement(this.#root, event);
-        if (!element || element.disabled) return;
+    async dispatchAction(event, element) {
+        if (!element || !this.#root.contains(element) || element.disabled) return;
         const intent = normalizeRunicEntryActionIntent({ dataset: element.dataset });
         if (!intent || !this.#acceptAction(intent, element)) return;
         const registration = this.#registry.resolve(intent);
-        if (!registration || (registration.exclusive && this.#runningElements.has(element))) return;
+        if (!registration) return;
+        const actionKey = this.#stableActions
+            ? JSON.stringify([intent.type, intent.placement, intent.contentId, intent.applicationId])
+            : element;
 
         event.preventDefault();
         event.stopPropagation();
+        if (registration.exclusive && this.#runningActions.has(actionKey)) return;
         if (registration.exclusive) {
-            this.#runningElements.add(element);
+            this.#runningActions.add(actionKey);
             element.dataset.olegsQolBusy = "true";
         }
         const disabledBefore = element.disabled;
@@ -147,7 +173,7 @@ export class RunicEntryController {
             }
         } finally {
             if (registration.exclusive) {
-                this.#runningElements.delete(element);
+                this.#runningActions.delete(actionKey);
                 delete element.dataset.olegsQolBusy;
             }
             if (registration.disableWhileRunning && element.isConnected) {

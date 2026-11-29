@@ -1,5 +1,5 @@
-/** PF2e 8.4.0-8.4.1 compatibility adapter for a complete void DamageInstance. */
-export const CRUONIGN_IWR_PF2E_VERSIONS = new Set(["8.4.0", "8.4.1"]);
+/** PF2e compatibility adapter for a complete void DamageInstance. */
+export const CRUONIGN_IWR_PF2E_VERSIONS = new Set(["8.4.0", "8.4.1", "8.7.2"]);
 
 function amount(value) {
     const number = Number(value);
@@ -60,7 +60,7 @@ function redirectedResistance({ immunities, resistances, highestEntry, redirects
 }
 
 /**
- * Mirrors the typed non-persistent section of PF2e 8.4.0 applyIWR for the
+ * Mirrors the typed non-persistent section of PF2e applyIWR for the
  * real, already-merged void instance of one qualifying Strike. Shield Block,
  * actor Hardness, HP updates, persistent damage, and healing are intentionally
  * outside this compatibility seam.
@@ -87,7 +87,8 @@ export function getCruonignPostIwrVoidDamage({ actor, instance, rollOptions = []
         precision > 0 && test(entry, new Set([...options, "damage:component:precision"])));
     if (precisionImmunity) total = Math.max(total - Math.min(precision, total), 0);
     if (total === 0) return 0;
-    const weakness = highest(weaknesses, (entry) => test(entry, options));
+    // PF2e applies these weaknesses once to the whole damage roll.
+    const weakness = highest(weaknesses, (entry) => !entry.applyOnce && test(entry, options));
     if (weakness) total += amount(weakness.value);
     const ignored = bypass?.resistance?.ignore ?? [];
     const working = resistances.map((entry) => ({

@@ -66,8 +66,8 @@
     "packRestoreFailed": "Сборник {pack} неполон и не может быть восстановлен автоматически."
   },
   "pf2eCompatibility": {
-    "older": "Oleg’s QoL рассчитан на PF2e 8.4.x. Установлена более старая версия {version}.",
-    "newer": "Oleg’s QoL протестирован с PF2e 8.4.x. Совместимость с версией {version} пока не проверена."
+    "older": "Установленная версия PF2e {version} ниже минимальной для Oleg’s QoL ({minimum}).",
+    "newer": "Установленная версия PF2e {version} новее последней проверенной с Oleg’s QoL ({verified})."
   },
   "checkResult": {
     "publicText": "Экий, вы, сударь, простофиля!"
@@ -180,6 +180,7 @@
     }
   },
   "Runesmith": {
+    "runeTrait": "Руна",
     "addRunicEntry": "Добавить руническую запись",
     "title": "Рунический репертуар",
     "classDcRunesmith": "КС класса Рунописец",
