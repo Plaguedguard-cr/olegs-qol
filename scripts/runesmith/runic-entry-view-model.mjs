@@ -138,11 +138,11 @@ async function buildApplicationView(actor, normalized, knownContentIds, actionRe
  * Presentation-neutral snapshot consumed by the current Handlebars adapter and
  * by future Runic Entry renderers. It contains no HTML, DOM nodes, or listeners.
  */
-export async function buildRunicEntryViewModel(actor, { actionRegistry = null } = {}) {
+export async function buildRunicEntryViewModel(actor, { actionRegistry = null, resolve } = {}) {
     const summary = await runeRegistry.initialize();
-    const registryAvailable = summary?.total === EXPECTED_RUNE_COUNT &&
-        runeRegistry.getAll().length === EXPECTED_RUNE_COUNT;
-    const records = registryAvailable ? runeRegistry.getAll() : [];
+    const registered = summary?.total === EXPECTED_RUNE_COUNT ? runeRegistry.getAll() : [];
+    const registryAvailable = registered.length === EXPECTED_RUNE_COUNT;
+    const records = registryAvailable ? registered : [];
     const knownContentIds = getKnownRunesmithContentIds(actor);
     const ordinaryKnownContentIds = getOrdinaryKnownRunesmithContentIds(actor);
     const expandedGlossaryContentIds = getExpandedGlossaryRunesmithContentIds(actor);
@@ -214,7 +214,7 @@ export async function buildRunicEntryViewModel(actor, { actionRegistry = null } 
         const runes = knownRecords.filter((record) => record.level === level);
         return Object.freeze({ level, runes: Object.freeze(runes), count: runes.length, empty: runes.length === 0 });
     });
-    const normalizedApplications = await buildNormalizedRunicApplications(actor);
+    const normalizedApplications = await buildNormalizedRunicApplications(actor, { resolve });
     const applications = [];
     for (const normalized of normalizedApplications) {
         applications.push(await buildApplicationView(

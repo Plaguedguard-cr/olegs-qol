@@ -1,4 +1,5 @@
 import { escapeHtml } from "../ui/presentation-utils.mjs";
+import { getIndexedRuneEffects, getIndexedRuneRegions, getIndexedRuneSources } from "./document-index.mjs";
 
 const MODULE_ID = "olegs-qol";
 const CONTENT_ID = "runesmith.rune.xinsala";
@@ -34,32 +35,21 @@ async function resolveRegion(application, { sourceActorUuid = null, placement = 
     // Applications created before the Region UUID was retained have no direct
     // link. The Region's immutable source/application flags are the safe
     // recovery path; all fields must agree before it is reused.
-    for (const scene of game.scenes ?? []) {
-        for (const region of scene.regions ?? []) {
-            const flags = getXinsalaRegionFlags(region);
-            if (flags?.contentId !== CONTENT_ID || flags?.applicationId !== application?.applicationId ||
-                (sourceActorUuid && flags.sourceActorUuid !== sourceActorUuid) ||
-                (placement && flags.placement !== placement)) continue;
-            return region;
-        }
-    }
-    return null;
+    const candidates = placement
+        ? getIndexedRuneRegions(`xinsala:${sourceActorUuid}:${application.applicationId}:${placement}`)
+        : getIndexedRuneRegions("xinsala");
+    return candidates.find((region) => {
+        const flags = getXinsalaRegionFlags(region);
+        return flags.applicationId === application.applicationId && flags.sourceActorUuid === sourceActorUuid;
+    }) ?? null;
 }
 
 function tokenInside(region, token) {
-    const point = token?.object?.center ?? token?.center;
+    const document = token?.document ?? token;
+    const point = document?.getCenterPoint?.() ?? token?.object?.center ?? token?.center;
     if (!point) return false;
     const elevation = Number(token.elevation ?? token.document?.elevation ?? 0);
-    const object = region.object ?? canvas.regions?.get?.(region.id) ?? null;
-    for (const candidate of [object, region]) {
-        if (typeof candidate?.testPoint !== "function") continue;
-        // Region placeables and Region documents can use different coordinate
-        // spaces. A negative result from one is not authoritative if the other
-        // public surface can still establish that the token is inside.
-        try { if (candidate.testPoint(point, elevation)) return true; }
-        catch { /* Try the next public Region surface. */ }
-    }
-    return false;
+    return Boolean(region.testPoint?.({ x: point.x, y: point.y, elevation }));
 }
 
 function isRecipient(sourceActor, actor) {
@@ -103,7 +93,7 @@ function passiveSource({ sourceActor, application }) {
                 { key: "FlatModifier", selector: "ac", slug: "xinsala-magic-ac", type: "status", value: 1, predicate: ["origin:trait:magical"] },
                 { key: "FlatModifier", selector: "saving-throw", slug: "xinsala-magic-save", type: "status", value: 1, predicate: ["origin:trait:magical"] },
                 { key: "Resistance", type: "all", value: 10, predicate: ["origin:trait:magical"] },
-            ], slug: null, level: { value: 17 }, traits: { value: ["magical", "rune"], otherTags: [] },
+            ], slug: null, level: { value: 17 }, traits: { value: ["magical"], otherTags: [] },
             duration: { value: -1, unit: "unlimited", expiry: null, sustained: false }, tokenIcon: { show: true },
             unidentified: false, fromSpell: false, badge: null, context: { origin: { actor: sourceActor.uuid } },
         },
@@ -111,24 +101,34 @@ function passiveSource({ sourceActor, application }) {
     };
 }
 
-async function deleteEffects({ sourceActorUuid, applicationId, flag = PASSIVE_FLAG }) {
-    for (const actor of game.actors ?? []) {
-        const ids = [...(actor.items ?? [])].filter((effect) => effectMatches(effect, flag, { sourceActorUuid, applicationId })).map((effect) => effect.id);
-        await deleteEmbeddedItemsSafely(actor, ids);
+function effectsByActor(effects) {
+    const indexed = new Map();
+    for (const effect of effects) {
+        const actor = effect.actor;
+        if (actor?.isToken || !actor?.items?.has(effect.id)) continue;
+        const entry = indexed.get(actor.uuid) ?? { actor, ids: [] };
+        entry.ids.push(effect.id);
+        indexed.set(actor.uuid, entry);
     }
+    return indexed;
+}
+
+async function deleteEffects(effects) {
+    for (const { actor, ids } of effectsByActor(effects).values()) await deleteEmbeddedItemsSafely(actor, ids);
 }
 
 async function synchronizeXinsalaApplicationNow({ sourceActor, application, placement = null }) {
     if (!isXinsalaApplication(application) || sourceActor?.documentName !== "Actor") return { ok: false, code: "invalid-xinsala" };
     const region = await resolveRegion(application, { sourceActorUuid: sourceActor.uuid, placement });
-    const expected = new Set(region ? getXinsalaRecipients(region, sourceActor).map((actor) => actor.uuid) : []);
-    for (const actor of game.actors ?? []) {
-        const effects = [...(actor.items ?? [])].filter((effect) => effectMatches(effect, PASSIVE_FLAG, { sourceActorUuid: sourceActor.uuid, applicationId: application.applicationId }));
-        if (!expected.has(actor.uuid)) {
-            if (effects.length) await deleteEffects({ sourceActorUuid: sourceActor.uuid, applicationId: application.applicationId });
-        } else if (!effects.length) await actor.createEmbeddedDocuments("Item", [passiveSource({ sourceActor, application })]);
-        else if (effects.length > 1) await deleteEmbeddedItemsSafely(actor, effects.slice(1).map((effect) => effect.id));
+    const existing = effectsByActor(getIndexedRuneEffects(`xinsalaPassive:${sourceActor.uuid}:${application.applicationId}`));
+    for (const actor of region ? getXinsalaRecipients(region, sourceActor) : []) {
+        if (actor.isToken) continue;
+        const ids = existing.get(actor.uuid)?.ids ?? [];
+        existing.delete(actor.uuid);
+        if (!ids.length) await actor.createEmbeddedDocuments("Item", [passiveSource({ sourceActor, application })]);
+        else if (ids.length > 1) await deleteEmbeddedItemsSafely(actor, ids.slice(1));
     }
+    for (const { actor, ids } of existing.values()) await deleteEmbeddedItemsSafely(actor, ids);
     return { ok: true };
 }
 
@@ -136,30 +136,68 @@ export async function synchronizeXinsalaApplication({ sourceActor, application, 
     if (!isXinsalaApplication(application) || sourceActor?.documentName !== "Actor") return { ok: false, code: "invalid-xinsala" };
     const key = `${sourceActor.uuid}:${application.applicationId}`;
     const pending = synchronizationLocks.get(key);
-    if (pending) return pending;
-    const operation = synchronizeXinsalaApplicationNow({ sourceActor, application, placement });
-    synchronizationLocks.set(key, operation);
-    try { return await operation; }
-    finally { if (synchronizationLocks.get(key) === operation) synchronizationLocks.delete(key); }
+    if (pending) { pending.changed = true; return pending.operation; }
+    const state = { changed: false, operation: null };
+    synchronizationLocks.set(key, state);
+    state.operation = (async () => {
+        let result;
+        do {
+            state.changed = false;
+            const current = applications(sourceActor).find((entry) => entry.application.applicationId === application.applicationId);
+            result = current
+                ? await synchronizeXinsalaApplicationNow({ sourceActor, ...current })
+                : await deleteEffects(getIndexedRuneEffects(`xinsalaPassive:${key}`));
+        } while (state.changed);
+        return result;
+    })();
+    try { return await state.operation; }
+    finally { synchronizationLocks.delete(key); }
 }
 
 export async function synchronizeAllXinsalaRegions() {
     if (!game.user?.isGM || game.users?.activeGM !== game.user) return { ok: false, code: "not-active-gm" };
     const expected = new Set();
-    for (const sourceActor of game.actors ?? []) {
+    for (const sourceActor of getIndexedRuneSources("xinsala")) {
         for (const { application, placement } of applications(sourceActor)) {
             expected.add(`${sourceActor.uuid}:${application.applicationId}`);
             await synchronizeXinsalaApplication({ sourceActor, application, placement });
         }
     }
-    for (const actor of game.actors ?? []) {
-        const stale = [...(actor.items ?? [])].filter((effect) => {
-            const flag = effect?.flags?.[MODULE_ID]?.[PASSIVE_FLAG];
-            return effect.type === "effect" && flag?.contentId === CONTENT_ID && !expected.has(`${flag.sourceActorUuid}:${flag.applicationId}`);
-        }).map((effect) => effect.id);
-        await deleteEmbeddedItemsSafely(actor, stale);
-    }
+    await deleteEffects(getIndexedRuneEffects("xinsalaPassive").filter((effect) => {
+        const flag = effect.flags[MODULE_ID][PASSIVE_FLAG];
+        return !expected.has(`${flag.sourceActorUuid}:${flag.applicationId}`);
+    }));
     return { ok: true };
+}
+
+export async function synchronizeXinsalaSource(actor, deleted = false) {
+    if (!game.user?.isGM || game.users?.activeGM !== game.user) return;
+    const entries = deleted ? [] : applications(actor);
+    const expected = new Set(entries.map(({ application }) => application.applicationId));
+    for (const entry of entries) await synchronizeXinsalaApplication({ sourceActor: actor, ...entry });
+    await deleteEffects(getIndexedRuneEffects(`xinsalaSource:${actor.uuid}`).filter((effect) =>
+        !expected.has(effect.flags[MODULE_ID][PASSIVE_FLAG].applicationId)));
+}
+
+export async function synchronizeXinsalaRegionDocument(region) {
+    if (!game.user?.isGM || game.users?.activeGM !== game.user) return;
+    const flags = getXinsalaRegionFlags(region);
+    if (flags?.contentId !== CONTENT_ID || !flags.sourceActorUuid || !flags.applicationId) return;
+    const sourceActor = await fromUuid(flags.sourceActorUuid);
+    const entry = applications(sourceActor).find(({ application, placement }) =>
+        application.applicationId === flags.applicationId && placement === flags.placement);
+    if (entry) await synchronizeXinsalaApplication({ sourceActor, ...entry });
+    else await deleteEffects(getIndexedRuneEffects(`xinsalaPassive:${flags.sourceActorUuid}:${flags.applicationId}`));
+}
+
+export function synchronizeXinsalaTokenRegions(token, { actorChanged = false } = {}) {
+    if (!game.user?.isGM || game.users?.activeGM !== game.user || !token?.parent) return;
+    const regions = getIndexedRuneRegions(`xinsala:${token.parent.uuid}`);
+    return Promise.all(regions.filter((region) => {
+        if (actorChanged || tokenInside(region, token)) return true;
+        const flags = getXinsalaRegionFlags(region);
+        return (token.actor?.itemTypes?.effect ?? []).some((effect) => effectMatches(effect, PASSIVE_FLAG, flags));
+    }).map(synchronizeXinsalaRegionDocument));
 }
 
 export async function cleanupXinsalaApplication({ sourceActor, application, placement = null, deleteRegion = true }) {
@@ -168,7 +206,7 @@ export async function cleanupXinsalaApplication({ sourceActor, application, plac
     // Remove recipient Effects before the Region. Deleting the Region emits a
     // hook that reconciles its recipients; reversing this order makes the hook
     // race this explicit cleanup for the same embedded Items.
-    await deleteEffects({ sourceActorUuid: sourceActor.uuid, applicationId: application.applicationId });
+    await deleteEffects(getIndexedRuneEffects(`xinsalaPassive:${sourceActor.uuid}:${application.applicationId}`));
     if (region?.parent?.deleteEmbeddedDocuments) await region.parent.deleteEmbeddedDocuments("Region", [region.id]);
     return { ok: true };
 }

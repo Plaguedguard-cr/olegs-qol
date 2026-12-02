@@ -4,6 +4,7 @@ import { getRunesmithCharacterLevel } from "./repertoire-app.mjs";
 import { getPreparedUnarmedStrikes, matchesEtchDamageRequirement } from "./etched-runes.mjs";
 import { getEtchTargetProfile } from "./etch-target-profiles.mjs";
 import { getRunesmithApplicationIcon, getSynchronizedRunesmithEffectIcon, validAttachedDiacritic } from "./diacritic-compatibility.mjs";
+import { getIndexedRuneEffects } from "./document-index.mjs";
 
 const MODULE_ID = "olegs-qol";
 const FLAG_KEY = "passiveRuneEffect";
@@ -1167,9 +1168,7 @@ export function requiresPassiveGrantRecreation(actor, effect, source) {
 }
 
 function getAllPassiveEffects() {
-    return [...(game.actors ?? [])].flatMap((actor) =>
-        [...(actor.items ?? [])].filter(isPassiveEffect).map((effect) => ({ actor, effect }))
-    );
+    return getIndexedRuneEffects("passive").map((effect) => ({ actor: effect.actor, effect }));
 }
 
 function planOperation(operations, type, actor, effect = null, source = null) {
@@ -1177,10 +1176,11 @@ function planOperation(operations, type, actor, effect = null, source = null) {
 }
 
 async function buildSynchronizationPlan(sourceActor, applicationId, localize) {
-    const knownApplicationIds = new Set(readApplications(sourceActor)
+    const saved = readApplications(sourceActor);
+    const knownApplicationIds = new Set(saved
         .filter((application) => typeof application?.applicationId === "string")
         .map((application) => application.applicationId));
-    const applications = readApplications(sourceActor).filter((application) =>
+    const applications = saved.filter((application) =>
         isSupportedApplication(application) && (!applicationId || application.applicationId === applicationId)
     );
     const belongsToSynchronization = (effect) => {
@@ -1189,9 +1189,10 @@ async function buildSynchronizationPlan(sourceActor, applicationId, localize) {
             (!flags.sourceActorUuid && knownApplicationIds.has(flags.applicationId));
         return belongsToSource && (!applicationId || flags.applicationId === applicationId);
     };
-    const current = new Map(getAllPassiveEffects()
-        .filter(({ effect }) => belongsToSynchronization(effect))
-        .map((entry) => [entry.effect.uuid, entry]));
+    const effectKey = applicationId ? `passive:${sourceActor.uuid}:${applicationId}` : `passive:${sourceActor.uuid}`;
+    const indexedEffects = [...getIndexedRuneEffects(effectKey), ...getIndexedRuneEffects("legacyPassive")];
+    const current = new Map(indexedEffects.filter(belongsToSynchronization)
+        .map((effect) => [effect.uuid, { actor: effect.actor, effect }]));
     const desired = new Map();
     for (const application of applications) {
         const carrier = await resolvePassiveRuneCarrier(application);
@@ -1201,9 +1202,11 @@ async function buildSynchronizationPlan(sourceActor, applicationId, localize) {
         // game.actors. Include their embedded Effects explicitly so repeated
         // synchronization updates or removes the existing application Effect
         // instead of creating another copy on every source-actor update.
-        for (const effect of carrier.actor.items ?? []) {
-            if (isPassiveEffect(effect) && belongsToSynchronization(effect)) {
-                current.set(effect.uuid, { actor: carrier.actor, effect });
+        if (carrier.actor.isToken) {
+            for (const effect of carrier.actor.itemTypes?.effect ?? []) {
+                if (isPassiveEffect(effect) && belongsToSynchronization(effect)) {
+                    current.set(effect.uuid, { actor: carrier.actor, effect });
+                }
             }
         }
         for (const source of buildEffectSources({

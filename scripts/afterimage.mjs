@@ -17,6 +17,9 @@ const PF2E_FREE_ACTION_ICON = "systems/pf2e/icons/actions/FreeAction.webp";
 const pendingToggleMigrations = new Set();
 const automaticActivations = new Set();
 const statusCleanupByToken = new Map();
+const statusRechecksByOwner = new Map();
+const afterimagesByOwner = new Map();
+const afterimageOwners = new Map();
 const pendingTokenRemovals = new Set();
 const presentationRevisions = new Map();
 
@@ -83,6 +86,39 @@ export function isAfterimageToken(token) {
     const data = getAfterimageData(document);
     return document?.documentName === "Token" && typeof data?.id === "string" &&
         typeof data?.ownerActorUuid === "string";
+}
+
+function forgetAfterimageToken(token) {
+    const owner = afterimageOwners.get(token.uuid);
+    if (!owner) return;
+    const copies = afterimagesByOwner.get(owner);
+    copies.delete(token.uuid);
+    if (!copies.size) afterimagesByOwner.delete(owner);
+    afterimageOwners.delete(token.uuid);
+}
+
+export function indexAfterimageToken(token) {
+    forgetAfterimageToken(token);
+    if (!isAfterimageToken(token)) return;
+    const owner = getAfterimageData(token).ownerActorUuid;
+    if (!afterimagesByOwner.has(owner)) afterimagesByOwner.set(owner, new Map());
+    afterimagesByOwner.get(owner).set(token.uuid, token);
+    afterimageOwners.set(token.uuid, owner);
+}
+
+export function registerAfterimageIndexHooks() {
+    Hooks.on("updateToken", (token, changes) => {
+        if (Object.hasOwn(changes, "flags")) indexAfterimageToken(token);
+    });
+    Hooks.on("createScene", (scene) => { for (const token of scene.tokens) indexAfterimageToken(token); });
+    Hooks.on("updateScene", (scene, changes) => {
+        if (!Object.hasOwn(changes, "tokens")) return;
+        for (const copies of afterimagesByOwner.values()) {
+            for (const token of copies.values()) if (token.parent?.id === scene.id) forgetAfterimageToken(token);
+        }
+        for (const token of scene.tokens) indexAfterimageToken(token);
+    });
+    Hooks.on("deleteScene", (scene) => { for (const token of scene.tokens) forgetAfterimageToken(token); });
 }
 
 function vfxName(token) {
@@ -266,12 +302,17 @@ async function removeInheritedStatusItems(token) {
     const cleanup = previous.catch(() => {}).then(async () => {
         const actor = token.actor;
         if (!actor || !token.parent?.tokens.has(token.id)) return false;
+        const { effect = [], condition = [] } = actor.itemTypes ?? {};
         const ids = [
-            ...(actor.itemTypes?.effect ?? []),
-            ...(actor.itemTypes?.condition ?? []),
-        ].filter((item) => !(item.type === "effect" && item.system.slug === AFTERIMAGE_EFFECT_SLUG))
-            .map((item) => item.id);
-        if (ids.length) await actor.deleteEmbeddedDocuments("Item", ids);
+            ...effect.filter((item) => item.system.slug !== AFTERIMAGE_EFFECT_SLUG),
+            ...condition,
+        ].map((item) => item.id);
+        if (ids.length) {
+            try { await actor.deleteEmbeddedDocuments("Item", ids); }
+            catch (error) {
+                if (ids.some((id) => token.actor?.items.has(id))) throw error;
+            }
+        }
         return true;
     });
     statusCleanupByToken.set(key, cleanup);
@@ -288,19 +329,17 @@ export async function handleAfterimageOriginalStatusCreated(item) {
     if (!(["effect", "condition"].includes(item?.type)) || !game.user?.isGM || game.users?.activeGM !== game.user) return;
     const actor = item.actor;
     if (!actor || actor.isToken) return;
-    const copies = [...(game.scenes ?? [])].flatMap((scene) =>
-        [...(scene.tokens ?? [])].filter((token) =>
-            isAfterimageToken(token) && getAfterimageData(token)?.ownerActorUuid === actor.uuid
-        )
-    );
-    const removeStatuses = () => Promise.all(copies.map((token) => removeInheritedStatusItems(token)))
+    if (!afterimagesByOwner.has(actor.uuid)) return;
+    const removeStatuses = () => Promise.all([...(afterimagesByOwner.get(actor.uuid)?.values() ?? [])].map(removeInheritedStatusItems))
         .catch((error) => console.warn("Oleg's QoL | Afterimage status cleanup failed.", error));
     await removeStatuses();
-    // PF2e may propagate a newly created Condition into Token deltas after
-    // createItem fires. Recheck the same copies once that propagation settles.
-    setTimeout(() => {
+    // Recheck after the last creation in the burst, once PF2e has propagated
+    // the new statuses into the unlinked ActorDelta.
+    clearTimeout(statusRechecksByOwner.get(actor.uuid));
+    statusRechecksByOwner.set(actor.uuid, setTimeout(() => {
+        statusRechecksByOwner.delete(actor.uuid);
         void removeStatuses();
-    }, 100);
+    }, 100));
 }
 
 /** Reconcile already-existing copies after an update/reload: remove inherited
@@ -470,6 +509,7 @@ function unregisterAfterimageEffects(token) {
 }
 
 export function handleAfterimageTokenCreated(token) {
+    indexAfterimageToken(token);
     if (!isAfterimageToken(token)) return;
     const [effect] = lifecycleEffects(token.actor, getAfterimageData(token).id);
     if (!effect?.actor?.uuid) return;
@@ -501,6 +541,7 @@ export async function handleAfterimageLifecycleEffectDeleted(effect) {
 }
 
 export async function handleAfterimageTokenDeleted(token) {
+    forgetAfterimageToken(token);
     if (!isAfterimageToken(token)) return;
     unregisterAfterimageEffects(token);
     await clearAfterimagePresentation(token);

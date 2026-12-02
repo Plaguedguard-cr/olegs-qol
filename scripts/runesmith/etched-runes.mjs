@@ -37,6 +37,7 @@ import {
 } from "./diacritic-per-trace.mjs";
 import { getRunesmithTraceRange } from "./trace-range.mjs";
 import { cleanupXinsalaApplication, isXinsalaApplication } from "./xinsala-region.mjs";
+import { getIndexedRuneEffects, getIndexedRuneSources } from "./document-index.mjs";
 import {
     BY_YOUR_NAME_DIACRITIC_CONTENT_ID,
     getFeatGrantedRunesmithDiacritics,
@@ -611,6 +612,15 @@ function choose(title, content, confirmLabel, read) {
 async function resolveUuid(uuid) {
     if (!uuid) return null;
     try { return await fromUuid(uuid); } catch { return null; }
+}
+
+export function createRunicRepertoireResolver() {
+    const documents = new Map();
+    return (uuid) => {
+        if (!uuid) return null;
+        if (!documents.has(uuid)) documents.set(uuid, resolveUuid(uuid));
+        return documents.get(uuid);
+    };
 }
 
 async function validateNewApplication(sourceActor, contentId, bearerActorUuid, bearerTokenUuid, targetKind, targetUuid, strikeId, targetLabel = null, configurationOptions = {}, applicationState = "etched", { allowedTargetTokenUuid = null } = {}) {
@@ -1338,8 +1348,8 @@ async function writeTracedApplicationsAuthority(sourceActor, applications) {
     });
 }
 
-function getRunesmithSources() {
-    return [...(game.actors ?? [])].filter((actor) => isRunesmith(actor));
+function getRunesmithSources(combatId) {
+    return getIndexedRuneSources(combatId ? `traced:${combatId}` : "traced").filter(isRunesmith);
 }
 
 async function removeTracedPlaceholderIds(targetActor, sourceActorUuid, applicationId, effectIds) {
@@ -1357,7 +1367,7 @@ export async function reconcileTracedRunesmithPlaceholdersAuthority({ combatId =
     }
     try {
         const expected = new Map();
-        for (const sourceActor of getRunesmithSources()) {
+        for (const sourceActor of getRunesmithSources(combatId)) {
             for (const application of readTraced(sourceActor)) {
                 if (!validApplication(application) || !isCombatLifecycle(application, combatId)) continue;
                 expected.set(`${sourceActor.uuid}:${application.applicationId}`, {
@@ -1375,14 +1385,24 @@ export async function reconcileTracedRunesmithPlaceholdersAuthority({ combatId =
             });
         }
 
-        for (const actor of game.actors ?? []) {
+        const effectsByActor = new Map();
+        for (const effect of getIndexedRuneEffects("tracedRunePlaceholder")) {
+            const actor = effect.actor;
+            if (actor?.isToken || !actor?.items?.has(effect.id)) continue;
+            const effects = effectsByActor.get(actor) ?? [];
+            effects.push(effect);
+            effectsByActor.set(actor, effects);
+        }
+        const resolvedSources = new Map();
+        for (const [actor, effects] of effectsByActor) {
             const removals = new Map();
-            for (const effect of actor.items ?? []) {
+            for (const effect of effects) {
                 const flags = getTracedRunePlaceholderFlags(effect);
                 if (!flags) continue;
                 const entry = expected.get(`${flags.sourceActorUuid}:${flags.applicationId}`);
                 if (!entry) {
-                    const sourceActor = await resolveUuid(flags.sourceActorUuid);
+                    if (!resolvedSources.has(flags.sourceActorUuid)) resolvedSources.set(flags.sourceActorUuid, resolveUuid(flags.sourceActorUuid));
+                    const sourceActor = await resolvedSources.get(flags.sourceActorUuid);
                     const sourceApplication = sourceActor?.documentName === "Actor"
                         ? readTraced(sourceActor).find((application) => application?.applicationId === flags.applicationId)
                         : null;
@@ -1418,7 +1438,7 @@ export async function processTracedRunesmithCombatTurnAuthority({ combatId, sour
         return { ok: false, code: "invalid-combat-turn" };
     }
     try {
-        for (const sourceActor of getRunesmithSources()) {
+        for (const sourceActor of getRunesmithSources(combatId)) {
             const current = readTraced(sourceActor);
             const expired = [];
             let changed = false;
@@ -1981,11 +2001,6 @@ export async function configureEtchedRunesmithApplication({ actor, applicationId
     dialog.render(true);
 }
 
-async function displayName(uuid, fallback) {
-    const document = await resolveUuid(uuid);
-    return document?.name ?? fallback;
-}
-
 function getSafeRunicTargetLabel(kind, ownerActor, ownerName, targetName) {
     const owner = ownerActor?.name ?? ownerName ?? localize("missingTarget");
     if (kind === "creature") {
@@ -1998,8 +2013,8 @@ function getSafeRunicTargetLabel(kind, ownerActor, ownerName, targetName) {
         : localize("tracedTargetNamed", { target: targetName, name: owner });
 }
 
-async function getTracedItemTargetLabel(application, bearerActor) {
-    const targetDocument = await resolveUuid(application.targetUuid);
+async function getTracedItemTargetLabel(application, bearerActor, resolve = resolveUuid) {
+    const targetDocument = await resolve(application.targetUuid);
     const ownerActor = targetDocument?.actor ?? bearerActor;
     const targetName = targetDocument?.name ??
         (application.targetKind === "strike"
@@ -2056,7 +2071,7 @@ function getNormalizedTracedLifecycle(application) {
     };
 }
 
-async function normalizeRunicTarget(application, placement) {
+async function normalizeRunicTarget(application, placement, resolve) {
     const target = createUnknownRunicTarget();
     if (application.targetKind === "custom") {
         if (!["etched", RUNIC_TATTOO_APPLICATION_STATE].includes(placement) || !isValidCustomTargetLabel(application.targetLabel)) {
@@ -2076,7 +2091,7 @@ async function normalizeRunicTarget(application, placement) {
         target.itemUuid = stringOrNull(application.targetUuid);
     }
     if (application.targetKind === "strike") target.unarmedStrikeId = stringOrNull(application.strikeId);
-    const bearerActor = await resolveUuid(bearerActorUuid);
+    const bearerActor = await resolve(bearerActorUuid);
     if (bearerActor?.documentName !== "Actor") {
         return { target, reason: "target-not-found" };
     }
@@ -2090,7 +2105,7 @@ async function normalizeRunicTarget(application, placement) {
     }
 
     if (application.targetKind === "item") {
-        const item = await resolveUuid(target.itemUuid);
+        const item = await resolve(target.itemUuid);
         if (item?.documentName !== "Item" || item.actor?.uuid !== bearerActor.uuid) {
             return { target, reason: "item-not-found" };
         }
@@ -2110,7 +2125,7 @@ async function normalizeRunicTarget(application, placement) {
     return { target, reason: "unsupported-target" };
 }
 
-async function normalizeRunicApplication(sourceActor, application, placement, sourceIndex) {
+async function normalizeRunicApplication(sourceActor, application, placement, sourceIndex, resolve) {
     const sourceActorUuid = stringOrNull(sourceActor?.uuid);
     const entry = {
         applicationId: stringOrNull(application?.applicationId),
@@ -2132,7 +2147,7 @@ async function normalizeRunicApplication(sourceActor, application, placement, so
         if (!sourceActorUuid || (placement === "traced" && application.sourceActorUuid !== sourceActorUuid)) {
             addReason("source-mismatch");
         }
-        const normalizedTarget = await normalizeRunicTarget(application, placement);
+        const normalizedTarget = await normalizeRunicTarget(application, placement, resolve);
         entry.target = normalizedTarget.target;
         addReason(normalizedTarget.reason);
     }
@@ -2141,7 +2156,7 @@ async function normalizeRunicApplication(sourceActor, application, placement, so
     if (runeRecord?.kind !== "rune") {
         addReason("rune-not-found");
     } else {
-        const runeDocument = await resolveUuid(runeRecord.uuid);
+        const runeDocument = await resolve(runeRecord.uuid);
         entry.rune = getRunicDocumentData(runeRecord, runeDocument);
         if (runeDocument?.documentName !== "Item") addReason("rune-not-found");
     }
@@ -2152,7 +2167,7 @@ async function normalizeRunicApplication(sourceActor, application, placement, so
         } else {
             const diacriticRecord = getDiacriticRecord(application.diacritic.contentId);
             const diacriticDocument = diacriticRecord?.kind === "diacritic" && diacriticRecord.uuid
-                ? await resolveUuid(diacriticRecord.uuid)
+                ? await resolve(diacriticRecord.uuid)
                 : null;
             entry.diacritic = getRunicDocumentData(diacriticRecord, diacriticDocument);
         }
@@ -2168,8 +2183,7 @@ async function normalizeRunicApplication(sourceActor, application, placement, so
  * Read-only normalized view of all Runesmith rune applications. Raw Etched and
  * Traced flags remain their respective sources of truth.
  */
-export async function buildNormalizedRunicApplications(sourceActor, options = {}) {
-    void options;
+export async function buildNormalizedRunicApplications(sourceActor, { resolve = resolveUuid } = {}) {
     const applications = [
         ...readEtched(sourceActor).map((application, sourceIndex) => ({ application, placement: "etched", sourceIndex })),
         ...readTraced(sourceActor).map((application, sourceIndex) => ({ application, placement: "traced", sourceIndex })),
@@ -2178,7 +2192,7 @@ export async function buildNormalizedRunicApplications(sourceActor, options = {}
     const normalized = [];
     for (const { application, placement, sourceIndex } of applications) {
         try {
-            normalized.push(await normalizeRunicApplication(sourceActor, application, placement, sourceIndex));
+            normalized.push(await normalizeRunicApplication(sourceActor, application, placement, sourceIndex, resolve));
         } catch (error) {
             console.error("Oleg's QoL | Failed to normalize Runesmith application.", {
                 applicationId: stringOrNull(application?.applicationId),
@@ -2505,30 +2519,33 @@ export async function removeOrbitingRunestoneDiacritic(options) {
     return removeRunicTattooDiacritic({ ...options, applicationState: ORBITING_RUNESTONE_APPLICATION_STATE });
 }
 
-async function getEtchedLikeRunesmithEntries(actor, applicationState = "etched") {
-    const known = getKnownRunesmithContentIds(actor);
+async function getEtchedLikeRunesmithEntries(actor, applicationState, { resolve = resolveUuid, known = getKnownRunesmithContentIds(actor) } = {}) {
     const entries = [];
-    for (const application of readApplications(actor, applicationState).slice().sort((left, right) => (left?.sequence ?? 0) - (right?.sequence ?? 0))) {
-        if (!validApplication(application)) { warnOnce("Invalid", application?.applicationId ?? "unknown", { actorUuid: actor?.uuid, application }); entries.push({ applicationId: application?.applicationId ?? foundry.utils.randomID(), unknown: true, name: localize("unknownEtchedRune"), bearer: localize("missingBearer"), target: localize("missingTarget") }); continue; }
+    const applications = readApplications(actor, applicationState);
+    if (!applications.length) return entries;
+    const missingTarget = localize("missingTarget");
+    const missingBearer = localize("missingBearer");
+    for (const application of applications.slice().sort((left, right) => (left?.sequence ?? 0) - (right?.sequence ?? 0))) {
+        if (!validApplication(application)) { warnOnce("Invalid", application?.applicationId ?? "unknown", { actorUuid: actor?.uuid, application }); entries.push({ applicationId: application?.applicationId ?? foundry.utils.randomID(), unknown: true, name: localize("unknownEtchedRune"), bearer: missingBearer, target: missingTarget }); continue; }
         const record = runeRegistry.get(application.contentId);
         const isCustomTarget = application.targetKind === "custom";
-        const bearerToken = isCustomTarget ? null : await resolveUuid(application.bearerTokenUuid);
-        const bearerActor = isCustomTarget ? null : await resolveUuid(application.bearerActorUuid);
-        const bearer = isCustomTarget ? localize("custom") : bearerToken?.name ?? bearerActor?.name ?? localize("missingBearer");
+        const bearerToken = isCustomTarget ? null : await resolve(application.bearerTokenUuid);
+        const bearerActor = isCustomTarget ? null : await resolve(application.bearerActorUuid);
+        const bearer = isCustomTarget ? localize("custom") : bearerToken?.name ?? bearerActor?.name ?? missingBearer;
         if (!isCustomTarget && !bearerToken && !bearerActor) {
             warnOnce("Missing bearer", application.applicationId, { actorUuid: actor?.uuid, applicationId: application.applicationId });
         }
-        let target = localize("missingTarget");
+        let target;
         if (isCustomTarget) target = application.targetLabel;
         else if (application.targetKind === "creature") target = localize("body");
         else if (application.targetKind === "strike") {
             target = getPreparedUnarmedStrikes(bearerActor).find((strike) =>
                 strike.id === application.strikeId && strike.itemUuid === application.targetUuid
-            )?.name ?? localize("missingTarget");
+            )?.name ?? missingTarget;
         } else {
-            target = await displayName(application.targetUuid, localize("missingTarget"));
+            target = (await resolve(application.targetUuid))?.name ?? missingTarget;
         }
-        if (!isCustomTarget && target === localize("missingTarget")) {
+        if (!isCustomTarget && target === missingTarget) {
             warnOnce("Missing target", application.applicationId, { actorUuid: actor?.uuid, applicationId: application.applicationId });
         }
         const attached = validAttachedDiacritic(application.diacritic) ? getDiacriticRecord(application.diacritic.contentId) : null;
@@ -2564,15 +2581,15 @@ async function getEtchedLikeRunesmithEntries(actor, applicationState = "etched")
     return entries;
 }
 
-export async function getEtchedRunesmithEntries(actor) {
-    return getEtchedLikeRunesmithEntries(actor, "etched");
+export async function getEtchedRunesmithEntries(actor, options) {
+    return getEtchedLikeRunesmithEntries(actor, "etched", options);
 }
 
-export async function getRunicTattooEntries(actor) {
-    return getEtchedLikeRunesmithEntries(actor, RUNIC_TATTOO_APPLICATION_STATE);
+export async function getRunicTattooEntries(actor, options) {
+    return getEtchedLikeRunesmithEntries(actor, RUNIC_TATTOO_APPLICATION_STATE, options);
 }
 
-export async function getTracedRunesmithEntries(actor) {
+export async function getTracedRunesmithEntries(actor, { resolve = resolveUuid } = {}) {
     const entries = [];
     for (const application of readTraced(actor).slice().sort((left, right) => (left?.sequence ?? 0) - (right?.sequence ?? 0))) {
         if (!validApplication(application)) {
@@ -2581,8 +2598,8 @@ export async function getTracedRunesmithEntries(actor) {
             continue;
         }
         const record = runeRegistry.get(application.contentId);
-        const bearerActor = application.targetKind === "custom" ? null : await resolveUuid(application.bearerActorUuid);
-        const bearerToken = application.targetKind === "custom" ? null : await resolveUuid(application.bearerTokenUuid);
+        const bearerActor = application.targetKind === "custom" ? null : await resolve(application.bearerActorUuid);
+        const bearerToken = application.targetKind === "custom" ? null : await resolve(application.bearerTokenUuid);
         let target = localize("missingTarget");
         if (application.targetKind === "custom") target = application.targetLabel;
         else if (application.targetKind === "creature") {
@@ -2591,7 +2608,7 @@ export async function getTracedRunesmithEntries(actor) {
                 ? localize("tracedBodyEnemy")
                 : localize("tracedBodyNamed", { name: bearerToken?.name ?? bearerActor?.name ?? application.targetDisplayName ?? localize("missingTarget") });
         }
-        else target = await getTracedItemTargetLabel(application, bearerActor);
+        else target = await getTracedItemTargetLabel(application, bearerActor, resolve);
         const attached = validAttachedDiacritic(application.diacritic) ? getDiacriticRecord(application.diacritic.contentId) : null;
         if (application.diacritic && !attached) warnOnce("Missing diacritic", application.applicationId, { actorUuid: actor?.uuid, applicationId: application.applicationId, diacritic: application.diacritic });
         entries.push({
