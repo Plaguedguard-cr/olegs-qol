@@ -1,0 +1,67 @@
+<div class="olegs-qol-act-together__content">
+    <header class="olegs-qol-act-together__summary">
+        <div class="olegs-qol-act-together__pool" role="img" aria-label="{{poolLabel}}" title="{{poolLabel}}">
+            {{#each pool}}
+                <span class="action-glyph is-{{status}}" aria-hidden="true">1</span>
+            {{/each}}
+        </div>
+        <span class="olegs-qol-act-together__status {{#if tandemReady}}is-ready{{/if}}">
+            {{i18n.tandem}} · {{tandemStatus}}
+        </span>
+        <button type="button" data-action="reset" title="{{i18n.reset}}" aria-label="{{i18n.reset}}" {{#if resetDisabled}}disabled{{/if}}>
+            <i class="fa-solid fa-rotate-right" aria-hidden="true"></i>
+        </button>
+    </header>
+
+    <div class="olegs-qol-act-together__actors">
+        {{#each rows}}
+            <section class="olegs-qol-act-together__group">
+                <h2>{{label}}</h2>
+                {{#if isEidolon}}
+                    <select name="eidolon" aria-label="{{@root.i18n.eidolon}}" {{#if @root.choiceLocked}}disabled{{/if}}>
+                        <option value="">{{@root.i18n.pickEidolon}}</option>
+                        {{#each @root.eidolons}}
+                            <option value="{{uuid}}" {{#if selected}}selected{{/if}}>{{name}}</option>
+                        {{/each}}
+                    </select>
+                {{else}}
+                    <div class="olegs-qol-act-together__actor-name" title="{{@root.summonerName}}">{{@root.summonerName}}</div>
+                {{/if}}
+                <div>{{spent}}</div>
+                <div class="olegs-qol-act-together__buttons">
+                    {{#each options}}
+                        <button type="button" data-action="spend" data-summoner="{{summoner}}" data-eidolon="{{eidolon}}"
+                                title="{{label}}" aria-label="{{label}}" {{#if disabled}}disabled{{/if}}>
+                            <span class="action-glyph" aria-hidden="true">{{glyph}}</span>
+                        </button>
+                    {{/each}}
+                </div>
+                {{#if quickened}}
+                    <button class="olegs-qol-act-together__quickened" type="button" data-action="quickened"
+                            data-summoner="{{quickened.summoner}}" data-eidolon="{{quickened.eidolon}}"
+                            title="{{@root.i18n.quickenedHint}}" {{#if quickened.disabled}}disabled{{/if}}>
+                        <span class="action-glyph" aria-hidden="true">1</span>{{@root.i18n.quickened}}
+                    </button>
+                {{/if}}
+            </section>
+        {{/each}}
+    </div>
+
+    <section class="olegs-qol-act-together__group">
+        <h2>{{i18n.tandem}} <small>({{roleOrder}})</small></h2>
+        <div class="olegs-qol-act-together__buttons">
+            {{#each tandem}}
+                <button type="button" data-action="tandem" data-index="{{index}}"
+                        title="{{label}}" aria-label="{{label}}" {{#if disabled}}disabled{{/if}}>
+                    <span class="action-glyph" aria-hidden="true">{{left}}</span>
+                    <span aria-hidden="true">+</span>
+                    <span class="action-glyph" aria-hidden="true">{{right}}</span>
+                </button>
+            {{/each}}
+        </div>
+    </section>
+
+    <button type="button" data-action="undo" {{#if undoDisabled}}disabled{{/if}}>
+        <i class="fa-solid fa-rotate-left" aria-hidden="true"></i>{{i18n.undo}}
+    </button>
+</div>

@@ -1,5 +1,24 @@
 {
   "OLEGSQOL": {
+    "actTogether": {
+      "title": "Act Together Assistant",
+      "summoner": "Summoner",
+      "eidolon": "Eidolon",
+      "pickEidolon": "Select an eidolon",
+      "selectSummoner": "Select a Summoner you own or assign one as your user character.",
+      "tandem": "Act Together",
+      "pool": "Shared actions remaining: {count} of {capacity}",
+      "spent": "Actions spent: {count}",
+      "spend": "{actor}: spend {count} from the shared pool",
+      "combination": "Summoner {summoner} + Eidolon {eidolon}",
+      "available": "Available",
+      "unavailable": "Unavailable",
+      "used": "Used",
+      "reset": "Reset outside combat",
+      "undo": "Undo last expenditure",
+      "quickened": "Record eligible Quickened action",
+      "quickenedHint": "Use only for an action allowed by the source of this actor’s Quickened condition. This spends the restricted extra action."
+    },
   "settings": {
     "automaticSharedStratagem": {
       "name": "Automatic Shared Stratagem",

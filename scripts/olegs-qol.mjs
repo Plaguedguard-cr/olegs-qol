@@ -160,6 +160,7 @@ import { mountRunicEntryController } from "./runesmith/runic-entry-controller.mj
 import { RunicRepertoireApplication } from "./runesmith/runic-repertoire-app.mjs";
 import { buildRunicEntryViewModel } from "./runesmith/runic-entry-view-model.mjs";
 import { openQuickDamage } from "./quick-damage/quick-damage-app.mjs";
+import { openActTogether } from "./act-together/act-together-app.mjs";
 import { initializeWorkbenchCompatibility } from "./compat/workbench.mjs";
 import { isPF2eSpellCastMessage } from "./compat/pf2e-spell-cast.mjs";
 import { playRunesmithTokenVfx } from "./vfx/runesmith-token-vfx.mjs";
@@ -16436,6 +16437,7 @@ Hooks.once("ready", async () => {
             openSkillNotebook,
             openSkillNotebookAutomated,
             openQuickDamage,
+            openActTogetherAssistant: (context) => openActTogether(context, localizeModule),
             handleTelekineticManeuverMessage,
             handleBloodspraySavingThrowMessage,
             localize: localizeModule,
@@ -24251,6 +24253,7 @@ async function ensureMacroCompendium() {
         getSkillNotebookMacroSource(),
         getSkillNotebookAutomatedMacroSource(),
         getQuickDamageMacroSource(),
+        getActTogetherMacroSource(),
     ];
 
     const index = await pack.getIndex();
@@ -26476,6 +26479,19 @@ function getQuickDamageMacroSource() {
         ownership: {
             default: CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER,
         },
+        flags: {},
+    };
+}
+
+function getActTogetherMacroSource() {
+    return {
+        _id: "ActTogetherAsst1",
+        name: "Act Together Assistant",
+        type: "script",
+        img: "systems/pf2e/icons/actions/OneThreeActions.webp",
+        command: `return game.modules.get("${MODULE_ID}")?.api?.openActTogetherAssistant({ actor, token });`,
+        scope: "global",
+        ownership: { default: CONST.DOCUMENT_OWNERSHIP_LEVELS.OWNER },
         flags: {},
     };
 }

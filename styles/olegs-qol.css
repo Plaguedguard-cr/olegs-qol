@@ -2774,3 +2774,84 @@
 .olegs-qol-diagnostics .olegs-qol-diagnostics__environment dd.is-warning {
     color: #8a3d00;
 }
+
+.olegs-qol-act-together__content,
+.olegs-qol-act-together__group {
+    display: grid;
+    gap: 0.45rem;
+}
+
+.olegs-qol-act-together__summary,
+.olegs-qol-act-together__pool {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+}
+
+.olegs-qol-act-together__status {
+    flex: 1;
+    text-align: center;
+}
+
+.olegs-qol-act-together__status.is-ready {
+    font-weight: 700;
+}
+
+.olegs-qol-act-together__pool .is-spent {
+    opacity: 0.4;
+}
+
+.olegs-qol-act-together__pool .is-lost {
+    opacity: 0.4;
+    text-decoration: line-through;
+}
+
+.olegs-qol-act-together__actors,
+.olegs-qol-act-together__buttons {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: 0.35rem;
+}
+
+.olegs-qol-act-together__actors {
+    align-items: start;
+}
+
+.olegs-qol-act-together__group {
+    padding: 0.5rem;
+    border: 1px solid var(--color-border-light-2, #999);
+    border-radius: 4px;
+}
+
+.olegs-qol-act-together__group h2 {
+    margin: 0;
+    font-size: 1rem;
+}
+
+.olegs-qol-act-together__actor-name {
+    min-height: var(--input-height);
+    align-content: center;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.olegs-qol-act-together select {
+    width: 100%;
+}
+
+.olegs-qol-act-together .action-glyph {
+    font-size: 1.15rem;
+}
+
+.olegs-qol-act-together__buttons button {
+    padding-inline: 0.15rem;
+    gap: 0.15rem;
+}
+
+.olegs-qol-act-together__quickened {
+    height: auto;
+    min-height: var(--input-height);
+    white-space: normal;
+}
